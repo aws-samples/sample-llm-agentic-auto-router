@@ -62,6 +62,8 @@ export interface RequestLog {
   compactionRequest?: true
   /** The request is a client's one-off side call (core hints): 'thread-title' = the Codex TUI's title request. */
   sideCall?: SideCall
+  /** A side call's body model was neither an alias nor an allowed model, so it was dropped, not refused (fast tier). */
+  bodyModelIgnored?: true
   failover?: { from: string; to: string; status: number | string }
   /**
    * 400 `pin-not-portable` (11-28 external providers): the state tags that kept a cross-provider pin from being served

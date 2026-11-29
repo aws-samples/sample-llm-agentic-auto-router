@@ -130,6 +130,35 @@ describe('router pipeline against a fake bedrock-runtime', () => {
     expect(JSON.stringify(router.logs)).not.toContain('secret-session')
   })
 
+  it('a thread-title request naming a model outside the policy is served on the fast tier, not refused (live 2026-11-29)', async () => {
+    const SOL = 'global.openai.gpt-6.1-sol'
+    const text = fixture('openai-responses/nonstream-read.json')
+    const { router } = await setup(() => ({ chunks: [text] }))
+    const meta = (source: string) => JSON.stringify({ 'x-codex-turn-metadata': JSON.stringify({ agent_name: '/root', request_kind: 'turn', thread_source: source }) })
+    const body = (source: string, model: string, key: string) => `{"input":"name this task","model":"${model}","store":false,"tools":[],"prompt_cache_key":"${key}","client_metadata":${meta(source)}}`
+    const title = await post(router.url, '/v1/responses', body('thread_title', 'gpt-6-luna', 'T'))
+    expect(title.status).toBe(200)
+    expect(title.headers.get('x-router-model')).toBe(LUNA)
+    // The same model on a turn, or on a title request with a disallowed pin hint, is still refused.
+    const turn = await post(router.url, '/v1/responses', body('user', 'gpt-6-luna', 'U'))
+    expect(turn.status).toBe(400)
+    expect(await turn.json()).toMatchObject({ code: 'pin-not-allowed' })
+    expect((await post(router.url, '/v1/responses', body('thread_title', 'gpt-6-luna', 'P'), { 'x-router-hint': 'pin=gpt-6-luna' })).status).toBe(400)
+    // An allowed concrete model stays a pin; the line has no bodyModelIgnored.
+    const pinned = await post(router.url, '/v1/responses', body('thread_title', SOL, 'S'))
+    expect(pinned.status).toBe(200)
+    expect(pinned.headers.get('x-router-model')).toBe(SOL)
+    await waitForLogs(router, 4)
+    const [t, u, p, s] = router.logs as Array<Record<string, any>>
+    expect(t).toMatchObject({ status: 200, sideCall: 'thread-title', requested: 'other', bodyModelIgnored: true })
+    expect(t?.decision).toMatchObject({ point: 'session-start', model: LUNA })
+    expect(u).toMatchObject({ status: 400, reason: 'pin-not-allowed' })
+    expect(u).not.toHaveProperty('bodyModelIgnored')
+    expect(p).toMatchObject({ status: 400, reason: 'pin-not-allowed' })
+    expect(s?.decision).toMatchObject({ action: 'pin', model: SOL })
+    expect(s).not.toHaveProperty('bodyModelIgnored')
+  })
+
   it('a thread-title request with the main session\'s x-router-session is logged under its own session and lineage labels', async () => {
     const text = fixture('openai-responses/nonstream-read.json')
     const { router } = await setup(() => ({ chunks: [text] }))

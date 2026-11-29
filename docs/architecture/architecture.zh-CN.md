@@ -181,7 +181,7 @@ V9d 验证结果（hop 形态，router 位置为 echo stub，无 Bedrock 调用�
   在会话开始时发的一次性线程标题请求（Codex 0.171 抓包）：它有自己的会话 id，没有 tools，输出只有一个标题。core 把它记为
   附带请求（`hints.sideCall = 'thread-title'`）：期望 tier 固定为模型池的 fast 档（tier 来源 `side-call:thread-title`），
   排在 hint、alias、规则、会话档位和 assessor 之前，也不咨询 assessor；断点仍是 `session-start`，reason code 是
-  `thread-title`。这是内置行为，没有 policy 键；指定具体模型（pin）、访问上限、context gate 和观察模式照常生效。
+  `thread-title`。这是内置行为，没有 policy 键；指定具体模型（pin）、访问上限、context gate 和观察模式照常生效。但请求体里的模型若既不是 alias 也不在允许的模型里（Codex 会给标题请求填一个它内置的小模型 id，不是模型池的 id），router 不再回 400 `pin-not-allowed`，而是忽略它、照样走 fast 档，日志行带 `bodyModelIgnored: true`。
   按旧的 README 配置，标题请求和主会话带同一个 `x-router-session`，agent 名也都是 `/root`，原本会落进主会话的 lineage
   （被当成一次 compaction，并把主会话切到 fast 档）。所以 core 给它单独的会话：会话 id 加后缀 `/side:thread-title`，
   root 和 lineage 都由它派生，`x-router-parent-session` 对它无效，也不跟随 `resp:` 别名；它不读写主会话的状态。

@@ -100,6 +100,22 @@ describe('Codex thread-title side call', () => {
     expect(calls.assess).toBe(0)
   })
 
+  it('ignoreBodyModel (caller found the body model not allowed, live 2026-11-29): the fast tier, not a pin; side calls only', async () => {
+    const BUILT_IN = 'gpt-6-luna' // a bare OpenAI id as Codex names it, not a pool id
+    const ignoring = new Harness(testPolicy(), {}, { ignoreBodyModel: true })
+    const t = await ignoring.step(R, titleBody(undefined, BUILT_IN))
+    expect(t.decision).toMatchObject({ action: 'initialize', model: LUNA, point: 'session-start' })
+    expect(parseReason(t.decision.reason).code).toBe('thread-title')
+    // An x-router-pin still pins.
+    const header = await ignoring.step(R, { ...titleBody(undefined, BUILT_IN), prompt_cache_key: 'P' }, { 'x-router-pin': ASTRA })
+    expect(header.decision).toMatchObject({ action: 'pin', model: ASTRA })
+    // Not a side call: the flag changes nothing, the body model is a pin as before.
+    const turn = await ignoring.step(R, { ...titleBody({ thread_source: 'user' }, BUILT_IN), prompt_cache_key: 'U' })
+    expect(turn.decision).toMatchObject({ action: 'pin', model: BUILT_IN })
+    // Without the flag core keeps reading it as a pin (the router refuses it before decide).
+    expect((await new Harness().step(R, titleBody(undefined, BUILT_IN))).decision).toMatchObject({ action: 'pin', model: BUILT_IN })
+  })
+
   it('the access cap and the context gate apply as for any desired tier', async () => {
     // A pool without a fast model: the nearest higher tier, as pickForTier does for every source.
     const noFast = setup(testPolicy({ pools: { 'openai-responses': { defaultTier: 'frontier', models: [{ model: ASTRA }, { model: SOL }] } } }))

@@ -97,7 +97,9 @@ export async function decide(ctx: DecideContext, s: RequestSummary, extras?: Dec
   // 1. Pinned (R11). A concrete model is a pin in both modes (admin console 0.3a): auto would pin it, so an observe
   // evaluation of it would describe something auto never does. The caller checks pins against the access cap.
   if (s.hints.pin) return pinned(ctx, s, { ...base, action: 'pin', model: s.hints.pin, point: 'pinned', reason: `pin: x-router-pin ${s.hints.pin}; ${tag}` })
-  if (!isAlias) return pinned(ctx, s, { ...base, action: 'pin', model: requested, point: 'pinned', reason: `pin: concrete model ${requested}; ${tag}` })
+  // A side call's body model the caller does not allow is read as not named (DecideExtras.ignoreBodyModel).
+  const bodyIgnored = extras?.ignoreBodyModel === true && s.hints.sideCall !== undefined
+  if (!isAlias && !bodyIgnored) return pinned(ctx, s, { ...base, action: 'pin', model: requested, point: 'pinned', reason: `pin: concrete model ${requested}; ${tag}` })
 
   const pool = policy.pools[s.dialect]
   if (!pool || pool.models.length === 0) throw new NoEligibleModelError(s.dialect, 'no pool configured')

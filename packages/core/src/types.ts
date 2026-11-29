@@ -142,6 +142,13 @@ export interface DecideExtras {
    * Pass the same summary object to decide, record and settle.
    */
   deferAssessment?: boolean
+  /**
+   * Caller's check (fix 2026-11-29): a side call (hints.sideCall) whose body model the caller does not allow. Codex
+   * names a built-in small model on its thread-title request (live: a bare OpenAI id, not a pool id), and the side call
+   * is served on the fast tier whatever it names, so decide() reads the body model as not named instead of a pin.
+   * An allowed concrete body model, and an x-router-pin, stay pins.
+   */
+  ignoreBodyModel?: true
 }
 
 /**

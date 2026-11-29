@@ -417,13 +417,19 @@ export function createRouter(deps: RouterDeps): Router {
       if (summary.hints.sideCall) log.sideCall = summary.hints.sideCall
       // Concrete ids (body model or x-router-hint pin) are limited to the policy's models (review fix 5).
       const pin = summary.hints.pin
-      if ((!gen.aliases.has(summary.requestedModel) && !gen.pinAllowed.has(summary.requestedModel)) || (pin !== undefined && !gen.pinAllowed.has(pin))) {
+      const bodyKnown = gen.aliases.has(summary.requestedModel) || gen.pinAllowed.has(summary.requestedModel)
+      // Fix 2026-11-29: Codex names a built-in small model of its own on the thread-title side call (a bare OpenAI id,
+      // not a pool id), which core serves on the fast tier anyway. Such a body model is dropped, not refused (the title
+      // request failed with 400 while its turn went through); an allowed one stays a pin, an x-router-pin is checked.
+      const ignoreBodyModel = !bodyKnown && summary.hints.sideCall !== undefined
+      if ((!bodyKnown && !ignoreBodyModel) || (pin !== undefined && !gen.pinAllowed.has(pin))) {
         log.reason = 'pin-not-allowed'
         finish(400, { error: 'model not allowed', code: 'pin-not-allowed' })
         return
       }
+      if (ignoreBodyModel) log.bodyModelIgnored = true
       // Pins against the caller's cap (design 0.3a/0.16): checked at once (access semantics), after pin-not-allowed.
-      const pinned = pin ?? (gen.aliases.has(summary.requestedModel) ? undefined : summary.requestedModel)
+      const pinned = pin ?? (gen.aliases.has(summary.requestedModel) || ignoreBodyModel ? undefined : summary.requestedModel)
       if (cap && pinned !== undefined && !pinAllowedByCap(cap, pinned, tierOfPoolModel(gen.policy, catalog, route.dialect, pinned))) {
         log.reason = 'access-cap'
         finish(400, { error: `model above your tier limit (${cap.maxTier})`, code: 'access-cap' })
@@ -432,8 +438,9 @@ export function createRouter(deps: RouterDeps): Router {
       tDecide = now()
       const card = deps.card ?? assessor?.card
       // deferAssessment (C(b)): core does not hold the served decision for a consultation whose opinion cannot change it.
-      const extras = card || cap || assessor
-        ? { ...(card ? { card: (ctx: CardContext) => card(summary, body, ctx, principal) } : {}), ...(cap ? { cap } : {}), ...(assessor ? { deferAssessment: true } : {}) }
+      const extras = card || cap || assessor || ignoreBodyModel
+        ? { ...(card ? { card: (ctx: CardContext) => card(summary, body, ctx, principal) } : {}), ...(cap ? { cap } : {}), ...(assessor ? { deferAssessment: true } : {}),
+            ...(ignoreBodyModel ? { ignoreBodyModel: true as const } : {}) }
         : undefined
       if (assessor) {
         // Consultation happens inside decide() (core bounds it); the trace collects its structured audit fields, also

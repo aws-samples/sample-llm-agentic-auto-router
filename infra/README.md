@@ -45,7 +45,7 @@ Nothing about a particular deployment is built into the code. These are all CDK 
 | `policyFile` | `packages/router/config/policy.default.json` | Validated against the shipped model metadata at synth (ids, dialects, cache TTLs). The deploy-time refresh then fails the deploy if the Region does not offer one of its models, and the router validates it again at boot. |
 | `catalogFile` | none | Optional: a catalog you captured (see `packages/pricing/README.md`), for offline deploys. It is passed to the router as its boot catalog and sets which models `allowedModelUniverse=catalog` covers. |
 | `providersFile` | none | Optional: the initial provider registry (`packages/pricing/src/providers.ts`; ADRs `docs/adr/0001-external-providers-same-dialect.md`, `0002-console-managed-providers.md`, `0003-nat-dns-egress.md`), baked into the configuration like the policy. Admins can then edit providers in the console (Providers page), which overrides it. It declares OpenAI- or Anthropic-compatible endpoints other than Bedrock, their auth and their models' prices; a deployed registry needs `https` endpoints and either `managed` secrets (the key an admin enters in the console) or Secrets Manager `arn` secrets in the deploy's account and Region (no `env` secrets). The policy may then name `<provider>/<model>` ids. Registry models are never IAM-granted and never part of `allowedModelUniverse`. Prompts sent to these models leave AWS's boundary to wherever the endpoint runs. |
-| `providerEgress` | none | Comma list of IPv4 `<cidr>[:<port>]` (port 443 by default): router security-group egress to private provider endpoints (peering, PrivateLink, VPN). Routes and private DNS for them are yours to set up. Nothing wider than `/8`. Used by every `providerEgressMode`. |
+| `providerEgress` | none | Comma list of IPv4 `<cidr>[:<port>]` (port 443 by default): router security-group egress to private provider endpoints (peering, PrivateLink, VPN). Routes and private DNS for them are yours to set up (see [Self-hosted models on AWS](#self-hosted-models-on-aws-vllm-sglang)). Nothing wider than `/8`. Used by every `providerEgressMode`. |
 | `providerEgressMode` | none | The egress boundary's mode (ADR 0002). Without it the deployment allows no providers other than Bedrock, from a `providersFile` or the console. Required with a `providersFile`; may also be set without one, so admins can add providers in the console. `private`: provider endpoints only through `providerEgress`, no internet path. `firewall`: NAT gateway behind an AWS Network Firewall that passes TLS on 443 to `providerHosts` and the `providersFile` hostnames only. `nat-dns`: NAT gateway with router egress 443 to `0.0.0.0/0`, and a Route 53 Resolver DNS Firewall on the VPC that resolves only AWS service names (`*.amazonaws.com`) and the exact hosts of the providers in the active configuration, kept in sync at every console activation without a deploy: much cheaper than `firewall`, but filtering by DNS only (see the residual risk in [External provider egress](#external-provider-egress)). `bring-your-own`: router egress 443 to `0.0.0.0/0` (or only the `providerEgress` CIDRs), with your own route and filtering. Any mode adds a secretsmanager endpoint and lets the router read, and the console API write, `<prefix>/providers/*` secrets. See [External provider egress](#external-provider-egress). |
 | `providerHosts` | none | `firewall`, `nat-dns` or `bring-your-own` only: the ceiling of what providers may ever reach, as a comma list of hostnames (`api.example.com`) or `*.<domain>` patterns (any name under the domain, never the domain itself), or `*` alone (any host; `nat-dns` and `bring-your-own` only), with which you delegate the choice of destinations to console admins. Console-managed providers must lie inside it. `firewall` allowlists the patterns themselves (with the `providersFile` hostnames). `nat-dns` resolves only the configured providers' exact hosts inside it. Both need a non-empty ceiling (this or `providersFile` hostnames). `bring-your-own` only checks console providers against it. Changing it needs a deploy: it is the deployer's boundary, not the admin's. |
 | `providerEgressAzs` | none | `firewall` and `nat-dns` only, and required there: `1` = one NAT gateway (and, with `firewall`, one firewall endpoint) in the first `azIds` AZ, used by both router subnets; `2` = one per AZ. See the cost notes in [External provider egress](#external-provider-egress). |
@@ -250,6 +250,72 @@ Domain syntax is DNS Firewall's: `*.example.com` matches every subdomain but not
 **Residual risk of `nat-dns`.** DNS filtering only controls which names resolve, not where packets go. Anything in the VPC that connects to an IP address directly, or resolves names some other way (DNS over HTTPS to a resolver reachable on 443 at an allowed or literal address, or a hostname inside an allowed `*.` pattern that someone else controls), reaches any internet address on 443. This stops ordinary misrouting: a mistyped or unconfigured provider URL fails to resolve. It also stops casual exfiltration by name, but not a compromised task. With `providerHosts=*` the destinations are whatever console admins configure: the console's activation audit is then the record of where prompts may go. If you need enforcement by destination, use `firewall` (TLS SNI) or your own inspection through `bring-your-own`. Prompts sent to these providers leave AWS.
 
 **Cost of `nat-dns`** (on top of [Cost and teardown](#cost-and-teardown)). Per AZ: one NAT gateway (hourly plus per GB processed; the [Amazon VPC pricing page](https://aws.amazon.com/vpc/pricing/) example uses USD 0.045/hour and USD 0.045/GB in US East (Ohio), about USD 33/month before traffic) and one Elastic IP (about USD 3.60/month). DNS Firewall bills per domain name in your domain lists and per million DNS queries from the VPC, all queries including those for AWS names; provider-dns-sync runs only at deploys and activations; the [Amazon Route 53 pricing page](https://aws.amazon.com/route53/pricing/) lists USD 0.0005 per domain per month and USD 0.60 per million queries (first billion per month). With a handful of hosts, `providerEgressAzs=1` comes to about USD 37/month plus traffic and queries, against about USD 290/month for `firewall`. `2` doubles the NAT part. Internet data transfer out is billed as usual in both modes. With `1`, provider egress fails if that AZ does, as for `firewall`. Prices vary by Region: re-check them.
+
+### Self-hosted models on AWS (vLLM, SGLang)
+
+vLLM and SGLang serve the OpenAI Chat Completions API, so a model you run on EC2, EKS, ECS or SageMaker joins the router as a provider like any other. You add it in the console (or in a `providersFile`), with no code change. Three rules apply to every deployed router, whatever the mode:
+
+- **https with a publicly trusted certificate.** The router speaks plain http only to a loopback host and trusts only the public CAs bundled with Node.js. A certificate from ACM Private CA or a self-signed one fails the TLS handshake. vLLM's default `http://<host>:8000` therefore needs a TLS terminator in front: a load balancer with a public ACM certificate for a name in a domain you own (ACM public certificates are free and work on internal load balancers).
+- **A hostname, on 443 in `firewall` and `nat-dns`.** In those modes the console refuses other ports, and it refuses an IP literal unless a `providerEgress` CIDR covers it. In `private` mode any port works, but only through a `providerEgress` rule (`<cidr>:<port>`, a redeploy).
+- **A name the router VPC resolves.** A Route 53 private hosted zone associated with the router VPC (the `VpcId` output) is the usual way. In `nat-dns` the DNS Firewall lets the name through as soon as the console activates the provider (the provider list follows the configuration). In `firewall` the name must also be inside `providerHosts`.
+
+**Network path.** Pick one. The router VPC is `10.90.0.0/24`, so a model VPC you connect to it must not overlap it.
+
+| Path | What you create | Router-side change |
+|---|---|---|
+| **PrivateLink (recommended)** | In the model VPC: a network load balancer with a TLS 443 listener (ACM certificate for, say, `vllm.models.example.com`) forwarding to the servers' port (8000), and a VPC endpoint service on it that allows the router's account. In the router VPC: an interface endpoint for that service in the `PrivateSubnetIds` subnets, with a security group allowing 443 from the `VpcCidr` output; and a private hosted zone `models.example.com` associated with the router VPC, with an alias record `vllm.models.example.com` to the endpoint's Regional DNS name | none in `firewall`, `nat-dns` and `bring-your-own` (the router security group already opens 443, and the endpoint is inside the VPC, so no route is needed). `private`: redeploy with `-c providerEgress=10.90.0.0/24:443` |
+| VPC peering or Transit Gateway | An internal Application Load Balancer with an HTTPS 443 listener and an ACM certificate; the peering or attachment; a route to the model VPC's CIDR in the route tables of the `PrivateSubnetIds` subnets and the return route on the model side; the private hosted zone as above, aliased to the load balancer | `private`: redeploy with `-c providerEgress=<model VPC CIDR>:443`. Other modes: none (443 is open; the more specific route wins over `0.0.0.0/0`) |
+| Internet-facing load balancer | HTTPS 443 with a public certificate, its security group allowing only the NAT gateways' Elastic IPs, and an API key on the server | none in `nat-dns`, `firewall` (hostname inside `providerHosts`) and `bring-your-own`. Not recommended: the endpoint is reachable from the internet, and prompts leave AWS's private network |
+
+**Cost of the PrivateLink path** (list prices in US East (N. Virginia) and US West (Oregon), 730 hours a month; from the [AWS PrivateLink](https://aws.amazon.com/privatelink/pricing/) and [Elastic Load Balancing](https://aws.amazon.com/elasticloadbalancing/pricing/) pricing pages). The GPU instances dominate; the network path is small next to them.
+
+| Item | Billed | Per month |
+|---|---|---|
+| Interface endpoint (router account) | USD 0.01 per hour per AZ, plus USD 0.01 per GB processed | about USD 14.60 in 2 AZs, 7.30 in 1 |
+| Network load balancer (model account) | USD 0.0225 per hour, plus USD 0.006 per NLCU-hour | about USD 16.40 before traffic |
+| Route 53 private hosted zone | USD 0.50 per zone; alias queries to AWS resources are free | USD 0.50 |
+| ACM public certificate, endpoint service | free | 0 |
+| **Fixed** | | **about USD 31.50** (USD 24 with the endpoint in 1 AZ) |
+
+Traffic adds about USD 0.016 per GB: the endpoint's USD 0.01 and about USD 0.006 of NLB capacity, since processed bytes (1 GB per NLCU-hour) are the dimension that counts at this scale. The connection dimensions (50 new and 3,000 active TLS connections per NLCU) stay far away, as the router reuses its upstream connections. A coding agent resends its whole context on every call, about 0.4 MB for 100K tokens, and responses are small: 10,000 calls a day are about 120 GB a month (about USD 2), 100,000 a day about 1.2 TB (about USD 20). Not included: cross-AZ data transfer when the NLB needs cross-zone load balancing to reach servers in one AZ (standard inter-AZ rates, USD 0.01 per GB each way), and the servers. With the model VPC in another account, the endpoint is billed to the router's account and the NLB to the model's. For comparison: peering has no hourly charge (free within an AZ) but needs an internal ALB (about USD 16.40 a month plus LCUs); two Transit Gateway attachments are about USD 73 a month plus USD 0.02 per GB; the internet path adds NAT processing (USD 0.045 per GB in `nat-dns`) and data transfer out. Prices vary by Region: re-check them.
+
+The interface endpoint, the private hosted zone association and any peering routes live in the router VPC but outside this stack. Delete them before `cdk destroy`, or the VPC and its subnets cannot be deleted. The stack never replaces the router subnets or their route tables (a mode switch keeps them too), so the routes you add stay.
+
+**Server flags.** Tool calls need the server to parse them: without these flags a coding agent gets tool calls back as plain text.
+
+| | vLLM (`vllm serve <model>`) | SGLang (`python -m sglang.launch_server`) |
+|---|---|---|
+| name the router forwards (`upstreamModel`) | `--served-model-name <name>` | `--served-model-name <name>` |
+| API key (the key the admin enters in the console) | `--api-key <key>` | `--api-key <key>` |
+| context window (`contextWindow`) | `--max-model-len <n>` | `--context-length <n>` |
+| tool calls | `--enable-auto-tool-choice --tool-call-parser <parser for the model>` | `--tool-call-parser <parser for the model>` |
+| reasoning models | `--reasoning-parser <parser>` | `--reasoning-parser <parser>` |
+| cached tokens in `usage` | `--enable-prompt-tokens-details` (prefix caching is on by default) | `--enable-cache-report` |
+
+**Provider entry.** In the console's Providers page, or as an entry of `providersFile`:
+
+```jsonc
+{
+  "id": "vllm",
+  "baseUrl": "https://vllm.models.example.com",      // the router appends /v1/chat/completions
+  "auth": { "scheme": "bearer", "secret": { "managed": true } },   // the console writes the key to <prefix>/providers/vllm
+  "models": [{
+    "upstreamModel": "qwen3-coder",                   // = --served-model-name
+    "family": "other", "tier": "fast",
+    "dialects": ["openai-chat"],
+    "contextWindow": 131072,                          // = --max-model-len / --context-length
+    "price": { "input": 0.05, "output": 0.2, "cacheRead": 0.005, "cacheWrite": { "5m": 0.05 } },
+    "cache": { "mode": "implicit", "minTokens": 16, "ttls": ["5m"], "defaultTtl": "5m" }
+  }]
+}
+```
+
+- **Price.** USD per million tokens. A self-hosted model may price everything at 0. To keep savings and budgets meaningful, divide the fleet's hourly cost by its measured throughput instead.
+- **Cache.** `implicit` only when the server reports cached tokens (the flags above); otherwise use `"mode": "none"` with `"ttls": []`. Prefix-cache entries on your server live as long as GPU memory allows, not a fixed TTL; `5m` is the router's estimate for its cache-aware switching.
+- **Dialects.** Declare only what your server version answers. Both serve `openai-chat`. Recent vLLM versions also serve `/v1/responses` and `/v1/messages`: send one request of each before you add `openai-responses` or `anthropic-messages`.
+- **Auth.** `{ "scheme": "none" }` works when the network path is the only control. Prefer an API key: it stops anything else in the model VPC from using the router's path, and the console never shows the key again.
+- **Family** is scoped to the provider: a conversation never carries reasoning state between `vllm/…` and a Bedrock model. Put the model in a pool beside Bedrock models of the same tier, and they are its siblings: when the server answers 429 or 5xx, or cannot be reached, the conversation moves to one of them on its next call. The router does not queue for your GPUs, so size the fleet for peak or let the siblings absorb the overflow.
+- **Check it.** After activation, send a request with `x-router-hint: pin=vllm/qwen3-coder` and look for `vllm/qwen3-coder` in the `x-router-model` response header. A key saved in the console reaches the running router tasks within 5 minutes (`SECRET_REFRESH_MS`).
 
 ## Deploy order
 
