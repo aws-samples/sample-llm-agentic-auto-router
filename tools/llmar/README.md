@@ -9,7 +9,7 @@ file is for maintainers.
 
 ```bash
 mkdir -p ~/bin
-curl -fsSLo ~/bin/llmar <raw URL of tools/llmar/llmar> && chmod +x ~/bin/llmar
+curl -fsSLo ~/bin/llmar https://raw.githubusercontent.com/aws-samples/sample-llm-agentic-auto-router/main/tools/llmar/llmar && chmod +x ~/bin/llmar
 ln -sf llmar ~/bin/llmar-token && ln -sf llmar ~/bin/llmar-login
 llmar configure --from '<JSON block from the Get started page>'
 llmar login

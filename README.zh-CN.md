@@ -141,7 +141,7 @@ cd infra && npx cdk deploy -c region=<aws-region> -c account=<account-id> -c pre
 
 ```bash
 mkdir -p ~/bin
-curl -fsSLo ~/bin/llmar <raw URL of tools/llmar/llmar> && chmod +x ~/bin/llmar
+curl -fsSLo ~/bin/llmar https://raw.githubusercontent.com/aws-samples/sample-llm-agentic-auto-router/main/tools/llmar/llmar && chmod +x ~/bin/llmar
 ln -sf llmar ~/bin/llmar-token && ln -sf llmar ~/bin/llmar-login
 llmar configure --from '<JSON block from the console Get started page>'
 llmar login      # browser sign-in with your password
@@ -295,7 +295,7 @@ enable_request_compression = false     # the gateway/router path takes identity-
 ```powershell
 $bin = "$HOME\bin"
 New-Item -ItemType Directory -Force $bin | Out-Null
-curl.exe -fsSLo "$bin\llmar" '<raw URL of tools/llmar/llmar>'
+curl.exe -fsSLo "$bin\llmar" 'https://raw.githubusercontent.com/aws-samples/sample-llm-agentic-auto-router/main/tools/llmar/llmar'
 Set-Content "$bin\llmar.cmd"       '@python "%~dp0llmar" %*'
 Set-Content "$bin\llmar-token.cmd" '@python "%~dp0llmar" token %*'
 Set-Content "$bin\llmar-login.cmd" '@python "%~dp0llmar" login %*'

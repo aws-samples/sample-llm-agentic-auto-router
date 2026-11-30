@@ -384,10 +384,11 @@ router log group --subscription (kind model|error|rejected|config)--> usage-inge
 | `consoleThrottle` | `1000,2000` | HTTP API stage throttling `<rate>,<burst>`. |
 | `rulesModel` | `global.openai.gpt-6.1-sol` | Model that turns a sentence into routing rules on the routing page (edit time only, about $0.005 a call). Any model in the Region catalog with Chat Completions or Messages; the console API may invoke only this one. `none` turns it off. |
 
-**Repository links in the web app.** Build the bundle with `VITE_CONSOLE_REPO_URL=https://github.com/<owner>/<repo>`
-(and `VITE_CONSOLE_REPO_BRANCH`, default `main`) so Get started shows a working `curl` for the `llmar` CLI (the raw
-URL of `tools/llmar/llmar`) and repository paths become links. Without it the console shows placeholders, so no
-repository is baked in:
+**Repository links in the web app.** By default Get started shows a working `curl` for the `llmar` CLI (the raw URL
+of `tools/llmar/llmar` in `https://github.com/aws-samples/sample-llm-agentic-auto-router`) and repository paths
+become links. If you build from a fork, build the bundle with `VITE_CONSOLE_REPO_URL=https://github.com/<owner>/<repo>`
+(and `VITE_CONSOLE_REPO_BRANCH`, default `main`) to point them at your copy. An empty `VITE_CONSOLE_REPO_URL`
+turns the links off, and the console shows placeholders instead:
 
 ```bash
 VITE_CONSOLE_REPO_URL=https://github.com/<owner>/<repo> pnpm -C packages/console-web build

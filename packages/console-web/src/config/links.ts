@@ -1,8 +1,10 @@
-// Build constants (not deployment data). The repository URL is set by whoever builds the console
-// (VITE_CONSOLE_REPO_URL, e.g. https://github.com/<owner>/<repo>); without it the console shows repository paths as
-// text instead of links, so no personal default is baked in.
+// Build constants (not deployment data). The repository URL defaults to the official sample repository; someone who
+// builds the console from a fork sets VITE_CONSOLE_REPO_URL (e.g. https://github.com/<owner>/<repo>) to point the links
+// and the `llmar` download at their copy. An empty value turns the links off: the console then shows repository paths
+// as text.
 
-const repo = (import.meta.env.VITE_CONSOLE_REPO_URL as string | undefined)?.replace(/\/$/, '') ?? ''
+const DEFAULT_REPO_URL = 'https://github.com/aws-samples/sample-llm-agentic-auto-router'
+const repo = ((import.meta.env.VITE_CONSOLE_REPO_URL as string | undefined) ?? DEFAULT_REPO_URL).replace(/\/$/, '')
 const branch = (import.meta.env.VITE_CONSOLE_REPO_BRANCH as string | undefined) ?? 'main'
 
 export const HARBOR_SUMMARY_PATH = 'docs/experiments/harbor-summary.zh-CN.md'

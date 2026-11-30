@@ -259,9 +259,11 @@ describe.each(['en', 'zh-CN'] as Locale[])('effective configuration in %s (0d-ef
     const t = createTranslator(locale, await loadMessages(locale))
     await renderPage(GetStarted, { locale, sub: 'u-mia', groups: ['member'] })
     await screen.findByText(t('getStarted.step4.button'), {}, { timeout: 8000 })
-    // No repository URL is configured in tests: the install step shows the CLI URL as a missing deployment value.
+    // The repository URL defaults to the official sample: the install step shows its real CLI URL, not a placeholder.
     const marks = document.querySelectorAll('mark[data-testid="placeholder"]')
-    expect([...marks].some((m) => m.textContent?.includes('raw URL'))).toBe(true)
+    expect([...marks].some((m) => m.textContent?.includes('raw URL'))).toBe(false)
+    expect([...document.querySelectorAll('pre')].some((p) => p.textContent?.includes(
+      'https://raw.githubusercontent.com/aws-samples/sample-llm-agentic-auto-router/main/tools/llmar/llmar'))).toBe(true)
     expect(screen.getAllByText(t('ext.code.replace.title')).length).toBeGreaterThan(0)
     expect(screen.getByText(t('ext.getStarted.faq.title'))).toBeTruthy()
   })
