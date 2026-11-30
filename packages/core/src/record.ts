@@ -114,6 +114,10 @@ async function recordNow(
   if (lastBlock !== undefined) state.lastPrefixHash = lastBlock
   // Task 11-20: the items a served strip dropped stay dropped on every later request of the lineage.
   if (decision.strip !== undefined && decision.strip.keys.length > 0) state.stripKeys = unionKeys(state.stripKeys, decision.strip.keys)
+  // ADR 0004: the lane this lineage was served in (kept when a later decision is outside it: the lineage was in it).
+  if (decision.lane !== undefined && (state.lane?.name !== decision.lane.name || state.lane.sealed !== decision.lane.sealed)) {
+    state.lane = { name: decision.lane.name, sealed: decision.lane.sealed, atMs: nowMs }
+  }
   delete state.lastFailure
   if (state.failures) {
     const rest = { ...state.failures }
@@ -340,12 +344,19 @@ function unionKeys(stored: string[] | undefined, keys: readonly string[]): strin
   return [...out]
 }
 
-/** Profiles (models + failover ids) in the dialect pool: the bound on SessionState.failures. */
+/** Profiles (models + failover ids) in the dialect pool and lanes: the bound on SessionState.failures. */
 function poolProfileCount(policy: Policy, dialect: Dialect): number {
   const ids = new Set<string>()
   for (const e of policy.pools[dialect]?.models ?? []) {
     ids.add(e.model)
     for (const f of e.failover ?? []) ids.add(f)
+  }
+  // Lane models fail over among themselves (ADR 0004): their failures need room in the same map.
+  for (const lane of Object.values(policy.lanes ?? {})) {
+    for (const e of lane.models[dialect] ?? []) {
+      ids.add(e.model)
+      for (const f of e.failover ?? []) ids.add(f)
+    }
   }
   return ids.size
 }

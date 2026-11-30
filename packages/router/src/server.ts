@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Cap, CardContext, Decision, DecisionPatch, DeferredField, Engine, RequestSummary, StateStore } from '@auto-router/core'
-import { AccessCapError, PinNotPortableError, pinAllowedByCap, RETRYABLE_STATUS, tierOfPoolModel, tierWithinCap } from '@auto-router/core'
+import { AccessCapError, LaneError, PinNotPortableError, pinAllowedByCap, RETRYABLE_STATUS, tierOfPoolModel, tierWithinCap } from '@auto-router/core'
 import { BEDROCK_PROVIDER, providerOf, splitModelId } from '@auto-router/pricing'
 import { ASSESSOR_GRACE_MS, type AssessorTrace, type RouterAssessor } from './assessor.ts'
 import { costBound, costFor, emit, hitRate, hopTokenOf, lineageLabel, loggedHeaders, stdoutSink, type LogSink, type RequestLog } from './account.ts'
@@ -18,11 +18,11 @@ import { forward, upstreamHeaders, type Signer } from './forward.ts'
 import { applyBodyHints, coreHeaders } from './hints.ts'
 import { principalKey, type IdentityGate, type IdentityMode } from './identity.ts'
 import { createInboundCheck, type InboundCheck } from './inbound.ts'
-import { allowedModels, poolTiers } from './models.ts'
+import { allowedModels, laneTiers, poolTiers } from './models.ts'
 import { createProviders, headerTimeoutMs, providerHeaders, type Providers } from './providers.ts'
 import { routeOf, upstreamUrl } from './routes.ts'
 import { createRuntime, type Generation, type RuntimeRef } from './runtime.ts'
-import { ASSESSOR_LIMITS, bakedDocument, resolveCap } from './settings.ts'
+import { ASSESSOR_LIMITS, bakedDocument, resolveCap, resolveLane } from './settings.ts'
 import { errorCode, relay } from './stream.ts'
 
 /**
@@ -142,6 +142,13 @@ function forbid(res: ServerResponse): void {
 }
 
 const MAX_REASON = 200
+const LANE_ERROR: Record<LaneError['code'], string> = {
+  'lane-unavailable': 'your requests are bound to a lane that is not available',
+  'lane-pin-outside': 'the model is outside the lane your requests are bound to',
+  'lane-no-model': 'the lane your requests are bound to has no model for this API',
+  'lane-context': 'no model of the lane your requests are bound to fits this request',
+  'lane-not-portable': 'the conversation carries state that cannot move into the lane your requests are bound to',
+}
 const IDENTITY_ERROR: Record<401 | 403 | 429, string> = { 401: 'unauthorized', 403: 'forbidden', 429: 'budget exceeded' }
 
 /**
@@ -169,6 +176,7 @@ function decisionLog(d: Decision): NonNullable<RequestLog['decision']> {
     ...(d.wouldChoose ? { wouldChoose: d.wouldChoose } : {}), ...(d.estimate ? { estimate: d.estimate } : {}),
     ...(d.projected ? { projected: d.projected } : {}),
     ...(d.projectedAssessed ? { projectedAssessed: d.projectedAssessed } : {}),
+    ...(d.lane ? { lane: { ...d.lane } } : {}),
   }
 }
 
@@ -358,7 +366,19 @@ export function createRouter(deps: RouterDeps): Router {
       if (!id.ok) { log.configVersion = gen.configVersion; log.reason = id.code; req.resume(); finish(id.status, { error: IDENTITY_ERROR[id.status], code: id.code }); return }
     }
     const resolved = resolveCap(gen.document.access, gen.principals, principal)
-    const cap: Cap | undefined = resolved.cap?.maxTier !== undefined || resolved.cap?.allowPins?.length ? resolved.cap : undefined
+    // ADR 0004: a bound caller is served inside its sealed lane only; a binding the policy cannot honour is refused.
+    const bound = resolveLane(gen.policy, gen.principals, principal)
+    const laneName = bound.lane
+    if (bound.refuse !== undefined) {
+      log.configVersion = gen.configVersion
+      log.reason = bound.refuse
+      req.resume()
+      finish(403, { error: 'your requests are bound to a lane that is not available', code: bound.refuse })
+      return
+    }
+    if (laneName !== undefined) log.lane = laneName
+    // A cap's maxTier does not apply inside a lane (lanes are not ranked against tiers).
+    const cap: Cap | undefined = laneName === undefined && (resolved.cap?.maxTier !== undefined || resolved.cap?.allowPins?.length) ? resolved.cap : undefined
     log.configVersion = gen.configVersion
     log.catalogVersion = catalog.version
     log.kind = 'model'
@@ -438,9 +458,9 @@ export function createRouter(deps: RouterDeps): Router {
       tDecide = now()
       const card = deps.card ?? assessor?.card
       // deferAssessment (C(b)): core does not hold the served decision for a consultation whose opinion cannot change it.
-      const extras = card || cap || assessor || ignoreBodyModel
+      const extras = card || cap || assessor || ignoreBodyModel || laneName !== undefined
         ? { ...(card ? { card: (ctx: CardContext) => card(summary, body, ctx, principal) } : {}), ...(cap ? { cap } : {}), ...(assessor ? { deferAssessment: true } : {}),
-            ...(ignoreBodyModel ? { ignoreBodyModel: true as const } : {}) }
+            ...(ignoreBodyModel ? { ignoreBodyModel: true as const } : {}), ...(laneName !== undefined ? { lane: laneName } : {}) }
         : undefined
       if (assessor) {
         // Consultation happens inside decide() (core bounds it); the trace collects its structured audit fields, also
@@ -460,6 +480,13 @@ export function createRouter(deps: RouterDeps): Router {
         log.reason = e.code
         log.pinNotPortable = e.tags
         finish(400, { error: 'the conversation carries state that cannot move to the pinned model of another provider', code: e.code })
+        return
+      }
+      if (e instanceof LaneError) {
+        // ADR 0004: what a sealed lane cannot serve is refused before any upstream call, never sent elsewhere. 4xx only.
+        log.reason = e.code
+        const forbidden = e.code === 'lane-unavailable' || e.code === 'lane-pin-outside'
+        finish(forbidden ? 403 : 400, { error: LANE_ERROR[e.code], code: e.code })
         return
       }
       if (e instanceof AccessCapError) {
@@ -491,8 +518,9 @@ export function createRouter(deps: RouterDeps): Router {
       const betas = parseBetas(compat.header)
       if (betas.length) {
         const current = (await store.get(summary.session.lineage))?.current
-        // A veto moves up a tier, never above the caller's cap.
-        const pool = poolTiers(gen.policy, catalog, route.dialect).filter((m) => tierWithinCap(cap, m.tier))
+        // A veto moves up a tier, never above the caller's cap; in a lane, only to another model of the lane.
+        const pool = decision.lane !== undefined ? laneTiers(gen.policy, decision.lane.name, route.dialect)
+          : poolTiers(gen.policy, catalog, route.dialect).filter((m) => tierWithinCap(cap, m.tier))
         const before = providerOf(decision.model)
         const v = betaVeto(decision, betas, { ...(current ? { current } : {}), pool }, deps.betaTable)
         decision = v.decision
@@ -631,7 +659,7 @@ export function createRouter(deps: RouterDeps): Router {
     const rotatable = (r: Response | { network: string }) => gen.policy.failover.profileRotateOn.includes(r instanceof Response ? r.status : 502)
     // Profiles are a Bedrock notion: no rotation from or to a registry model (core's sibling failover covers them).
     if (bedrock && failed(up) && rotatable(up) && !abort.signal.aborted && !deadline.signal.aborted && !chainLocked) {
-      const to = failoverTargets(gen.policy, route.dialect, decision.model).find((m) => universe.has(m) && providerOf(m) === BEDROCK_PROVIDER)
+      const to = failoverTargets(gen.policy, route.dialect, decision.model, decision.lane?.name).find((m) => universe.has(m) && providerOf(m) === BEDROCK_PROVIDER)
       if (to) {
         const status = up instanceof Response ? up.status : up.network
         if (up instanceof Response) await up.body?.cancel().catch(() => undefined)

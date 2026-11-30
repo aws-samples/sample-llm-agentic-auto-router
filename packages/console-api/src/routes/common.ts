@@ -109,7 +109,7 @@ export function capOf(v: unknown, at: string): Cap | null | undefined {
   return v as Cap
 }
 
-export function applyOptional<K extends 'budget' | 'cap'>(m: MemberSettings, k: K, v: MemberSettings[K] | null | undefined): void {
+export function applyOptional<K extends 'budget' | 'cap' | 'lane'>(m: MemberSettings, k: K, v: MemberSettings[K] | null | undefined): void {
   if (v === null) delete m[k]
   else if (v !== undefined) m[k] = v
 }

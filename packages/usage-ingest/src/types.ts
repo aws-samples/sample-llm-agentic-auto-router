@@ -23,6 +23,8 @@ export interface DecisionLine {
   projected?: { model: string; switch: boolean }
   /** Observe mode: the model auto would serve with the assessor's proposal applied (parent 11-09 contract). */
   projectedAssessed?: { model: string; switch: boolean }
+  /** ADR 0004 (router ≥ lanes): the decision was made inside this lane. */
+  lane?: { name: string; sealed: boolean; source: string }
 }
 
 export interface AssessorLine {
@@ -121,6 +123,8 @@ export interface RouterLine {
   compactionRequest?: true
   /** A client's one-off side call (router ≥ 2026-11-22): 'thread-title' = the Codex TUI's title request. */
   sideCall?: 'thread-title'
+  /** ADR 0004 (router ≥ lanes): the lane the caller is bound to, on every line of a bound caller (refusals included). */
+  lane?: string
 }
 
 /**

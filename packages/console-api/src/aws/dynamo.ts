@@ -300,7 +300,7 @@ export function memberFrom(k: string, o: Record<string, unknown>): MemberSetting
     key: k, group: (o.role === 'admin' || o.role === 'service' ? o.role : 'member') as MemberSettings['group'],
     ...(budget ? { budget } : {}), ...(o.cap && typeof o.cap === 'object' ? { cap: o.cap as MemberSettings['cap'] } : {}),
     ...(typeof o.name === 'string' ? { name: o.name } : {}), ...(typeof o.description === 'string' ? { description: o.description } : {}),
-    ...(o.status === 'disabled' ? { disabled: true } : {}),
+    ...(o.status === 'disabled' ? { disabled: true } : {}), ...(typeof o.lane === 'string' ? { lane: o.lane } : {}),
     createdAt: typeof o.createdAt === 'string' ? o.createdAt : '', updatedAt: typeof o.updatedAt === 'string' ? o.updatedAt : '',
   }
 }
@@ -310,6 +310,7 @@ export function memberTo(m: MemberSettings): Record<string, unknown> {
     status: m.disabled ? 'disabled' : 'active', role: m.group, budgetMonthlyUsd: m.budget ? m.budget.monthlyUsd : null,
     ...(m.budget ? { budgetAlertAt: m.budget.alertAt, budgetHardStop: m.budget.hardStop } : {}), ...(m.cap ? { cap: m.cap } : {}),
     ...(m.name !== undefined ? { name: m.name } : {}), ...(m.description !== undefined ? { description: m.description } : {}),
+    ...(m.lane !== undefined ? { lane: m.lane } : {}),
     createdAt: m.createdAt, updatedAt: m.updatedAt,
   }
 }

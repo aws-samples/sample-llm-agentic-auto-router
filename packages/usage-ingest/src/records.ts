@@ -26,6 +26,13 @@ const DAY_S = 86_400
 const ID_RE = /^[A-Za-z0-9_.:+@-]{1,128}$/
 
 /** s2xx | s3xx | s4xx | s5xx | s499 (client closed), for the model/error lines (rejected lines: rej*). */
+const LANE_RE = /^[a-z][a-z0-9-]{0,23}$/
+/** The lane of a line: the decision's (where it was served), else the caller's binding; codes only. */
+export function laneOf(line: RouterLine): string | undefined {
+  const n = line.decision?.lane?.name ?? line.lane
+  return typeof n === 'string' && LANE_RE.test(n) ? n : undefined
+}
+
 export function statusClass(status: number): string {
   if (status === 499) return 's499'
   const c = Math.floor(status / 100)
@@ -86,6 +93,8 @@ export function counters(line: RouterLine, f: LineFigures): Record<string, numbe
     add('bound', f.bound)
   }
   if (f.excluded) add(`ex_${f.excluded}`, 1)
+  // ADR 0004: spend served in lanes, apart from the tier savings set (its A is in `spend` too).
+  if (f.excluded === 'lane') add('laneSpend', f.a)
   if (f.costMismatch) add('costMismatch', 1)
   add('cnet', f.cNet)
   add('cold', f.coldOther)
@@ -240,6 +249,8 @@ function recordFields(line: RouterLine, f: LineFigures, resolved: ResolvedConfig
     upstreamError: typeof line.upstreamError === 'string' && /^[A-Za-z][A-Za-z0-9_.:-]{0,59}$/.test(line.upstreamError) ? line.upstreamError : undefined,
     reason: line.reason, clientAborted: line.clientAborted, compactionRequest: line.compactionRequest === true ? true : undefined,
     sideCall: line.sideCall === 'thread-title' ? line.sideCall : undefined,
+    // ADR 0004: the lane the request was served in (else the caller's binding, e.g. on a refusal); a code only.
+    lane: laneOf(line),
     bodyReadMs: line.bodyReadMs, overheadMs: line.overheadMs, decideMs: line.decideMs, upstreamTtfbMs: line.upstreamTtfbMs,
     durationMs: line.durationMs,
   }

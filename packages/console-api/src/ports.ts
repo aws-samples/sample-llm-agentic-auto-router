@@ -21,6 +21,8 @@ export interface MemberSettings {
   group: PrincipalGroup
   budget?: Budget
   cap?: Cap
+  /** ADR 0004: the sealed lane the principal is bound to (principals.json `lane`). */
+  lane?: string
   /** Service clients: display name and description (members' names live in Cognito). */
   name?: string
   description?: string

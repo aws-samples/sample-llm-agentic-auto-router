@@ -3,10 +3,10 @@ import { cachedAssessment, memoKey, opinionOf, remember, runAssessor, turnKeyOf,
 import { tierWithinCap, type Cap } from './cap.ts'
 import { estimateCost } from './cost.ts'
 import { lateOf, sharedOf, type Carried, type DecisionPatch, type DeferredField, type LateRegistry } from './deferred.ts'
-import { STRIP_KEYS_MAX, STRIPPABLE_TAGS, tierRank, TIERS, type LineageKind, type Policy, type PolicyRule, type PoolEntry, type Portability, type Tier } from './policy.ts'
+import { laneModelIds, STRIP_KEYS_MAX, STRIPPABLE_TAGS, tierRank, TIERS, type LineageKind, type Policy, type PolicyRule, type PoolEntry, type Portability, type Tier } from './policy.ts'
 import { requestedServiceTier, tierPrice, type Dialect, type ModelPrice } from './pricing-types.ts'
 import { templateFamilyOf } from './summarize/index.ts'
-import type { AssessedTurn, Assessment, CardContext, Decision, DecideExtras, DecisionPoint, RequestSummary, SessionState, StateStore, StripSet } from './types.ts'
+import type { AssessedTurn, Assessment, CardContext, Decision, DecideExtras, DecisionPoint, LaneDecision, RequestSummary, SessionState, StateStore, StripSet } from './types.ts'
 import { blockSetOf, isExpired, isRecordLive, maxLiveTokens, recordsOf, warmTokens, writeTtlFor } from './warmth.ts'
 
 /**
@@ -39,6 +39,29 @@ export class PinNotPortableError extends Error {
     super(`pin-not-portable for ${dialect}: ${tags.join(',')}`)
     this.name = 'PinNotPortableError'
     this.dialect = dialect
+    this.tags = tags
+  }
+}
+
+/**
+ * ADR 0004: a request a sealed lane cannot serve, refused before any upstream call (never sent outside the lane). The
+ * router answers 4xx with the code: 'lane-unavailable' (403: the bound lane is not a sealed lane of the policy),
+ * 'lane-pin-outside' (403: a pin to a model outside the lane), 'lane-no-model' (400: no lane model speaks the dialect),
+ * 'lane-context' (400: no lane model fits the prompt), 'lane-not-portable' (400: the conversation's state cannot move
+ * into the lane; `tags` names the blocking state).
+ */
+export type LaneErrorCode = 'lane-unavailable' | 'lane-pin-outside' | 'lane-no-model' | 'lane-context' | 'lane-not-portable'
+export class LaneError extends Error {
+  readonly code: LaneErrorCode
+  readonly dialect: Dialect
+  readonly lane: string
+  readonly tags: string[]
+  constructor(dialect: Dialect, lane: string, code: LaneErrorCode, detail: string, tags: string[] = []) {
+    super(`${code} for ${dialect} in lane ${lane}: ${detail}`)
+    this.name = 'LaneError'
+    this.code = code
+    this.dialect = dialect
+    this.lane = lane
     this.tags = tags
   }
 }
@@ -94,6 +117,9 @@ export async function decide(ctx: DecideContext, s: RequestSummary, extras?: Dec
   const isAlias = Object.hasOwn(policy.aliases, requested)
   const tag = `family=${templateFamilyOf(s)} est=${s.prefix.estPromptTokens}`
 
+  // ADR 0004: a caller bound to a lane is decided inside it, before pins (a pin must name a lane model).
+  if (extras?.lane !== undefined) return decideLane(ctx, s, extras.lane, base, extras)
+
   // 1. Pinned (R11). A concrete model is a pin in both modes (admin console 0.3a): auto would pin it, so an observe
   // evaluation of it would describe something auto never does. The caller checks pins against the access cap.
   if (s.hints.pin) return pinned(ctx, s, { ...base, action: 'pin', model: s.hints.pin, point: 'pinned', reason: `pin: x-router-pin ${s.hints.pin}; ${tag}` })
@@ -105,25 +131,7 @@ export async function decide(ctx: DecideContext, s: RequestSummary, extras?: Dec
   if (!pool || pool.models.length === 0) throw new NoEligibleModelError(s.dialect, 'no pool configured')
   const cap = extras?.cap?.maxTier !== undefined ? extras.cap : undefined
 
-  let state = await ctx.store.get(s.session.lineage)
-  let newUnderRoot = false
-  if (state === undefined) {
-    // Root index (optional store method): a lineage first noted under a root we had already seen is a
-    // sub-agent. rootSeen is stable per (root, lineage), so a retry or a concurrent first call of the same
-    // sub-agent lineage (no state yet) is classified the same way. A lineage that is its own root
-    // (hand-built summaries, e.g. replay) never is, whatever arrived first.
-    if (ctx.store.noteRoot) {
-      const seen = await ctx.store.noteRoot(s.session.root, s.session.lineage)
-      newUnderRoot = seen.rootSeen && s.session.root !== s.session.lineage
-    }
-    // A chain continued under another lineage (e.g. session headers added mid-chain) still has its alias. A side call
-    // never reads it (task 11-22 D3: no state of the main conversation); a chain without state locks as usual.
-    const alias = s.previousResponseId && s.hints.sideCall === undefined ? `resp:${s.previousResponseId}` : undefined
-    if (alias !== undefined && alias !== s.session.lineage) {
-      const a = await ctx.store.get(alias)
-      if (a?.current !== undefined) state = a
-    }
-  }
+  const { state, newUnderRoot } = await loadState(ctx, s)
   // Opt-in session-scoped tier (§13): only the root lineage's first served decision may consult; every other
   // auto decision under the root takes the tier of the root lineage's current model.
   let inherited: Inherited | undefined
@@ -221,6 +229,171 @@ export async function decide(ctx: DecideContext, s: RequestSummary, extras?: Dec
     return patch
   }, () => ({ ...(fallback ? { projectedAssessed: fallback } : {}), ...(consult ? { assessment: errorAssessment(cfg as AssessorConfig) } : {}) }))
   return provisional
+}
+
+/** The lineage's state, and whether a lineage without state is new under a root already seen (a sub-agent). */
+async function loadState(ctx: DecideContext, s: RequestSummary): Promise<{ state: SessionState | undefined; newUnderRoot: boolean }> {
+  let state = await ctx.store.get(s.session.lineage)
+  let newUnderRoot = false
+  if (state === undefined) {
+    // Root index (optional store method): a lineage first noted under a root we had already seen is a
+    // sub-agent. rootSeen is stable per (root, lineage), so a retry or a concurrent first call of the same
+    // sub-agent lineage (no state yet) is classified the same way. A lineage that is its own root
+    // (hand-built summaries, e.g. replay) never is, whatever arrived first.
+    if (ctx.store.noteRoot) {
+      const seen = await ctx.store.noteRoot(s.session.root, s.session.lineage)
+      newUnderRoot = seen.rootSeen && s.session.root !== s.session.lineage
+    }
+    // A chain continued under another lineage (e.g. session headers added mid-chain) still has its alias. A side call
+    // never reads it (task 11-22 D3: no state of the main conversation); a chain without state locks as usual.
+    const alias = s.previousResponseId && s.hints.sideCall === undefined ? `resp:${s.previousResponseId}` : undefined
+    if (alias !== undefined && alias !== s.session.lineage) {
+      const a = await ctx.store.get(alias)
+      if (a?.current !== undefined) state = a
+    }
+  }
+  return { state, newUnderRoot }
+}
+
+/** Lane candidates share one rank (lanes are not ranked, ADR 0004), so failover()'s same-tier sibling is any lane model. */
+const LANE_RANK: Tier = 'standard'
+
+/**
+ * ADR 0004: a decision inside lane `name` (P1: the caller's binding, a sealed lane). Tier hints, aliases, rules, session
+ * tier, caps and the assessor do not apply. A pin must name a lane model; a side call's body model outside the lane is
+ * read as not named. Candidates are the lane's models for the dialect, in order; failover (profiles, then another lane
+ * model) never leaves them. A lineage on a lane model keeps it until a break point (then the first eligible lane model)
+ * or until it no longer passes the gate; hard locks hold as in the pool. A lineage outside the lane moves in at once,
+ * stripping strippable state like a pin across providers; state that cannot move throws 'lane-not-portable'. Nothing
+ * to serve throws LaneError; nothing is ever served outside the lane. Both policy modes serve the lane.
+ */
+async function decideLane(ctx: DecideContext, s: RequestSummary, name: string, base: { policyVersion: string; mode: Policy['mode'] }, extras: DecideExtras): Promise<Decision> {
+  const { policy, catalog } = ctx
+  const lane = policy.lanes?.[name]
+  if (lane === undefined || !lane.sealed) throw new LaneError(s.dialect, name, 'lane-unavailable', 'the policy has no sealed lane of that name')
+  const info: LaneDecision = { name, sealed: true, source: 'binding' }
+  const tag = `family=${templateFamilyOf(s)} est=${s.prefix.estPromptTokens}; lane:${name}`
+  const inLane = new Set(laneModelIds(lane, s.dialect))
+
+  // Pins: x-router-pin, or a concrete model (a side call's body model outside the lane is read as not named).
+  const requested = s.requestedModel
+  const isAlias = Object.hasOwn(policy.aliases, requested)
+  const bodyIgnored = s.hints.sideCall !== undefined && (extras.ignoreBodyModel === true || !inLane.has(requested))
+  const pin = s.hints.pin ?? (!isAlias && !bodyIgnored ? requested : undefined)
+  if (pin !== undefined) {
+    if (!inLane.has(pin)) throw new LaneError(s.dialect, name, 'lane-pin-outside', `${pin} is not a ${s.dialect} model of the lane`)
+    const via = s.hints.pin !== undefined ? `x-router-pin ${pin}` : `concrete model ${pin}`
+    return pinned(ctx, s, { ...base, action: 'pin', model: pin, point: 'pinned', reason: `pin: ${via}; ${tag}`, lane: info })
+  }
+
+  const cands: Candidate[] = []
+  for (const entry of lane.models[s.dialect] ?? []) {
+    const price = catalog.get(entry.model)
+    if (price && price.dialects.includes(s.dialect)) cands.push({ entry: { model: entry.model, ...(entry.failover ? { failover: entry.failover } : {}) }, tier: LANE_RANK, price })
+  }
+  if (cands.length === 0) throw new LaneError(s.dialect, name, 'lane-no-model', 'no lane model in the catalog speaks the dialect')
+
+  const { state, newUnderRoot } = await loadState(ctx, s)
+  const current = state?.current
+  const currentEntry = current !== undefined ? entryOf(cands, current) : undefined
+  const currentPrice = current !== undefined ? catalog.get(current) : undefined
+  const est = s.prefix.estPromptTokens
+  const maxOut = s.maxOutputTokens ?? 0
+  const fits = (p: ModelPrice): boolean => est <= p.contextWindow * policy.gate.contextHeadroom
+  const fitsPhysically = (p: ModelPrice): boolean => est + maxOut <= p.contextWindow
+  const inputRate = (p: ModelPrice): number => tierPrice(p, requestedServiceTier(p, s.dialect)).price.input
+  const sameFamily = (c: Candidate): boolean => currentPrice !== undefined && c.price.family === currentPrice.family
+    && (c.price.provider ?? 'bedrock') === (currentPrice.provider ?? 'bedrock')
+
+  // Where the conversation's state lets it go.
+  let portable: Candidate[]
+  let strip: StripSet | undefined
+  const restricted = current !== undefined && s.nonPortableState.length > 0
+  if (currentEntry !== undefined || current === undefined) {
+    // On a lane model (or no model yet): as in the pool; 'strip-upgrade' has no higher tier here, so it binds like same-model.
+    const rule = restricted ? strictest(s.nonPortableState, policy.portability) : undefined
+    portable = restricted ? cands.filter((c) => c === currentEntry || (rule === 'same-family' && sameFamily(c))) : cands
+  } else {
+    // Entering from outside the lane: like a pin across providers, strippable state is dropped, other state must be
+    // same-family portable to the target, and a response chain cannot move.
+    const keys = s.nonPortableState.some((t) => STRIPPABLE_TAGS.has(t)) || (state?.stripKeys?.length ?? 0) > 0 ? stripSetOf(s, state) : []
+    const blockingFor = (c: Candidate): string[] => {
+      const b = s.nonPortableState.filter((t) => !STRIPPABLE_TAGS.has(t) && !((policy.portability[t] ?? 'same-model') === 'same-family' && sameFamily(c)))
+      if (s.previousResponseId) b.push('previous-response-id')
+      if (keys.length > STRIP_KEYS_MAX) b.push('strip-keys-max')
+      return b
+    }
+    portable = cands.filter((c) => blockingFor(c).length === 0)
+    if (portable.length === 0) {
+      const tags = [...new Set(cands.flatMap(blockingFor))]
+      throw new LaneError(s.dialect, name, 'lane-not-portable', `state ${tags.join(',')} cannot move from ${current} into the lane`, tags)
+    }
+    if (keys.length > 0) strip = { tag: STRIP_TAG, keys }
+  }
+
+  // Context gate, inside the lane only: nothing that fits is a refusal, never a model outside it.
+  let eligible = portable.filter((c) => fits(c.price))
+  let gateNote = ''
+  if (eligible.length === 0) {
+    const physical = portable.filter((c) => fitsPhysically(c.price))
+    if (currentEntry !== undefined && portable.includes(currentEntry) && fitsPhysically(currentPrice ?? currentEntry.price)) {
+      eligible = [currentEntry]
+      gateNote = '; gate-fallback:current'
+    } else if (physical.length > 0) {
+      eligible = [physical.reduce((a, b) => (inputRate(b.price) < inputRate(a.price) ? b : a))]
+      gateNote = '; gate-fallback:cheapest'
+    } else {
+      throw new LaneError(s.dialect, name, 'lane-context', `no lane model fits ${est + maxOut} tokens`)
+    }
+  }
+
+  const finish = (c: Choice): Decision => {
+    const kept = c.strip ?? storedStrip(state)
+    const d: Decision = { ...base, ...c, lane: info }
+    if (kept) d.strip = kept
+    else delete d.strip
+    if (policy.mode === 'observe') {
+      d.wouldChoose = d.model
+      d.projected = projection(c, state?.projected ?? current)
+    }
+    return d
+  }
+  const retain = (point: DecisionPoint, reason: string): Choice => ({ action: 'retain', model: current as string, point, reason: `${reason}; ${tag}${gateNote}` })
+  const choose = (c: Candidate, point: DecisionPoint, code: string, text: string): Choice => {
+    const model = c.entry.model
+    const action: Decision['action'] = current === undefined ? 'initialize' : model === current ? 'retain' : 'switch'
+    const moves = strip !== undefined && model !== current
+    return { action, model, point, reason: `${code}: ${text}; ${tag}${gateNote}${moves ? `; strip:${STRIP_TAG}` : ''}`, ...(moves ? { strip } : {}) }
+  }
+
+  // Failover within the lane (profiles, then another lane model).
+  const fo = failover(ctx, s, state, cands, eligible, retain)
+  if (fo) return finish(fo)
+
+  const marginMs = policy.cache.ttlSafetyMarginMs
+  const blocks = blockSetOf(s)
+  const warm = (model: string): number => warmTokens(state, model, s, s.receivedAt, { marginMs, minTokens: catalog.get(model)?.cache.minTokens ?? 0, blocks })
+  const first = eligible[0] as Candidate
+  if (current !== undefined && currentEntry === undefined) {
+    // Outside the lane (bound mid-session, or the lane lost the model): in at once, whatever the decision point.
+    const bp = breakPoint(policy, s, state, est, warm, marginMs, catalog.get(current)?.cache.minTokens ?? 0, newUnderRoot, blocks)
+    return finish(choose(first, bp?.point ?? 'user-turn', 'lane-enter', `${current} → ${first.entry.model}`))
+  }
+  if (currentEntry !== undefined) {
+    if (s.lastTurn === 'tool-result') return finish(retain('hard-lock-tool-loop', 'hard-lock: tool loop'))
+    if (s.previousResponseId) return finish(retain('hard-lock-response-chain', `hard-lock: previous_response_id ${s.previousResponseId}`))
+    if (s.hints.compactionRequest && eligible.includes(currentEntry)) {
+      return finish(retain('compaction', 'compaction-request: client compaction call, kept on the current model'))
+    }
+    if (restricted && eligible.every((c) => c === currentEntry)) return finish(retain('hard-lock-state', `hard-lock: non-portable state ${s.nonPortableState.join(',')}`))
+  }
+  const bp = breakPoint(policy, s, state, est, warm, marginMs, catalog.get(current ?? '')?.cache.minTokens ?? 0, newUnderRoot, blocks)
+  if (bp) return finish(choose(first, bp.point, bp.code, `${bp.note ? `${bp.note}, ` : ''}lane ${name} → ${first.entry.model}`))
+  if (currentEntry === undefined) throw new Error('unreachable: no current model outside a break point')
+  if (s.lastTurn === 'assistant') return finish(retain('user-turn', 'retain: prefill'))
+  if (eligible.includes(currentEntry)) return finish(retain('user-turn', 'retain: lane'))
+  // Not 'gate-forced' (record() would mark the lineage for a tier recovery): a lane has no tier to recover.
+  return finish(choose(first, 'user-turn', 'lane-gate', `${current} no longer passes the gate → ${first.entry.model}`))
 }
 
 /** The provider of a model: the catalog entry's, else the id's prefix before the first '/', else Bedrock. */

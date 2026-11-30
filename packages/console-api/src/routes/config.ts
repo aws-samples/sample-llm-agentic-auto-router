@@ -229,6 +229,17 @@ const activate: Handler = async (ctx) => {
         [{ path: '/identity/mode', message, code: 'identity', rule: 'identity-keys-not-loaded' }], keys.reason)
     }
   }
+  // ADR 0004 (Q20): a lane binding holds only under identity require, so leaving require while callers are bound is
+  // refused, not confirmed: unbind them first.
+  const nextIdentity = (r.document.identity ?? eff.baked?.identity)?.mode
+  if (nextIdentity !== 'require') {
+    const bound = (await deps.console.listMembers()).filter((m) => m.lane !== undefined)
+    if (bound.length > 0) {
+      const message = `${bound.length} caller(s) are bound to lanes; a binding holds only under identity 'require' (unbind them first)`
+      throw new HttpError(422, 'lane-binding-identity', `identity ${nextIdentity ?? 'unknown'} refused: ${message}`,
+        [{ path: '/identity/mode', message, code: 'identity', rule: 'lane-binding-identity' }])
+    }
+  }
   const effects = effectsOf(deps, prevDoc, r.document, eff.baked)
   if (effects.some((e) => e.severity === 'disruptive') && body.confirmDisruptive !== true) {
     throw new HttpError(409, 'disruptive-unconfirmed', 'this activation moves running sessions: confirm it (confirmDisruptive)')

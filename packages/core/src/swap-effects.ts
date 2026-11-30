@@ -1,7 +1,7 @@
 // What activating `next` over `prev` does to running sessions (0d research §2.4). Pure; the console shows it before
 // a config change and asks for confirmation of 'disruptive' items (design 0.9). The router never uses it: a swap
 // is never rejected because of what it changes (determinism across tasks, rollback must always work).
-import { DIALECTS, type Policy, type Tier } from './policy.ts'
+import { DIALECTS, laneModelIds, type Policy, type Tier } from './policy.ts'
 import type { Dialect, ModelPrice, PriceCatalog } from './pricing-types.ts'
 
 export type SwapSeverity = 'info' | 'warn' | 'disruptive'
@@ -10,9 +10,12 @@ export interface SwapEffect {
     | 'mode' | 'pool-added' | 'pool-removed' | 'model-added' | 'model-removed' | 'pin-removed' | 'tier-remap' | 'default-tier'
     | 'rules' | 'alias-added' | 'alias-removed' | 'alias-retargeted' | 'observe-default' | 'failover' | 'user-turn'
     | 'session-tier' | 'portability-loosened' | 'portability-tightened' | 'tuning'
+    | 'lane-added' | 'lane-removed' | 'lane-sealed' | 'lane-unsealed' | 'lane-model-added' | 'lane-model-removed'
   severity: SwapSeverity
   dialect?: Dialect
   model?: string
+  /** The lane the effect is about (lane-* effects). */
+  lane?: string
   /** English detail for logs and the console's fallback text; the console renders its own copy from `effect`. */
   detail: string
 }
@@ -29,6 +32,7 @@ function pinnable(p: Policy): Set<string> {
   const ids = new Set<string>()
   for (const pool of Object.values(p.pools)) for (const e of pool?.models ?? []) { ids.add(e.model); for (const f of e.failover ?? []) ids.add(f) }
   for (const m of Object.values(p.observeDefaults ?? {})) if (m) ids.add(m)
+  for (const lane of Object.values(p.lanes ?? {})) for (const m of laneModelIds(lane)) ids.add(m)
   return ids
 }
 
@@ -71,6 +75,30 @@ export function policySwapEffects(prev: Policy, next: Policy, catalog: PriceCata
       add({ effect: 'observe-default', severity: 'info', dialect: d, detail: `${d}: observe default ${prev.observeDefaults?.[d] ?? '-'} → ${next.observeDefaults?.[d] ?? '-'}; lineages keep their model until their next break point` })
     }
   }
+  // Lanes (ADR 0004). A sealed lane refuses rather than serve elsewhere, so whatever takes models from one breaks requests.
+  for (const [name, a] of Object.entries(prev.lanes ?? {})) {
+    const b = next.lanes?.[name]
+    if (!b) {
+      add(a.sealed
+        ? { effect: 'lane-removed', severity: 'disruptive', lane: name, detail: `lane ${name} removed: callers bound to it and sessions in it are refused at once` }
+        : { effect: 'lane-removed', severity: 'warn', lane: name, detail: `lane ${name} removed: its sessions go back to the pool` })
+      continue
+    }
+    if (a.sealed && !b.sealed) add({ effect: 'lane-unsealed', severity: 'disruptive', lane: name, detail: `lane ${name} no longer sealed: callers bound to it are refused, and its conversations may leave it` })
+    if (!a.sealed && b.sealed) add({ effect: 'lane-sealed', severity: 'info', lane: name, detail: `lane ${name} sealed: its conversations no longer leave it` })
+    for (const d of DIALECTS) {
+      const ma = new Set(laneModelIds(a, d))
+      const mb = new Set(laneModelIds(b, d))
+      for (const m of ma) {
+        if (mb.has(m)) continue
+        add(b.sealed
+          ? { effect: 'lane-model-removed', severity: 'disruptive', lane: name, dialect: d, model: m, detail: `lane ${name}, ${d}: ${m} removed; lineages on it move to another lane model, or are refused when their state cannot move` }
+          : { effect: 'lane-model-removed', severity: 'warn', lane: name, dialect: d, model: m, detail: `lane ${name}, ${d}: ${m} removed; lineages on it move at their next decision point` })
+      }
+      for (const m of mb) if (!ma.has(m)) add({ effect: 'lane-model-added', severity: 'info', lane: name, dialect: d, model: m, detail: `lane ${name}, ${d}: ${m} joins the lane` })
+    }
+  }
+  for (const name of Object.keys(next.lanes ?? {})) if (!prev.lanes?.[name]) add({ effect: 'lane-added', severity: 'info', lane: name, detail: `lane ${name} added` })
   const pa = pinnable(prev)
   const pb = pinnable(next)
   for (const m of pa) if (!pb.has(m)) add({ effect: 'pin-removed', severity: 'disruptive', model: m, detail: `${m} is no longer allowed: requests naming it get 400 pin-not-allowed at once` })

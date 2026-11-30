@@ -14,7 +14,8 @@ export type BaselineKey = (typeof BASELINES)[number]
 export const BASELINE_TAG: Readonly<Record<BaselineKey, string>> = { static: 'st', 'tier:standard': 'ts', 'tier:frontier': 'tf', 'observe-default': 'od' }
 
 /** Why a priced line is not part of the savings figures (its A stays in spend). */
-export type Exclusion = 'pin' | 'no-decision' | 'unpriced' | 'catalog-mismatch' | 'policy-unknown' | 'access-cap'
+/** 'lane' (ADR 0004): served in a lane, which tier baselines cannot price against; its A stays in spend. */
+export type Exclusion = 'pin' | 'no-decision' | 'unpriced' | 'catalog-mismatch' | 'policy-unknown' | 'access-cap' | 'lane'
 export type BaselineExclusion = 'no-baseline' | 'baseline-infeasible'
 
 export const nano = (usd: number): number => Math.round(usd * 1e9) || 0
@@ -189,6 +190,7 @@ export function lineFigures(line: RouterLine, policy: Policy | undefined, catalo
   f.costMismatch = Math.abs(line.costUsd.total - total(u, served, st)) >= 1e-9
   f.cNet = nano(total(noCache(u), served, st)) - f.a
   if (!d) f.excluded = 'no-decision'
+  else if (d.lane !== undefined || line.lane !== undefined) f.excluded = 'lane'
   else if (d.action === 'pin') f.excluded = 'pin'
   else if (!policy || policy.version !== d.policyVersion) f.excluded = 'policy-unknown'
   else if (line.requested === undefined || policy.aliases[line.requested] === undefined) f.excluded = 'pin'

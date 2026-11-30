@@ -300,7 +300,7 @@ export function createRuntime(boot: ConfigDocument, opts: RuntimeOptions): Runti
     if (gen.providers && gen.providers !== before) void opts.providerSets?.activate(gen.providers)
     // 11-10 C1: another model in a failover list is refused by the console but only warned about here, so a document
     // activated before that check keeps working. Code and position only (dialect/index).
-    const otherModel = failoverOtherModel(gen.policy).map((f) => `failover-other-model:${f.dialect}/${f.index}`)
+    const otherModel = failoverOtherModel(gen.policy).map((f) => `failover-other-model:${f.lane !== undefined ? `lane:${f.lane}/` : ''}${f.dialect}/${f.index}`)
     const warnings = clip([...(checked.warnings ?? []), ...(b.warnings ?? []), ...unknownGroups(gen).map((g) => `unknown-group:${g}`), ...otherModel])
     line(gen, 'config', 'applied', { from, ...(warnings ? { warnings } : {}) })
     // A catalog the previous document blocked: retried now (applied, or rejected again, each logged).

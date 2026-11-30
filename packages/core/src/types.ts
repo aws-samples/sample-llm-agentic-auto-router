@@ -99,7 +99,13 @@ export interface Decision {
   projectedAssessed?: { model: string; switch: boolean }
   /** Task 11-20: provider state items the router drops from this request (portability 'strip-upgrade'). */
   strip?: StripSet
+  /** ADR 0004: the request was served in a lane; how it got there. Absent = the tier ladder decided. */
+  lane?: LaneDecision
 }
+
+/** Decision.lane. `source` 'binding': the caller is bound to the lane (DecideExtras.lane). */
+export interface LaneDecision { name: string; sealed: boolean; source: LaneSource }
+export type LaneSource = 'binding'
 
 // ---------- tier assessor hook (parent design.md §3, approved 2026-11-04; implementation in @auto-router/assessor) ----------
 export interface TierAssessor {
@@ -149,6 +155,13 @@ export interface DecideExtras {
    * An allowed concrete body model, and an x-router-pin, stay pins.
    */
   ignoreBodyModel?: true
+  /**
+   * ADR 0004, caller's resolution: the caller is bound to this lane (a sealed lane of the policy). Every decision is
+   * made inside it: tier hints, aliases, rules, session tier and the assessor do not apply, a pin must name one of its
+   * models, and a request it cannot serve throws LaneError (never a model outside it). The caller refuses a binding
+   * the policy does not hold as a sealed lane before decide().
+   */
+  lane?: string
 }
 
 /**
@@ -305,6 +318,8 @@ export interface SessionState {
    * a compaction no item matches). At most STRIP_KEYS_MAX.
    */
   stripKeys?: string[]
+  /** ADR 0004: the lane the lineage was last served in (record(), from Decision.lane), and whether it was sealed then. */
+  lane?: { name: string; sealed: boolean; atMs: number }
 }
 
 export interface StateStore {

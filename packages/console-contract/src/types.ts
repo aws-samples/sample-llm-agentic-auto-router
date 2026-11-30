@@ -80,6 +80,8 @@ export type ErrorCode =
   | 'snapshot-unavailable'    // 503: admin.models.add: no capture snapshot yet, the published catalog's snapshot is missing or invalid, or the published catalog cannot be read (run a refresh)
   | 'rollback-unavailable'    // 409: admin.catalog.rollback: no older version in the pointer history, or the target is not in it
   | 'invoke-failed'           // 502: the refresh or grant function could not be invoked; the models.json change (if any) is kept
+  | 'lane-binding-invalid'    // 422 (ADR 0004): a member or client binding names no sealed lane of the effective policy, or identity is not 'require'
+  | 'lane-binding-identity'   // 422 (ADR 0004): config.activate would leave identity below 'require' while callers are bound to lanes
   | 'model-in-policy'         // 409: admin.models.unconfirm of a model the active or deploy-time configuration uses (pool model, failover, observe default, assessor model)
   | 'catalog-held'            // 409: admin.models.confirm while the catalog is held after a rollback (resume with admin.catalog.refresh resumeAfterRollback first)
   | 'rollback-invalid'        // 409: admin.catalog.rollback: the configuration in force does not validate against the target version (issues[])
@@ -630,6 +632,8 @@ export interface Member {
   costThisMonthUsd: number
   budget?: Budget
   tierLimit?: Cap
+  /** ADR 0004: the sealed lane every request of the member is served in. */
+  lane?: string
   /** A change (disable, enable, role, limit) waits for the router's next poll. */
   applying?: true
 }
@@ -643,8 +647,9 @@ export interface MemberDetail extends Member {
   budgetStatus?: BudgetStatus
 }
 
-export interface InviteRequest { email: string; name: string; role: Role; budget?: Budget; tierLimit?: Cap }
-export interface MemberPatch { role?: Role; budget?: Budget | null; tierLimit?: Cap | null }
+export interface InviteRequest { email: string; name: string; role: Role; budget?: Budget; tierLimit?: Cap; lane?: string }
+/** `lane`: a sealed lane of the effective policy, under identity require (422 lane-binding-invalid otherwise); null unbinds. */
+export interface MemberPatch { role?: Role; budget?: Budget | null; tierLimit?: Cap | null; lane?: string | null }
 /** No reset-mfa: the user pool has MFA off (user decision 2026-11-08). */
 export type MemberAction = 'resend-invite' | 'disable' | 'enable' | 'sign-out'
 export interface ActionRequest<A extends string> { action: A }
@@ -662,14 +667,16 @@ export interface ServiceClient {
   scope: string
   budget?: Budget
   tierLimit?: Cap
+  /** ADR 0004: the sealed lane every request of the client is served in. */
+  lane?: string
 }
 
-export interface CreateClientRequest { name: string; description?: string; budget?: Budget; tierLimit?: Cap }
+export interface CreateClientRequest { name: string; description?: string; budget?: Budget; tierLimit?: Cap; lane?: string }
 export interface ClientsResponse { items: ServiceClient[]; identity: Delivery }
 
 /** The secret is returned once, on create and on rotate, and never stored by the console. */
 export interface ClientSecretResponse { client: ServiceClient; secret: string; tokenEndpoint: string; scope: string }
-export interface ClientPatch { name?: string; description?: string; budget?: Budget | null; tierLimit?: Cap | null }
+export interface ClientPatch { name?: string; description?: string; budget?: Budget | null; tierLimit?: Cap | null; lane?: string | null }
 export type ClientAction = 'rotate-secret' | 'disable' | 'enable'
 
 // ---------------------------------------------------------------------------------------------------- config
@@ -986,10 +993,14 @@ export interface SwapEffect {
     | 'identity-strengthened'
     /** console-api: the effective assessor mode changes (warn when leaving auto, info otherwise). */
     | 'assessor-mode'
+    /** core (ADR 0004): lane changes; removing or unsealing a sealed lane, or a model of one, is disruptive. */
+    | 'lane-added' | 'lane-removed' | 'lane-sealed' | 'lane-unsealed' | 'lane-model-added' | 'lane-model-removed'
     | (string & {})
   severity: SwapSeverity
   dialect?: Dialect
   model?: string
+  /** The lane a lane-* effect is about. */
+  lane?: string
   /** English detail; the console renders its own copy from `effect` when it has one. */
   detail: string
   /** Console-side count of affected sessions or requests, when known. */

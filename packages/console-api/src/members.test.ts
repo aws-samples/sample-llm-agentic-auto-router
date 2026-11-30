@@ -1,6 +1,6 @@
 // Members, service clients, budgets and settings: Cognito via the directory port, identity objects for the router.
 import { describe, expect, it } from 'vitest'
-import { ADMIN, call, ev, MEMBER, MEMBER_SUB, OTHER_SUB, setup, type Setup } from './test-fixtures.ts'
+import { ADMIN, baseDocument, call, ev, MEMBER, MEMBER_SUB, OTHER_SUB, setup, type Setup } from './test-fixtures.ts'
 
 const principals = (s: Setup) => JSON.parse(s.objects.objects.get('identity/principals.json') ?? '{}')
 const blocks = (s: Setup) => JSON.parse(s.objects.objects.get('identity/blocks.json') ?? '{"principals":[]}')
@@ -191,5 +191,49 @@ describe('budgets and settings', () => {
     expect((await call(s.handler, ev('PATCH', '/api/admin/settings', { body: { retentionDays: 30 } }))).status).toBe(400)
     expect((await call(s.handler, ev('PATCH', '/api/admin/settings', { body: { other: 1 } }))).status).toBe(400)
     expect(s.console.audit.map((a) => a.action)).toEqual(['settings.change'])
+  })
+})
+
+describe('lane bindings (ADR 0004)', () => {
+  /** The deploy-time document with a lane `hr` on the first Messages pool model, under identity `mode`. */
+  const withLane = (s: Setup, mode: 'require' | 'observe' = 'require', sealed = true) => {
+    const d = baseDocument() as ReturnType<typeof baseDocument> & { policy: { pools: Record<string, { models: Array<{ model: string }> }>; lanes?: unknown } }
+    const model = d.policy.pools['anthropic-messages']!.models[0]!.model
+    d.policy.lanes = { hr: { sealed, models: { 'anthropic-messages': [{ model }] } } }
+    d.identity = { mode }
+    s.objects.objects.set('config/baked.json', JSON.stringify(d))
+  }
+  const patch = (s: Setup, body: Record<string, unknown>) => call(s.handler, ev('PATCH', `/api/admin/members/${MEMBER_SUB}`, { body }))
+
+  it('binds a member to a sealed lane: principals.json carries it, the view shows it, null unbinds; audited', async () => {
+    const s = setup()
+    withLane(s)
+    const r = await patch(s, { lane: 'hr' })
+    expect(r).toMatchObject({ status: 200, body: { lane: 'hr' } })
+    expect(principals(s)[`user:${MEMBER_SUB}`]).toEqual({ group: 'member', lane: 'hr' })
+    expect(s.console.audit.at(-1)).toMatchObject({ action: 'member.update', after: { lane: 'hr' } })
+    const off = await patch(s, { lane: null })
+    expect(off.body).not.toHaveProperty('lane')
+    expect(principals(s)[`user:${MEMBER_SUB}`]).toEqual({ group: 'member' })
+  })
+
+  it('refuses a binding to an unknown or unsealed lane, or outside identity require (422 lane-binding-invalid)', async () => {
+    for (const [mode, sealed, lane] of [['require', true, 'legal'], ['require', false, 'hr'], ['observe', true, 'hr'], ['require', true, 'HR!']] as const) {
+      const s = setup()
+      withLane(s, mode, sealed)
+      const r = await patch(s, { lane })
+      expect(r, `${mode} ${sealed} ${lane}`).toMatchObject({ status: 422, body: { error: { code: 'lane-binding-invalid', issues: [{ path: '/lane', rule: 'lane-binding-invalid' }] } } })
+      expect(principals(s)[`user:${MEMBER_SUB}`]?.lane).toBeUndefined()
+    }
+  })
+
+  it('service clients take a binding at create and patch', async () => {
+    const s = setup()
+    withLane(s)
+    const c = await call(s.handler, ev('POST', '/api/admin/service-clients', { body: { name: 'hr-system', lane: 'hr' } }))
+    expect(c).toMatchObject({ status: 201, body: { client: { lane: 'hr' } } })
+    expect(principals(s)[`client:${c.body.client.id}`]).toEqual({ group: 'service', lane: 'hr' })
+    const p = await call(s.handler, ev('PATCH', `/api/admin/service-clients/${c.body.client.id}`, { body: { lane: null } }))
+    expect(p.body).not.toHaveProperty('lane')
   })
 })

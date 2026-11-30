@@ -4,6 +4,7 @@ import { validatePolicy } from '@auto-router/core'
 import { costOf, findModel, validateCatalog, type ModelPrice, type PriceCatalog } from '@auto-router/pricing'
 import { F1, F2, F3, F4, F5, F6, fxAuto, fxCatalog, fxPolicies } from './__fixtures__/fx.ts'
 import { askedTier, coldAdj, isAccessCapped, lineFigures, modelForTier, reasonCode, reshape, warmAdj, type LineFigures } from './savings.ts'
+import { counters, laneOf } from './records.ts'
 import type { RouterLine } from './types.ts'
 
 const fig = (l: RouterLine): LineFigures => lineFigures(l, l.decision ? fxPolicies[l.decision.policyVersion] : undefined, fxCatalog)
@@ -159,6 +160,17 @@ describe('building blocks', () => {
     expect(unknown.excluded).toBe('policy-unknown')
     const capped = fig({ ...F1[0]!, reqId: 'x2', decision: { ...F1[0]!.decision!, reason: 'session-start: tier=frontier via rule:r1 → fx.standard; family=claude est=1; access-cap:standard' } })
     expect([capped.excluded, capped.routable, capped.baselines.static?.b]).toEqual(['access-cap', false, 59_750_000])
+  })
+
+  it('lines served in a lane (ADR 0004) leave the savings set; their spend is counted apart', () => {
+    const inLane = { ...F1[0]!, reqId: 'x3', lane: 'hr', decision: { ...F1[0]!.decision!, lane: { name: 'hr', sealed: true, source: 'binding' } } }
+    const f = fig(inLane)
+    expect([f.excluded, f.routable, f.priced]).toEqual(['lane', false, true])
+    const c = counters(inLane, f)
+    expect([c.ex_lane, c.laneSpend, c.spend]).toEqual([1, f.a, f.a])
+    expect(laneOf(inLane)).toBe('hr')
+    expect(laneOf({ ...F1[0]!, lane: 'Not A Code' })).toBeUndefined()
+    expect(laneOf(F1[0]!)).toBeUndefined()
   })
 
   it('a baseline whose context window is too small is excluded for that baseline only', () => {

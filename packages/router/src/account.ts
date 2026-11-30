@@ -31,7 +31,9 @@ export interface RequestLog {
    * `session` is already its label (or, with x-router-parent-session, the parent's). A log property only.
    */
   clientSession?: string
-  decision?: Pick<Decision, 'action' | 'point' | 'mode' | 'model' | 'reason' | 'policyVersion'> & Partial<Pick<Decision, 'wouldChoose' | 'estimate' | 'projected' | 'projectedAssessed'>>
+  decision?: Pick<Decision, 'action' | 'point' | 'mode' | 'model' | 'reason' | 'policyVersion'> & Partial<Pick<Decision, 'wouldChoose' | 'estimate' | 'projected' | 'projectedAssessed' | 'lane'>>
+  /** ADR 0004: the lane the caller is bound to (a code), on every line of a bound caller, refusals included. */
+  lane?: string
   servedModel?: string
   /**
    * The provider of the request's model (11-28 external providers): 'bedrock' or a registry provider id (a code). An
