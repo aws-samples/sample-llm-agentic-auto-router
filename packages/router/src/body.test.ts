@@ -100,6 +100,10 @@ describe('removeTopLevelKey', () => {
   })
   it('keeps non-null values, nested keys and non-JSON text unchanged', () => {
     for (const t of ['{"usage":{"x":1}}', '{"a":{"usage":null}}', 'not json', '[DONE]']) expect(removeTopLevelKey(t, 'usage', 'null')).toBe(t)
+    // Without ifValue: the member goes whatever its value; nested keys and non-JSON stay.
+    expect(removeTopLevelKey('{"a":1,"usage":{"x":1},"b":2}', 'usage')).toBe('{"a":1,"b":2}')
+    expect(removeTopLevelKey('{"a":1,"usage":{"x":[1,2]}}', 'usage')).toBe('{"a":1}')
+    for (const t of ['{"a":{"usage":1}}', 'not json', '[DONE]']) expect(removeTopLevelKey(t, 'usage')).toBe(t)
   })
 })
 
