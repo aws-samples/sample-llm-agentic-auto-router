@@ -6,6 +6,7 @@ import type {
 } from './types.ts'
 import { turnKeyOf } from './assess.ts'
 import { serial, sharedOf, type Carried, type DeferredField, type Late, type LateRegistry } from './deferred.ts'
+import { laneRootOf } from './decide.ts'
 import { parseReason } from './reason.ts'
 import { blockSetOf, entryFrom, isRecordLive, recordsOf, recordTtlMs, TTL_MS, warmTokens, writeTtlFor } from './warmth.ts'
 
@@ -115,8 +116,11 @@ async function recordNow(
   // Task 11-20: the items a served strip dropped stay dropped on every later request of the lineage.
   if (decision.strip !== undefined && decision.strip.keys.length > 0) state.stripKeys = unionKeys(state.stripKeys, decision.strip.keys)
   // ADR 0004: the lane this lineage was served in (kept when a later decision is outside it: the lineage was in it).
-  if (decision.lane !== undefined && (state.lane?.name !== decision.lane.name || state.lane.sealed !== decision.lane.sealed)) {
+  const entered = decision.lane !== undefined && (state.lane?.name !== decision.lane.name || state.lane.sealed !== decision.lane.sealed)
+  if (entered && decision.lane !== undefined) {
     state.lane = { name: decision.lane.name, sealed: decision.lane.sealed, atMs: nowMs }
+    // The session root follows its first lane (sub-agents, side calls and later lineages of the root are held in it).
+    await store.noteRootLane?.(laneRootOf(s.session), { name: decision.lane.name, sealed: decision.lane.sealed })
   }
   delete state.lastFailure
   if (state.failures) {

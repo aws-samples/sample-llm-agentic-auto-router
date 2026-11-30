@@ -1,7 +1,7 @@
 // @auto-router/core public API (parent design.md §3 + core design.md §8).
 export type {
   AssessedTurn, Assessment, AssessmentStatus, AssessorResult, CacheState, CardContext, Decision, DecideExtras, DecisionPoint, Engine,
-  LaneDecision, LaneSource, LastTurn, MissAttribution, MissReason, PrefixRecord, ReasoningItem, RecordOutcome, RecordResult, RequestSummary, SessionKey, SessionState,
+  LaneDecision, LaneSource, LastTurn, MissAttribution, RootLane, MissReason, PrefixRecord, ReasoningItem, RecordOutcome, RecordResult, RequestSummary, SessionKey, SessionState,
   SideCall, StateStore, StripSet, TierAssessor,
 } from './types.ts'
 export { ASSESSOR_DEFAULTS, type AssessorMode } from './assess.ts'

@@ -105,7 +105,13 @@ export interface Decision {
 
 /** Decision.lane. `source` 'binding': the caller is bound to the lane (DecideExtras.lane). */
 export interface LaneDecision { name: string; sealed: boolean; source: LaneSource }
-export type LaneSource = 'binding'
+/**
+ * How the request got into the lane: the caller's binding; 'held' = its session root (or lineage) entered it before;
+ * an `auto:<lane>` / `lane:<name>` alias; the first matching policy rule (`rule:<id>`).
+ */
+export type LaneSource = 'binding' | 'held' | 'alias' | `rule:${string}`
+/** The lane a session root entered (StateStore.rootLane), and whether it was sealed then. */
+export interface RootLane { name: string; sealed: boolean }
 
 // ---------- tier assessor hook (parent design.md §3, approved 2026-11-04; implementation in @auto-router/assessor) ----------
 export interface TierAssessor {
@@ -337,6 +343,13 @@ export interface StateStore {
    * the root's sub-agents), or undefined when unknown. decide() uses it only for CardContext.parentTier.
    */
   rootLineage?(root: string): Promise<string | undefined>
+  /**
+   * ADR 0004, optional: the lane the session root entered (its first lane is kept for good: a session never leaves
+   * its lane), or undefined when none or unknown. decide() reads it only when the policy has lanes.
+   */
+  rootLane?(root: string): Promise<RootLane | undefined>
+  /** ADR 0004, optional: records `lane` for the root unless it already has one; returns the root's lane as stored. */
+  noteRootLane?(root: string, lane: RootLane): Promise<RootLane>
 }
 
 export interface RecordOutcome { servedModel: string; status: number; usage?: NormalizedUsage; responseId?: string }

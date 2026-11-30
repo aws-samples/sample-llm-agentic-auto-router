@@ -6,7 +6,8 @@
 //
 // Table: partition key `pk` (S), TTL attribute `exp` (N, epoch seconds).
 //   l#<sha256(lineage)>  v = the SessionState as JSON, rev = its write revision
-//   r#<sha256(root)>     first = the root's first lineage, others = hashes of the lineages noted under it
+//   r#<sha256(root)>     first = the root's first lineage, others = hashes of the lineages noted under it,
+//                        lane / laneSealed = the lane the root entered (ADR 0004; a code and '1' | '0')
 // Keys are hashes, so a long client session id cannot exceed the key size limit. The values are not: `v` holds the
 // state's own key (the lineage and root ids, which contain the client's session id) and `first` a lineage id. No
 // prompt text, card or model output is ever part of the state.
@@ -17,7 +18,7 @@
 // requests of one lineage are sequential (an agent loop), and each task orders its own writes per lineage (core
 // deferred.ts). Every write carries a revision, so a task knows whether the table or its own copy is newer.
 import { createHash } from 'node:crypto'
-import { InMemoryStateStore, type SessionState, type StateStore } from '@auto-router/core'
+import { InMemoryStateStore, type RootLane, type SessionState, type StateStore } from '@auto-router/core'
 import type { Signer } from './forward.ts'
 
 /**
@@ -35,7 +36,7 @@ export const STATE_ROOT_TTL_S = 30 * 24 * 3600
 /** As InMemoryStateStore.maxLineagesPerRoot: lineages noted per root (the first one included). */
 export const STATE_MAX_LINEAGES_PER_ROOT = 64
 
-export type StateOp = 'get' | 'put' | 'noteRoot' | 'rootLineage'
+export type StateOp = 'get' | 'put' | 'noteRoot' | 'rootLineage' | 'rootLane' | 'noteRootLane'
 
 export interface DynamoStateStoreOptions {
   table: string
@@ -65,6 +66,14 @@ class DynamoError extends Error {
 
 const CONDITION_FAILED = 'ConditionalCheckFailedException'
 const hash = (id: string): string => createHash('sha256').update(id).digest('base64url')
+
+const LANE_RE = /^[a-z][a-z0-9-]{0,23}$/
+/** The lane attributes of a root item, when well-formed. */
+function laneOfItem(item: Item | undefined): RootLane | undefined {
+  const name = item?.lane?.S
+  const sealed = item?.laneSealed?.S
+  return name !== undefined && LANE_RE.test(name) && (sealed === '1' || sealed === '0') ? { name, sealed: sealed === '1' } : undefined
+}
 
 export class DynamoStateStore implements StateStore {
   private readonly o: DynamoStateStoreOptions
@@ -163,6 +172,37 @@ export class DynamoStateStore implements StateStore {
       this.failed('rootLineage', e)
     }
     return this.local.rootLineage(root)
+  }
+
+  /** The root's lane (ADR 0004), strongly consistent; this task's copy when DynamoDB cannot answer. */
+  async rootLane(root: string): Promise<RootLane | undefined> {
+    try {
+      const r = await this.call('GetItem', { TableName: this.o.table, Key: { pk: { S: `r#${hash(root)}` } }, ConsistentRead: true,
+        ProjectionExpression: '#l, #s', ExpressionAttributeNames: { '#l': 'lane', '#s': 'laneSealed' } }, this.o.readTimeoutMs ?? 500)
+      const l = laneOfItem(r.Item as Item | undefined)
+      if (l !== undefined) return l
+    } catch (e) {
+      this.failed('rootLane', e)
+    }
+    return this.local.rootLane(root)
+  }
+
+  /** One update: sets the root's lane unless it has one (a root never changes lane), refreshes the root's expiry. */
+  async noteRootLane(root: string, lane: RootLane): Promise<RootLane> {
+    const mine = await this.local.noteRootLane(root, lane)
+    try {
+      const r = await this.call('UpdateItem', {
+        TableName: this.o.table, Key: { pk: { S: `r#${hash(root)}` } },
+        UpdateExpression: 'SET #l = if_not_exists(#l, :l), #s = if_not_exists(#s, :s), #e = :exp',
+        ExpressionAttributeNames: { '#l': 'lane', '#s': 'laneSealed', '#e': 'exp' },
+        ExpressionAttributeValues: { ':l': { S: lane.name }, ':s': { S: lane.sealed ? '1' : '0' }, ':exp': { N: String(this.exp(STATE_ROOT_TTL_S)) } },
+        ReturnValues: 'ALL_NEW',
+      }, this.o.writeTimeoutMs ?? 1000)
+      return laneOfItem(r.Attributes as Item | undefined) ?? mine
+    } catch (e) {
+      this.failed('noteRootLane', e)
+      return mine
+    }
   }
 
   private exp(ttlS = this.o.ttlS ?? STATE_TTL_S): number { return Math.floor(this.now() / 1000) + ttlS }

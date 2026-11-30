@@ -80,7 +80,8 @@ export function baselineModel(k: BaselineKey, policy: Policy, catalog: PriceCata
   if (k === 'tier:frontier') return modelForTier(policy, catalog, dialect, 'frontier')
   const alias = policy.aliases[requested]
   if (alias === undefined) return undefined
-  const t = alias === 'default' ? policy.pools[dialect]?.defaultTier : alias
+  // A lane alias (ADR 0004) served outside its lane (a fallback) had no tier of its own: the pool default.
+  const t = alias === 'default' || alias.startsWith('lane:') ? policy.pools[dialect]?.defaultTier : alias as Tier
   return t ? modelForTier(policy, catalog, dialect, t) : undefined
 }
 

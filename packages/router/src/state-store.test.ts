@@ -25,6 +25,14 @@ function fakeDynamo() {
     const pk = (body.Key?.pk?.S ?? body.Item?.pk?.S) as string
     if (target === 'GetItem') { const it = items.get(pk); return reply(200, it ? { Item: it } : {}) }
     if (target === 'PutItem') { items.set(pk, body.Item as Item); return reply(200, {}) }
+    if (target === 'UpdateItem' && body.UpdateExpression === 'SET #l = if_not_exists(#l, :l), #s = if_not_exists(#s, :s), #e = :exp') {
+      // ADR 0004: the root's lane, set once
+      const v = body.ExpressionAttributeValues as Record<string, Attr>
+      const old = items.get(pk) ?? { pk: { S: pk } }
+      const next: Item = { ...old, lane: old.lane ?? (v[':l'] as Attr), laneSealed: old.laneSealed ?? (v[':s'] as Attr), exp: v[':exp'] as Attr }
+      items.set(pk, next)
+      return reply(200, { Attributes: next })
+    }
     if (target === 'UpdateItem') {
       expect(body.UpdateExpression).toBe('SET #f = if_not_exists(#f, :lin), #e = :exp ADD #o :one')
       expect(body.ConditionExpression).toBe('attribute_not_exists(#o) OR size(#o) < :max OR contains(#o, :lh)')
@@ -238,5 +246,36 @@ describe('router on a shared state table', () => {
     } finally {
       await Promise.all([taskA.close(), taskB.close(), alone.close(), fake.close()])
     }
+  })
+})
+
+describe('DynamoStateStore root lanes (ADR 0004)', () => {
+  it('a root keeps its first lane; another task reads it; the root item keeps its lineage index', async () => {
+    const db = fakeDynamo()
+    const a = store(db)
+    await a.noteRoot('sess-1', 'sess-1/t:a')
+    expect(await a.noteRootLane('sess-1', { name: 'hr', sealed: true })).toEqual({ name: 'hr', sealed: true })
+    expect(await a.noteRootLane('sess-1', { name: 'legal', sealed: false })).toEqual({ name: 'hr', sealed: true })
+    expect(await store(db).rootLane('sess-1')).toEqual({ name: 'hr', sealed: true })
+    expect(await store(db).rootLane('sess-2')).toBeUndefined()
+    const item = [...db.items.values()][0] as Item
+    expect(item).toMatchObject({ first: { S: 'sess-1/t:a' }, lane: { S: 'hr' }, laneSealed: { S: '1' }, exp: { N: String(Math.floor(NOW / 1000) + STATE_ROOT_TTL_S) } })
+    expect(JSON.stringify([...db.items.keys()])).not.toContain('sess-1')
+  })
+
+  it('falls back to this task\'s copy when DynamoDB cannot answer; a malformed lane is ignored', async () => {
+    const db = fakeDynamo()
+    const errors: Array<[StateOp, string]> = []
+    const a = store(db, errors)
+    db.failWith(() => new Error('down'))
+    expect(await a.noteRootLane('sess-9', { name: 'hr', sealed: true })).toEqual({ name: 'hr', sealed: true })
+    expect(await a.rootLane('sess-9')).toEqual({ name: 'hr', sealed: true })
+    expect(errors.map(([op]) => op)).toEqual(['noteRootLane', 'rootLane'])
+    db.failWith(undefined)
+    const b = store(db)
+    await b.noteRootLane('sess-8', { name: 'hr', sealed: false })
+    const [k, it] = [...db.items.entries()][0] as [string, Item]
+    db.items.set(k, { ...it, lane: { S: 'Not A Lane' } })
+    expect(await store(db).rootLane('sess-8')).toBeUndefined()
   })
 })

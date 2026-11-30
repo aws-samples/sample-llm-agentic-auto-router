@@ -2,7 +2,9 @@
 import { describe, expect, it } from 'vitest'
 import { fixtureCatalog, HAIKU, OPUS, priceOf, SOL, SONNET } from './__fixtures__/catalog.ts'
 import { assistantText, assistantThinking, assistantToolUse, Conversation, filler, Harness, SEC, T0, testPolicy, toolResult, userText } from './__fixtures__/traces.ts'
-import { LaneError } from './decide.ts'
+import { LaneError, laneRootOf } from './decide.ts'
+import { createEngine } from './engine.ts'
+import { InMemoryStateStore } from './store-memory.ts'
 import { checkPolicyAgainstCatalog, laneModelIds, PolicyError, validatePolicy, type PolicyInput } from './policy.ts'
 import type { ModelPrice, PriceCatalog } from './pricing-types.ts'
 import { parseReason } from './reason.ts'
@@ -58,7 +60,7 @@ describe('lanes in the policy', () => {
     const fewer = lanePolicy({ lanes: { hr: { sealed: true, models: { 'anthropic-messages': [{ model: HR_L }] } } } } as Partial<PolicyInput>)
     expect(policySwapEffects(prev, fewer, catalog).filter((e) => e.lane).map((e) => [e.effect, e.severity, e.model])).toEqual([
       ['lane-model-removed', 'disruptive', HR_L2], ['lane-model-removed', 'disruptive', HR_S]])
-    expect(policySwapEffects(testPolicy(), prev, catalog).map((e) => e.effect)).toEqual(['lane-added'])
+    expect(policySwapEffects(testPolicy(), prev, catalog).map((e) => e.effect)).toEqual(['lane-added', 'alias-added'])
   })
 })
 
@@ -163,5 +165,149 @@ describe('a caller bound to a sealed lane', () => {
     const d = (await free.cc(new Conversation().push(userText('a')).body())).decision
     expect(d.lane).toBeUndefined()
     expect([OPUS, SONNET, HAIKU]).toContain(d.model)
+  })
+})
+
+// ---------------------------------------------------------------- P2: aliases, rules, held lanes, fallback, retirement
+
+const openLanes = { ...lanes, side: { sealed: false, models: { 'anthropic-messages': [{ model: HR_S }] } } }
+const p2 = (over: Partial<PolicyInput> = {}) => lanePolicy({ lanes: openLanes, ...over } as Partial<PolicyInput>)
+const free = (over: Partial<PolicyInput> = {}) => new Harness(p2(over), { catalog })
+const sess = (id: string) => ({ 'x-claude-code-session-id': id })
+
+describe('entering a lane without a binding', () => {
+  it('every lane has auto:<lane>; lane aliases and lane rules are validated', () => {
+    expect(p2().aliases).toMatchObject({ auto: 'default', 'auto:hr': 'lane:hr', 'auto:side': 'lane:side' })
+    const bad = (over: Record<string, unknown>) => { try { p2(over as Partial<PolicyInput>); return [] } catch (e) { return (e as PolicyError).issues } }
+    expect(bad({ aliases: { auto: 'default', 'auto:hr': 'frontier' } })).toEqual(['aliases.auto:hr: reserved for lane hr (lane:hr)'])
+    expect(bad({ aliases: { auto: 'default', hr: 'lane:legal' } })).toEqual(["aliases.hr: no lane 'legal'"])
+    expect(bad({ rules: [{ id: 'r', when: {}, lane: 'legal' }] })).toEqual(["rules[0].lane: no lane 'legal'"])
+    expect(bad({ rules: [{ id: 'r', when: {}, lane: 'hr', tier: 'fast' }] })).toEqual(['rules[0]: either tier or lane, not both'])
+    expect(p2({ aliases: { auto: 'default', people: 'lane:hr' } }).aliases.people).toBe('lane:hr')
+  })
+
+  it('an auto:<lane> alias enters the lane; the session stays in it whatever it names later, sub-agents included', async () => {
+    const hz = free()
+    const conv = new Conversation({ model: 'auto:hr' }).push(userText('payroll'))
+    const first = await hz.cc(conv.body(), sess('s1'))
+    expect(first.decision).toMatchObject({ model: HR_L, lane: { name: 'hr', sealed: true, source: 'alias' } })
+    expect(await hz.store.rootLane(first.summary.session.root)).toEqual({ name: 'hr', sealed: true })
+    conv.push(assistantText('ok'), userText('more'))
+    const later = await hz.cc(conv.body('auto:frontier'), sess('s1'), { at: T0 + SEC })
+    expect(later.decision).toMatchObject({ model: HR_L, lane: { name: 'hr', source: 'held' } })
+    // a sub-agent of the same root (parent session header) is held by the root's lane
+    const sub = await hz.cc(new Conversation({ model: 'auto' }).push(userText('explore')).body(), { 'x-claude-code-session-id': 's1-sub', 'x-router-parent-session': 's1' }, { at: T0 + 2 * SEC })
+    expect(sub.summary.session.root).toBe(first.summary.session.root)
+    expect(sub.decision).toMatchObject({ model: HR_L, lane: { name: 'hr', source: 'held' } })
+    // a pin outside a sealed lane the session is held in is refused (L8)
+    await expect(hz.cc(conv.body(SONNET), sess('s1'), { at: T0 + 3 * SEC })).rejects.toMatchObject({ code: 'lane-pin-outside' })
+  })
+
+  it('a lane rule enters the lane where a rule would set the tier; a tier hint or tier alias wins', async () => {
+    const hz = free({ rules: [{ id: 'hr-agent', when: { minPromptTokens: 0 }, lane: 'hr' }] } as Partial<PolicyInput>)
+    const d = (await hz.cc(new Conversation().push(userText('a')).body(), sess('r1'))).decision
+    expect(d.lane).toEqual({ name: 'hr', sealed: true, source: 'rule:hr-agent' })
+    const tierAlias = (await hz.cc(new Conversation({ model: 'auto:fast' }).push(userText('a')).body(), sess('r2'))).decision
+    expect(tierAlias.lane).toBeUndefined()
+    expect(tierAlias.model).toBe(HAIKU)
+  })
+
+  it('observe mode: an alias or rule never moves a session into a lane', async () => {
+    const hz = free({ mode: 'observe', observeDefaults: { 'anthropic-messages': SONNET, 'openai-chat': SOL, 'openai-responses': SOL } } as Partial<PolicyInput>)
+    const st = await hz.cc(new Conversation({ model: 'auto:hr' }).push(userText('a')).body(), sess('o1'))
+    expect(st.decision).toMatchObject({ model: SONNET })
+    expect(st.decision.lane).toBeUndefined()
+    expect(await hz.store.rootLane(st.summary.session.root)).toBeUndefined()
+  })
+
+  it('a best-effort entry waits out a tool loop, then enters at the next user turn', async () => {
+    const hz = free()
+    const conv = new Conversation().push(userText('a'))
+    expect((await hz.cc(conv.body(), sess('t1'))).decision.model).toBe(SONNET)
+    conv.push(assistantToolUse('t1', 'ls'), toolResult('t1', 'ok'))
+    const inLoop = await hz.cc(conv.body('auto:hr'), sess('t1'), { at: T0 + SEC })
+    expect(inLoop.decision).toMatchObject({ model: SONNET, point: 'hard-lock-tool-loop' })
+    expect(inLoop.decision.lane).toBeUndefined()
+    conv.push(assistantText('done'), userText('next'))
+    const turn = await hz.cc(conv.body('auto:hr'), sess('t1'), { at: T0 + 2 * SEC })
+    expect(turn.decision).toMatchObject({ action: 'switch', model: HR_L, reason: expect.stringMatching(/^lane-enter: /), lane: { source: 'alias' } })
+  })
+
+  it('a lane that is not sealed hands what it cannot serve back to the pool', async () => {
+    const hz = free()
+    const chat = await hz.step('openai-chat', { model: 'auto:side', messages: [{ role: 'user', content: 'hi' }] })
+    expect(chat.decision.lane).toBeUndefined()
+    expect(parseReason(chat.decision.reason).laneFallback).toBe('side')
+    // and a pin may leave it
+    const conv = new Conversation({ model: 'auto:side' }).push(userText('a'))
+    expect((await hz.cc(conv.body(), sess('n1'))).decision.lane).toMatchObject({ name: 'side', sealed: false })
+    conv.push(assistantText('b'), userText('c'))
+    expect((await hz.cc(conv.body(OPUS), sess('n1'), { at: T0 + SEC })).decision).toMatchObject({ action: 'pin', model: OPUS })
+  })
+})
+
+describe('a session in a lane when the lane changes', () => {
+  async function inHr(policy = p2()) {
+    const store = new InMemoryStateStore()
+    const one = createEngine({ policy, catalog, store, now: () => T0 })
+    const conv = new Conversation({ model: 'auto:hr' }).push(userText('a'))
+    const s1 = one.summarize('anthropic-messages', conv.body(), sess('x1'), T0)
+    const d1 = await one.decide(s1)
+    await one.record(s1, d1, { servedModel: d1.model, status: 200 })
+    conv.push(assistantText('b'), userText('c'))
+    const next = (policy2: ReturnType<typeof p2>, extras?: DecideExtras, body = conv.body('auto')) => {
+      const e = createEngine({ policy: policy2, catalog, store, now: () => T0 + SEC })
+      return e.decide(e.summarize('anthropic-messages', body, sess('x1'), T0 + SEC), extras)
+    }
+    return { next, store }
+  }
+
+  it('a removed or unsealed sealed lane refuses its sessions (lane-retired), even with no lanes left', async () => {
+    const { next } = await inHr()
+    await expect(next(testPolicy())).rejects.toMatchObject({ code: 'lane-retired', lane: 'hr' })
+    await expect(next(p2({ lanes: { side: openLanes.side } } as Partial<PolicyInput>))).rejects.toMatchObject({ code: 'lane-retired' })
+    await expect(next(p2({ lanes: { ...openLanes, hr: { ...lanes.hr, sealed: false } } } as Partial<PolicyInput>))).rejects.toMatchObject({ code: 'lane-retired' })
+    await expect(next(testPolicy(), undefined, new Conversation({ model: SONNET }).push(userText('a'), assistantText('b'), userText('c')).body())).rejects.toMatchObject({ code: 'lane-retired' })
+  })
+
+  it('a removed lane that was not sealed lets its sessions back into the pool', async () => {
+    const pol = p2({ lanes: { ...openLanes, hr: { ...lanes.hr, sealed: false } } } as Partial<PolicyInput>)
+    const { next } = await inHr(pol)
+    const d = await next(testPolicy())
+    expect(d.lane).toBeUndefined()
+  })
+
+  it('a binding to another lane than the sealed one the session is in is a conflict', async () => {
+    const two = p2({ lanes: { ...openLanes, legal: { sealed: true, models: { 'anthropic-messages': [{ model: HR_L2 }] } } } } as Partial<PolicyInput>)
+    const { next } = await inHr(two)
+    await expect(next(two, { lane: 'legal' })).rejects.toMatchObject({ code: 'lane-conflict', lane: 'legal' })
+    expect((await next(two, { lane: 'hr' })).lane).toMatchObject({ name: 'hr', source: 'binding' })
+  })
+})
+
+describe('side calls follow their session root', () => {
+  it("a Codex thread-title call of a session in a lane is served in it (its root '<sid>/side:thread-title' maps to <sid>)", async () => {
+    const hz = free({ lanes: { hr: { sealed: true, models: { 'openai-responses': [{ model: HR_S }] } } } } as Partial<PolicyInput>)
+    const meta = (src: string) => ({ 'x-codex-turn-metadata': JSON.stringify({ session_id: 'C1', thread_source: src, request_kind: 'turn' }) })
+    const turn = { model: 'auto:hr', input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'payroll' }] }], client_metadata: meta('user'), store: false }
+    const main = await hz.step('openai-responses', turn, { 'x-router-session': 'C1' })
+    expect(main.decision.lane).toMatchObject({ name: 'hr', source: 'alias' })
+    const title = await hz.step('openai-responses', { ...turn, model: 'gpt-6-mini', tools: [], client_metadata: meta('thread_title') }, { 'x-router-session': 'C1' })
+    expect(title.summary.hints.sideCall).toBe('thread-title')
+    expect(laneRootOf(title.summary.session)).toBe(main.summary.session.root)
+    expect(title.decision).toMatchObject({ model: HR_S, lane: { name: 'hr', source: 'held' } })
+  })
+})
+
+describe('no lanes, no cost', () => {
+  it('a policy without lanes and an unbound caller make no extra store calls (no rootLane, no early get)', async () => {
+    const counts: Record<string, number> = {}
+    const inner = new InMemoryStateStore()
+    const spy = new Proxy(inner, { get(t, k, r) { const v = Reflect.get(t, k, r); return typeof v === 'function' ? (...a: unknown[]) => { counts[String(k)] = (counts[String(k)] ?? 0) + 1; return v.apply(t, a) } : v } })
+    const e = createEngine({ policy: testPolicy(), catalog, store: spy, now: () => T0 })
+    const s = e.summarize('anthropic-messages', new Conversation().push(userText('a')).body(), sess('z1'), T0)
+    await e.decide(s)
+    expect(counts.rootLane).toBeUndefined()
+    expect(counts.get).toBe(1) // decide's own read only
   })
 })

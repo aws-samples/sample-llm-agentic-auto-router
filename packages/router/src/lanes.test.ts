@@ -10,6 +10,7 @@ import { createRuntime } from './runtime.ts'
 import { bakedDocument, INVALID_LANE, resolveLane, validatePrincipals, validateConfigDocument } from './settings.ts'
 import { compatReply, HAIKU, HAIKU_JP, hopHeaders, LUNA, startFakeBedrock, startFakeCompatible, startRouter, testPolicy, testRegistry, type TestRouter } from './test-helpers.ts'
 import { loadCatalog, mergeRegistry } from '@auto-router/pricing'
+import { InMemoryStateStore } from '@auto-router/core'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => { while (cleanups.length) await (cleanups.pop() as () => Promise<void>)() })
@@ -19,12 +20,12 @@ const lanes = { hr: { sealed: true, models: { 'anthropic-messages': [{ model: 'c
 const lanePolicy = () => testPolicy({ lanes } as Parameters<typeof testPolicy>[0])
 const PRINCIPALS = { 'user:hr1': { lane: 'hr' }, 'user:bad': { lane: 'HR!', group: 'nope' }, 'user:legal': { lane: 'legal' }, 'user:plain': { group: 'member' } }
 
-async function setup(who: () => string | undefined, policy = lanePolicy()) {
+async function setup(who: () => string | undefined, policy = lanePolicy(), shared?: InMemoryStateStore) {
   const compat = await startFakeCompatible()
   const bedrock = await startFakeBedrock((r) => compatReply(r.path.includes('/anthropic/') ? 'anthropic-messages' : r.path.endsWith('/responses') ? 'openai-responses' : 'openai-chat', r.json))
   const providers = testRegistry(new URL('/api', compat.url))
   const router = await startRouter(bedrock.url, {
-    policy, providers, deps: { principalOf: who },
+    policy, providers, deps: { principalOf: who }, ...(shared ? { store: shared } : {}),
     runtime: ({ catalog, registry, store, sink }) => {
       const rt = createRuntime(bakedDocument(policy), { catalog, ...(registry ? { registry } : {}), store, sink, buildAssessor: () => ({ ok: true }) })
       rt.applyPrincipals(PRINCIPALS, '"p1"')
@@ -171,5 +172,33 @@ describe('a bound caller through the router', () => {
     const res = await post(router, 'openai-chat', body('openai-chat', 'auto'))
     expect([res.status, (await res.json() as { code: string }).code]).toEqual([400, 'lane-no-model'])
     expect(bedrock.requests.length + compat.requests.length).toBe(0)
+  })
+})
+
+describe('P2 through the router: lane aliases, discovery, retirement', () => {
+  it('/v1/models lists auto:<lane>; an unbound auto:hr request reaches the lane provider only', async () => {
+    const { compat, bedrock, router } = await setup(() => 'user:plain')
+    const list = await (await fetch(`${router.url}/v1/models`, { headers: hopHeaders() })).json() as { data: Array<{ id: string }> }
+    expect(list.data.map((m) => m.id)).toContain('auto:hr')
+    const r = await post(router, 'anthropic-messages', body('anthropic-messages', 'auto:hr'), { 'x-claude-code-session-id': 'p2-1' })
+    expect(r.status).toBe(200)
+    await r.text()
+    expect(bedrock.requests).toHaveLength(0)
+    expect(compat.requests).toHaveLength(1)
+    const line = reqs(router).find((l) => l.kind === 'model')
+    expect(line).toMatchObject({ decision: { lane: { name: 'hr', source: 'alias' } } })
+    expect(line).not.toHaveProperty('lane') // not a binding
+  })
+
+  it('a session in a sealed lane that was removed is refused 409 lane-retired before any upstream call', async () => {
+    const shared = new InMemoryStateStore()
+    const one = await setup(() => 'user:plain', lanePolicy(), shared)
+    const sid = { 'x-claude-code-session-id': 'p2-2' }
+    expect((await post(one.router, 'anthropic-messages', body('anthropic-messages', 'auto:hr'), sid)).status).toBe(200)
+    // the next generation drops the lane; the session's state says it was served in sealed lane hr
+    const two = await setup(() => 'user:plain', testPolicy(), shared)
+    const r = await post(two.router, 'anthropic-messages', body('anthropic-messages', 'auto'), sid)
+    expect([r.status, (await r.json() as { code: string }).code]).toEqual([409, 'lane-retired'])
+    expect(two.bedrock.requests.length + two.compat.requests.length).toBe(0)
   })
 })

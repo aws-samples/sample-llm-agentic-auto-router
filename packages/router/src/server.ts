@@ -148,6 +148,8 @@ const LANE_ERROR: Record<LaneError['code'], string> = {
   'lane-no-model': 'the lane your requests are bound to has no model for this API',
   'lane-context': 'no model of the lane your requests are bound to fits this request',
   'lane-not-portable': 'the conversation carries state that cannot move into the lane your requests are bound to',
+  'lane-conflict': 'this session is in another sealed lane than the one your requests are bound to: start a new session',
+  'lane-retired': 'the sealed lane this session is in was removed: start a new session',
 }
 const IDENTITY_ERROR: Record<401 | 403 | 429, string> = { 401: 'unauthorized', 403: 'forbidden', 429: 'budget exceeded' }
 
@@ -485,8 +487,8 @@ export function createRouter(deps: RouterDeps): Router {
       if (e instanceof LaneError) {
         // ADR 0004: what a sealed lane cannot serve is refused before any upstream call, never sent elsewhere. 4xx only.
         log.reason = e.code
-        const forbidden = e.code === 'lane-unavailable' || e.code === 'lane-pin-outside'
-        finish(forbidden ? 403 : 400, { error: LANE_ERROR[e.code], code: e.code })
+        const status = e.code === 'lane-unavailable' || e.code === 'lane-pin-outside' ? 403 : e.code === 'lane-conflict' || e.code === 'lane-retired' ? 409 : 400
+        finish(status, { error: LANE_ERROR[e.code], code: e.code })
         return
       }
       if (e instanceof AccessCapError) {

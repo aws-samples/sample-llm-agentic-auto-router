@@ -38,8 +38,15 @@ export interface PolicyRule {
      */
     permissionMode?: string[]
   }
-  tier: Tier
+  /** Exactly one of `tier` and `lane` (ADR 0004: a rule may send matching requests into a lane). */
+  tier?: Tier
+  lane?: string
 }
+
+/** An alias target: a tier, the pool default, or a lane (`lane:<name>`, ADR 0004). */
+export type AliasTarget = Tier | 'default' | `lane:${string}`
+/** The lane an alias target names, else undefined. */
+export const laneOfAlias = (v: AliasTarget | undefined): string | undefined => (typeof v === 'string' && v.startsWith('lane:') ? v.slice(5) : undefined)
 
 export type LineageKind = 'root' | 'subagent'
 
@@ -77,7 +84,7 @@ const POOL_ENTRY_KEYS = ['model', 'tier', 'failover'] as const satisfies Readonl
 const LANE_KEYS = ['sealed', 'models'] as const satisfies ReadonlyArray<keyof Lane>
 const LANE_ENTRY_KEYS = ['model', 'failover'] as const satisfies ReadonlyArray<keyof LaneEntry>
 const CACHE_KEYS = ['ttlSafetyMarginMs', 'writeTtl'] as const satisfies ReadonlyArray<keyof Policy['cache']>
-const RULE_KEYS = ['id', 'when', 'tier'] as const satisfies ReadonlyArray<keyof PolicyRule>
+const RULE_KEYS = ['id', 'when', 'tier', 'lane'] as const satisfies ReadonlyArray<keyof PolicyRule>
 
 export interface ValidatePolicyOptions {
   /**
@@ -85,6 +92,8 @@ export interface ValidatePolicyOptions {
    * reading a document that an earlier version already accepted (stored configuration history), never for a new one.
    */
   unknownKeys?: 'reject' | 'ignore'
+  /** validateRules alone: the lane names a rule's `lane` may name (validatePolicy passes the policy's lanes). */
+  laneNames?: readonly string[]
 }
 
 /** `<at><key>: unknown key` for every key of `obj` outside `known`. */
@@ -118,7 +127,8 @@ export interface Policy {
   schemaVersion: 1
   version: string
   mode: 'observe' | 'auto'
-  aliases: Record<string, Tier | 'default'>
+  /** ADR 0004: every lane also has `auto:<lane>` → `lane:<lane>`, added after the explicit or default aliases. */
+  aliases: Record<string, AliasTarget>
   pools: Partial<Record<Dialect, { defaultTier: Tier; models: PoolEntry[] }>>
   rules: PolicyRule[]
   gate: { contextHeadroom: number }
@@ -163,7 +173,7 @@ export type PolicyInput = Partial<Omit<Policy, 'gate' | 'cache' | 'hysteresis' |
   failover?: Partial<Policy['failover']>
 }
 
-export const DEFAULT_ALIASES: Readonly<Record<string, Tier | 'default'>> = {
+export const DEFAULT_ALIASES: Readonly<Record<string, AliasTarget>> = {
   auto: 'default', 'auto:fast': 'fast', 'auto:standard': 'standard', 'auto:frontier': 'frontier',
 }
 
@@ -220,14 +230,14 @@ export function validatePolicy(input: unknown, opts: ValidatePolicyOptions = {})
   if (p.sessionTier !== undefined && p.sessionTier !== 'root') issues.push(`sessionTier: must be 'root' (or absent)`)
 
   // aliases
-  const aliases: Record<string, Tier | 'default'> = { ...DEFAULT_ALIASES }
+  const aliases: Record<string, AliasTarget> = { ...DEFAULT_ALIASES }
   if (p.aliases !== undefined) {
     if (!isObj(p.aliases)) issues.push('aliases: object required')
     else {
       for (const k of Object.keys(aliases)) delete aliases[k] // explicit aliases replace the defaults
       for (const [k, v] of Object.entries(p.aliases)) {
-        if (v !== 'default' && !isTier(v)) issues.push(`aliases.${k}: must be a tier or 'default'`)
-        else aliases[k] = v
+        if (v !== 'default' && !isTier(v) && !(typeof v === 'string' && v.startsWith('lane:'))) issues.push(`aliases.${k}: must be a tier, 'default' or 'lane:<name>'`)
+        else aliases[k] = v as AliasTarget
       }
     }
   }
@@ -302,8 +312,20 @@ export function validatePolicy(input: unknown, opts: ValidatePolicyOptions = {})
     }
   }
 
+  // Lane aliases (ADR 0004): each `lane:` target names a lane, and every lane gets `auto:<lane>`.
+  const laneNames = Object.keys(lanes ?? {})
+  for (const [k, v] of Object.entries(aliases)) {
+    const l = laneOfAlias(v)
+    if (l !== undefined && !laneNames.includes(l)) issues.push(`aliases.${k}: no lane '${l}'`)
+  }
+  for (const name of laneNames) {
+    const k = `auto:${name}`
+    if (Object.hasOwn(aliases, k) && aliases[k] !== `lane:${name}`) issues.push(`aliases.${k}: reserved for lane ${name} (lane:${name})`)
+    else aliases[k] = `lane:${name}`
+  }
+
   // rules
-  const vr = validateRules(p.rules, 'rules', opts)
+  const vr = validateRules(p.rules, 'rules', { ...opts, laneNames })
   issues.push(...vr.issues)
   const rules = vr.rules
 
@@ -428,7 +450,10 @@ export function validateRules(raw: unknown, at0 = 'rules', opts: ValidatePolicyO
     if (typeof r.id !== 'string' || r.id === '') issues.push(`${at}.id: non-empty string required`)
     else if (ruleIds.has(r.id)) issues.push(`${at}.id: duplicate '${r.id}'`)
     else ruleIds.add(r.id)
-    if (!isTier(r.tier)) issues.push(`${at}.tier: must be one of ${TIERS.join('|')}`)
+    if (r.lane !== undefined) {
+      if (r.tier !== undefined) issues.push(`${at}: either tier or lane, not both`)
+      else if (typeof r.lane !== 'string' || !(opts.laneNames ?? []).includes(r.lane)) issues.push(`${at}.lane: no lane '${String(r.lane).slice(0, 40)}'`)
+    } else if (!isTier(r.tier)) issues.push(`${at}.tier: must be one of ${TIERS.join('|')}`)
     const when = r.when ?? {}
     if (!isObj(when)) { issues.push(`${at}.when: object required`); continue }
     for (const k of Object.keys(when)) {
@@ -449,7 +474,8 @@ export function validateRules(raw: unknown, at0 = 'rules', opts: ValidatePolicyO
         issues.push(`${at}.when.${k}: non-empty array of codes (${WHEN_TOKEN_RE.source}) required`)
       }
     }
-    rules.push({ id: String(r.id), when: structuredClone(when) as PolicyRule['when'], tier: isTier(r.tier) ? r.tier : 'standard' })
+    const target: Pick<PolicyRule, 'tier' | 'lane'> = typeof r.lane === 'string' && r.tier === undefined ? { lane: r.lane } : { tier: isTier(r.tier) ? r.tier : 'standard' }
+    rules.push({ id: String(r.id), when: structuredClone(when) as PolicyRule['when'], ...target })
   }
   return { rules, issues }
 }
