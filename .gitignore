@@ -44,3 +44,6 @@ experiments/console-e2e/results/
 
 # External-provider live test: ledger and run outcomes (name the account indirectly via costs; keep local)
 experiments/external-providers/results/
+
+# Local agent notes (not published)
+/docs/agents/
