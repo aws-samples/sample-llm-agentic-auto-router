@@ -31,3 +31,19 @@ _Avoid_: Fallback, backup model
 **Pool**:
 The set of models, each with a tier, that may serve requests of one dialect. Models from different providers may share a pool.
 _Avoid_: Model list, group
+
+**Tier**:
+A rung on the ordered capability ladder fast < standard < frontier. Caps, upgrades and savings baselines compare tiers by this order.
+_Avoid_: Level, grade (档位 when it means a Lane)
+
+**Lane**:
+A named route an admin defines beside the tier ladder, served by the models the admin assigns to it. A lane is not ranked against tiers or other lanes, so caps and upgrades never move a request into or out of one.
+_Avoid_: Custom tier, extra tier
+
+**Sealed lane**:
+A lane whose conversations never reach a model outside it, however they entered: every call they cause stays in the lane, and a request the lane cannot serve is refused rather than sent elsewhere. A lane that is not sealed hands its requests back to the pool when it cannot serve them.
+_Avoid_: Private lane, compliance lane
+
+**Lane binding**:
+The assignment of a caller to a sealed lane: everything that caller sends is served in that lane, whatever it says. The only way to guarantee that a caller's prompts reach no models outside a lane; an admin rule that sends matching conversations to a lane is best effort.
+_Avoid_: Lane rule, lane pin
