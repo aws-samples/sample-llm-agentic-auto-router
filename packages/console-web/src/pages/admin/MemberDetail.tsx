@@ -14,7 +14,7 @@ import { useNavigate, useParams } from 'react-router'
 import { ApiError } from '../../api/client.ts'
 import { useMember } from '../../api/hooks.ts'
 import { NotFound, QueryView } from '../../components/states.tsx'
-import { Pii, Time } from '../../components/values.tsx'
+import { LaneBadge, Pii, Time } from '../../components/values.tsx'
 import { useI18n } from '../../i18n/I18n.tsx'
 import { timelineHref } from '../decisions-common.tsx'
 import { MemberLimitsModal, MemberStatus } from './Members.tsx'
@@ -42,6 +42,7 @@ export default function MemberDetail() {
               { label: t('members.col.costMonth'), value: f.usd(m.costThisMonthUsd) },
               { label: t('members.col.cap'), value: m.tierLimit?.maxTier ? t(`enum.tier.${m.tierLimit.maxTier}`) : t('access.none') },
               { label: t('access.allowPins'), value: m.tierLimit?.allowPins?.join(', ') || '—' },
+              { label: t('lanes.binding.label'), value: m.lane ? <LaneBadge lane={m.lane} /> : t('lanes.binding.none') },
             ]} />
           </Container>
           {m.budgetStatus && (

@@ -3,7 +3,7 @@
 import { fakeTransport, type FakeStep } from '@auto-router/assessor'
 import { loadCatalog, type ModelPrice, type PriceCatalog, type UsdPerMTok } from '@auto-router/pricing'
 import { describe, expect, it } from 'vitest'
-import { createRulesTranslator, OUTPUT_SCHEMA, shapeAnswer, SYSTEM_PROMPT, TranslateError } from './rules-translate.ts'
+import { createRulesTranslator, OUTPUT_SCHEMA, outputSchema, shapeAnswer, SYSTEM_PROMPT, TranslateError } from './rules-translate.ts'
 import { call, ev, MEMBER, setup } from './test-fixtures.ts'
 
 const SOL = 'global.openai.gpt-6.1-sol'
@@ -217,5 +217,25 @@ describe('admin.config.translateRules', () => {
     const f = await call(failing.handler, ev('POST', path, { body: { text: 'x', locale: 'en' } }))
     expect(f.status).toBe(503)
     expect(failing.console.audit.map((a) => [a.action, a.result])).toEqual([['config.translateRules', 'failed']])
+  })
+})
+
+describe('lanes as rule targets (ADR 0004)', () => {
+  const lanes = [{ name: 'hr', sealed: true }, { name: 'side', sealed: false }]
+  it('a lane:<name> target becomes a lane rule or lane assessor rule; an unknown lane is invalid; sealed lanes are flagged', () => {
+    const out = shapeAnswer({
+      rules: [{ source: 'hr agent', when: { agentId: ['hr-bot'] }, tier: 'lane:hr' }, { source: 'x', when: { agentId: ['x'] }, tier: 'lane:legal' }],
+      assessorRules: [{ source: 'pay', tier: 'lane:side', instruction: 'The task is about pay.' }],
+      unsupported: [],
+    }, lanes)
+    expect(out.rules).toEqual([{ id: 'nl-1', when: { agentId: ['hr-bot'] }, lane: 'hr' }])
+    expect(out.assessorRules).toEqual([{ source: 'pay', lane: 'side', instruction: 'The task is about pay.' }])
+    expect(out.unsupported).toEqual([{ text: 'x', reason: 'invalid' }])
+    expect(out.sealedLaneRule).toBe(true)
+    expect(shapeAnswer({ rules: [{ source: 'a', when: { agentId: ['a'] }, tier: 'lane:hr' }], assessorRules: [], unsupported: [] })).toMatchObject({ rules: [], unsupported: [{ reason: 'invalid' }] })
+  })
+  it('the schema lists lane targets only when the policy has lanes', () => {
+    expect(JSON.stringify(outputSchema([]))).toBe(JSON.stringify(OUTPUT_SCHEMA))
+    expect(JSON.stringify(outputSchema(lanes))).toContain('"lane:hr"')
   })
 })

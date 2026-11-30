@@ -216,3 +216,11 @@ describe('service tier (task 11-17-bedrock-service-tier)', () => {
     expect(lineFigures({ ...F1[0]!, serviceTier: 'flex' }, fxAuto, tiered).costMismatch).toBe(true)
   })
 })
+
+describe('router features on state items (ADR 0004, R1)', () => {
+  it('a config line\'s features reach the C#state item', async () => {
+    const { buildState } = await import('./records.ts')
+    const item = buildState({ ts: '2026-11-30T10:00:00.000Z', kind: 'config', source: 'state', outcome: 'active', features: ['lanes'] } as never, 'task-1')
+    expect(item.features).toEqual(['lanes'])
+  })
+})

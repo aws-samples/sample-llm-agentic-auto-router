@@ -142,12 +142,13 @@ function forbid(res: ServerResponse): void {
 }
 
 const MAX_REASON = 200
+// Neutral wording: a request reaches a lane through its caller's binding or because its session is already in one.
 const LANE_ERROR: Record<LaneError['code'], string> = {
   'lane-unavailable': 'your requests are bound to a lane that is not available',
-  'lane-pin-outside': 'the model is outside the lane your requests are bound to',
-  'lane-no-model': 'the lane your requests are bound to has no model for this API',
-  'lane-context': 'no model of the lane your requests are bound to fits this request',
-  'lane-not-portable': 'the conversation carries state that cannot move into the lane your requests are bound to',
+  'lane-pin-outside': 'the model is outside the lane this request is served in',
+  'lane-no-model': 'the lane this request is served in has no model for this API',
+  'lane-context': 'no model of the lane this request is served in fits this request',
+  'lane-not-portable': 'the conversation carries state that cannot move into the lane this request is served in',
   'lane-conflict': 'this session is in another sealed lane than the one your requests are bound to: start a new session',
   'lane-retired': 'the sealed lane this session is in was removed: start a new session',
 }

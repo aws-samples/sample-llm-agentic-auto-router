@@ -51,6 +51,7 @@ export default function Decisions() {
   const [point, setPoint] = useListParam('point')
   const [model, setModel] = useListParam('model')
   const [tier, setTier] = useListParam('tier')
+  const [lane, setLane] = useListParam('lane')
   const [status, setStatus] = useListParam('status')
   const [mode, setMode] = useParam<'' | 'observe' | 'auto'>('mode', ['', 'observe', 'auto'], '')
   const [miss, setMiss] = useParam<MissReason | 'any' | ''>('miss', MISS, '')
@@ -63,7 +64,7 @@ export default function Decisions() {
     ...(admin && caller.length ? { caller } : {}), ...(sp.get('session') ? { session: sp.get('session') as string } : {}),
     ...(dialect.length ? { dialect: dialect as Dialect[] } : {}), ...(action.length ? { action: action as DecisionAction[] } : {}),
     ...(point.length ? { point: point as DecisionPoint[] } : {}), ...(model.length ? { model } : {}), ...(tier.length ? { tier: tier as Tier[] } : {}),
-    ...(status.length ? { status: status as StatusClass[] } : {}), ...(mode ? { mode } : {}), ...(miss ? { miss } : {}),
+    ...(lane.length ? { lane } : {}), ...(status.length ? { status: status as StatusClass[] } : {}), ...(mode ? { mode } : {}), ...(miss ? { miss } : {}),
     ...(assessor !== undefined ? { assessor } : {}), ...(failover !== undefined ? { failover } : {}), ...(differs !== undefined ? { wouldChooseDiffers: differs } : {}),
   }
   const key = JSON.stringify([base, filters])
@@ -80,12 +81,15 @@ export default function Decisions() {
   }, [sp, setSp])
   const optModels = useUsage(base, { from: range.from, to: range.to, groupBy: 'model' })
   const optCallers = useUsage('admin', admin ? { from: range.from, to: range.to, groupBy: 'caller' } : undefined)
+  // ADR 0004: the lanes that served requests in the range ('-' = outside lanes); no filter when none did.
+  const optLanes = useUsage(base, { from: range.from, to: range.to, groupBy: 'lane' })
+  const laneOpts = (optLanes.data?.rows ?? []).filter((r) => r.key !== '-').map((r) => ({ value: r.key, label: r.key }))
   const columns = useRecordColumns(admin)
-  const filtered = [caller, dialect, action, point, model, tier, status].some((x) => x.length > 0) || !!mode || !!miss || assessor !== undefined || failover !== undefined || differs !== undefined || !!sp.get('session')
+  const filtered = [caller, dialect, action, point, model, tier, lane, status].some((x) => x.length > 0) || !!mode || !!miss || assessor !== undefined || failover !== undefined || differs !== undefined || !!sp.get('session')
 
   const exportCsv = () => {
-    const header = ['ts', 'reqId', ...(admin ? ['caller'] : []), 'session', 'dialect', 'requested', 'action', 'point', 'mode', 'servedModel', 'tier', 'wouldChoose', 'promptTokens', 'outputTokens', 'costUsd', 'hitRate', 'status', 'errorCode', 'failover', 'miss', 'assessor', 'sideCall']
-    const rows = (recs.data?.items ?? []).map((r) => [r.ts, r.reqId, ...(admin ? [r.caller?.key ?? 'none'] : []), r.session, r.dialect, r.requested, r.action, r.point, r.mode, r.servedModel, r.tier, r.wouldChoose, r.promptTokens, r.outputTokens, r.costUsd, r.hitRate, r.status, r.errorCode, r.flags.failover ?? false, r.flags.miss, r.flags.assessor, r.sideCall])
+    const header = ['ts', 'reqId', ...(admin ? ['caller'] : []), 'session', 'dialect', 'requested', 'action', 'point', 'mode', 'servedModel', 'tier', 'lane', 'wouldChoose', 'promptTokens', 'outputTokens', 'costUsd', 'hitRate', 'status', 'errorCode', 'failover', 'miss', 'assessor', 'sideCall']
+    const rows = (recs.data?.items ?? []).map((r) => [r.ts, r.reqId, ...(admin ? [r.caller?.key ?? 'none'] : []), r.session, r.dialect, r.requested, r.action, r.point, r.mode, r.servedModel, r.tier, r.lane, r.wouldChoose, r.promptTokens, r.outputTokens, r.costUsd, r.hitRate, r.status, r.errorCode, r.flags.failover ?? false, r.flags.miss, r.flags.assessor, r.sideCall])
     download(`decisions-${range.from}-${range.to}.csv`, toCsv([`${range.fromIso} .. ${range.toIso}`], header, rows))
   }
 
@@ -103,6 +107,7 @@ export default function Decisions() {
             <ListFilter label={t('decisions.filter.point')} value={point} onChange={setPoint} options={POINTS.map((x) => ({ value: x, label: t(`enum.point.${x}`) }))} />
             <ListFilter label={t('usage.filter.model')} value={model} onChange={setModel} options={(optModels.data?.rows ?? []).map((r) => ({ value: r.key, label: shortModel(r.key) }))} />
             <ListFilter label={t('usage.filter.tier')} value={tier} onChange={setTier} options={TIERS.map((x) => ({ value: x, label: t(`enum.tier.${x}`) }))} />
+            {(laneOpts.length > 0 || lane.length > 0) && <ListFilter label={t('lanes.filter')} value={lane} onChange={setLane} options={[...laneOpts, ...lane.filter((l) => !laneOpts.some((o) => o.value === l)).map((l) => ({ value: l, label: l }))]} />}
             <ListFilter label={t('usage.filter.status')} value={status} onChange={setStatus} options={STATUS.map((x) => ({ value: x, label: t(`enum.statusClass.${x}`) }))} />
           </SpaceBetween>
           <SpaceBetween direction="horizontal" size="xs" alignItems="center">

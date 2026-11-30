@@ -7,7 +7,7 @@ import type { TableProps } from '@cloudscape-design/components/table'
 import type { DecisionAction, RecordSummary } from '@auto-router/console-contract'
 import { useNavigate } from 'react-router'
 import { codeLabel } from '../components/codes.ts'
-import { Caller, Pct, TierBadge, Time } from '../components/values.tsx'
+import { Caller, LaneBadge, Pct, TierBadge, Time } from '../components/values.tsx'
 import { useI18n } from '../i18n/I18n.tsx'
 import type { Translate } from '../i18n/messages.ts'
 
@@ -56,6 +56,8 @@ export function useRecordColumns(admin: boolean): TableProps.ColumnDefinition<Re
     { id: 'point', header: t('decisions.col.point'), cell: (r) => (r.sideCall ? t(`ext.decision.sideCall.${r.sideCall}`) : r.point ? t(`enum.point.${r.point}`) : '—') },
     { id: 'served', header: t('decisions.col.servedModel'), cell: (r) => shortModel(r.servedModel) },
     { id: 'tier', header: t('decisions.col.tier'), cell: (r) => <TierBadge tier={r.tier} /> },
+    // ADR 0004: the lane the request was served in, else the caller's binding (e.g. on a refusal).
+    { id: 'lane', header: t('lanes.col.lane'), cell: (r) => (r.lane ? <LaneBadge lane={r.lane} /> : '—') },
     { id: 'tokens', header: t('decisions.col.tokens'), cell: (r) => (r.promptTokens !== undefined ? `${f.compact(r.promptTokens)} / ${f.compact(r.outputTokens ?? 0)}` : '—') },
     { id: 'cost', header: t('decisions.col.cost'), cell: (r) => (r.costUsd !== undefined ? f.usdPrecise(r.costUsd) : '—') },
     { id: 'hit', header: t('decisions.col.hitRate'), cell: (r) => <Pct v={r.hitRate} /> },

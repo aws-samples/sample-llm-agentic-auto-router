@@ -480,8 +480,10 @@ async function decideLane(ctx: DecideContext, s: RequestSummary, entry: LaneEntr
     return { action, model, point, reason: `${code}: ${text}; ${tag}${gateNote}${moves ? `; strip:${STRIP_TAG}` : ''}`, ...(moves ? { strip } : {}) }
   }
 
-  // Failover within the lane (profiles, then another lane model).
+  // Failover within the lane (profiles, then another lane model). Every lane model failed: a sealed lane keeps the
+  // lineage where it is (never outside); one that is not sealed hands the request back to the pool (plan Q-L5).
   const fo = failover(ctx, s, state, cands, eligible, retain)
+  if (fo && !lane.sealed && fo.action === 'retain' && fo.reason.startsWith('failover: exhausted')) return fallback
   if (fo) return finish(fo)
 
   const marginMs = policy.cache.ttlSafetyMarginMs

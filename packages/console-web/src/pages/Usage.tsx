@@ -27,7 +27,7 @@ const TIERS: Tier[] = ['fast', 'standard', 'frontier']
 const DIALECTS: Dialect[] = ['anthropic-messages', 'openai-chat', 'openai-responses']
 const STATUS: StatusClass[] = ['2xx', '4xx', '5xx', '499']
 const TTLS: CacheTtl[] = ['5m', '30m', '1h', '12h']
-const DIM_LABEL: Record<UsageDimension, MessageKey> = { caller: 'usage.dim.caller', model: 'usage.dim.model', tier: 'usage.dim.tier', dialect: 'usage.dim.dialect', day: 'usage.dim.day' }
+const DIM_LABEL: Record<UsageDimension, MessageKey> = { caller: 'usage.dim.caller', model: 'usage.dim.model', tier: 'usage.dim.tier', dialect: 'usage.dim.dialect', day: 'usage.dim.day', lane: 'usage.dim.lane' }
 
 const writes = (r: UsageRow) => Object.values(r.tokens.cacheWrite).reduce((a, b) => a + (b ?? 0), 0)
 
@@ -37,7 +37,7 @@ export default function Usage() {
   const nav = useNavigate()
   const [sp, setSp] = useSearchParams()
   const [range, setRange] = useRange()
-  const dims: UsageDimension[] = admin ? ['model', 'tier', 'dialect', 'day', 'caller'] : ['model', 'tier', 'dialect', 'day']
+  const dims: UsageDimension[] = admin ? ['model', 'tier', 'lane', 'dialect', 'day', 'caller'] : ['model', 'tier', 'lane', 'dialect', 'day']
   const [groupBy, setGroupBy] = useParam<UsageDimension>('groupBy', dims, 'model')
   const [stackBy, setStackBy] = useParam<Exclude<UsageDimension, 'day'>>('stackBy', dims.filter((d) => d !== 'day') as Exclude<UsageDimension, 'day'>[], 'model')
   const [caller, setCaller] = useListParam('caller')
@@ -57,7 +57,9 @@ export default function Usage() {
 
   const keyLabel = (d: UsageDimension, k: string, rep?: UsageReport): string => {
     if (d === 'model') return shortModel(k)
-    if (d === 'tier') return TIERS.includes(k as Tier) ? t(`enum.tier.${k as Tier}`) : k
+    // ADR 0004: lanes are not tiers; in the tier view a lane row is `lane:<name>`, in the lane view '-' is outside lanes.
+    if (d === 'tier') return TIERS.includes(k as Tier) ? t(`enum.tier.${k as Tier}`) : k.startsWith('lane:') ? t('lanes.badge', { name: k.slice(5) }) : k
+    if (d === 'lane') return k === '-' ? t('lanes.usage.outside') : t('lanes.badge', { name: k })
     if (d === 'dialect') return DIALECTS.includes(k as Dialect) ? t(`enum.dialect.${k as Dialect}`) : k
     if (d === 'day') return f.day(k)
     const c = rep?.callers?.find((x) => x.key === k)

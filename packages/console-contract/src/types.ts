@@ -221,6 +221,9 @@ export interface DeploymentInfo {
   dataAsOf?: string
 }
 
+/** ADR 0004: a caller's lane binding as the caller sees it: the lane and its models per dialect. */
+export interface LaneBinding { name: string; models: Partial<Record<Dialect, string[]>> }
+
 export interface Profile {
   principal: PrincipalKey
   username: string
@@ -231,6 +234,8 @@ export interface Profile {
   groups: string[]
   budget?: BudgetStatus
   tierLimit?: Cap
+  /** ADR 0004: the caller is bound to this sealed lane: every request is served by its models only. */
+  lane?: LaneBinding
   /** First request ever attributed to this caller; absent → first sign-in lands on Get started. */
   firstRequestAt?: string
   deployment: DeploymentInfo
@@ -238,7 +243,8 @@ export interface Profile {
 
 // ---------------------------------------------------------------------------------------------------- usage
 
-export type UsageDimension = 'model' | 'tier' | 'dialect' | 'day' | 'caller'
+/** 'lane' (ADR 0004): the lane a request was served in, '-' outside lanes; in 'tier', a lane row is `lane:<name>`. */
+export type UsageDimension = 'model' | 'tier' | 'dialect' | 'day' | 'caller' | 'lane'
 
 /** Query of GET /api/me/usage and /api/admin/usage. 'caller' dimension and filter: admin only (else 400). */
 export interface UsageQuery extends DayRange {
@@ -335,6 +341,8 @@ export interface SavingsReport extends SavingsBlock {
   otherColdCost: number
   /** Requests a tier limit forced down (design 0.16): not a routing saving. */
   capped: { requests: number; A: number; B: number }
+  /** ADR 0004: requests served in lanes and their spend; outside every savings figure. Absent when none. */
+  lanes?: { requests: number; spendUsd: number }
   unmetered: Unmetered
   /**
    * Tier baselines ('standard', 'frontier') only: dialects in the range whose pool in force has no model of that
@@ -376,6 +384,8 @@ export interface RecordQuery {
   point?: DecisionPoint[]
   model?: string[]
   tier?: Tier[]
+  /** ADR 0004: records of these lanes only. */
+  lane?: string[]
   status?: StatusClass[]
   mode?: RouterMode
   assessor?: boolean
@@ -413,6 +423,8 @@ export interface RecordSummary {
   errorCode?: string
   /** A client's one-off side call (router ≥ 2026-11-22): 'thread-title' = the Codex TUI's title request. */
   sideCall?: 'thread-title'
+  /** ADR 0004: the lane the request was served in, else the caller's binding (e.g. on a refusal). */
+  lane?: string
   flags: {
     failover?: true
     miss?: MissReason
@@ -603,10 +615,13 @@ export interface SetupInfo {
   /** Always set by console-api (optional until the mock API fills it). */
   effective?: EffectiveSettings
   observeDefaults: Partial<Record<Dialect, string>>
-  aliases: Record<string, Tier | 'default'>
+  /** `lane:<name>` targets: lanes (ADR 0004; every lane has `auto:<lane>`). */
+  aliases: Record<string, Tier | 'default' | `lane:${string}`>
   /** Filtered to the caller's tier limit. */
   pools: PoolView[]
   tierLimit?: Cap
+  /** ADR 0004: the caller's lane binding (then `pools` is empty: the lane's models serve every request). */
+  lane?: LaneBinding
   budget?: BudgetStatus
   refreshDays: number
   /** Request headers the gateway forwards (README "Endpoints and headers", incl. x-api-key). */
@@ -933,7 +948,9 @@ export interface PolicyRuleView {
      */
     effort?: string[]
   }
-  tier: Tier
+  /** Exactly one of tier and lane (ADR 0004: a rule may send matching requests into a lane). */
+  tier?: Tier
+  lane?: string
 }
 
 export interface TranslateRulesRequest {
@@ -957,7 +974,9 @@ export type UnsupportedReason =
 export interface TranslatedAssessorRule {
   /** The words of the sentence it comes from, in the request's language. */
   source: string
-  tier: Tier
+  /** Exactly one of tier and lane (ADR 0004). */
+  tier?: Tier
+  lane?: string
   /** 1–600 characters, one line. */
   instruction: string
 }
@@ -966,6 +985,8 @@ export interface TranslateRulesResponse {
   rules: PolicyRuleView[]
   /** Admin assessor rules for the parts about task content (≤ 3; absent from older console-api versions). */
   assessorRules?: TranslatedAssessorRule[]
+  /** ADR 0004: a proposed rule targets a sealed lane: rules are best effort; only a member binding keeps a caller inside it. */
+  sealedLaneRule?: true
   /** Parts of the sentence that became no rule; `text` quotes the part, in the request's language. */
   unsupported: Array<{ text: string; reason: UnsupportedReason }>
   model: string

@@ -7,17 +7,27 @@ import {
   type Tier, type TranslatedAssessorRule,
 } from '@auto-router/console-contract'
 import { PRESET_CUSTOM_RULES } from '@auto-router/assessor/custom'
+import { isLaneName } from '@auto-router/core/policy'
 
 const TIERS: readonly Tier[] = ['fast', 'standard', 'frontier']
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+/** Exactly one target: a tier, or a lane (ADR 0004). */
+const hasTarget = (r: Record<string, unknown>): boolean =>
+  r.lane === undefined ? TIERS.includes(r.tier as Tier) : r.tier === undefined && isLaneName(r.lane)
 
 /** The block's admin rules (well-formed entries only; a hand-written document may hold others). */
 export function rulesOfBlock(a: AssessorSettingsDoc | undefined): CustomRuleView[] {
   const raw = (a as { customRules?: unknown } | undefined)?.customRules
   if (!Array.isArray(raw)) return []
-  return raw.filter((r): r is CustomRuleView => isObj(r) && typeof r.id === 'string' && TIERS.includes(r.tier as Tier)
+  return raw.filter((r): r is CustomRuleView => isObj(r) && typeof r.id === 'string' && hasTarget(r)
     && typeof r.instruction === 'string' && (r.state === 'observe' || r.state === 'act'))
 }
+
+/** A rule's target as one code: the tier, or `lane:<name>` (the translator's and the activation comment's form). */
+export const targetOf = (r: Pick<CustomRuleView, 'tier' | 'lane'>): string => (r.lane !== undefined ? `lane:${r.lane}` : r.tier ?? 'standard')
+/** The `tier` / `lane` fields of a target code (`lane:<name>` → lane, else a tier). */
+export const targetFields = (code: string): Pick<CustomRuleView, 'tier' | 'lane'> => (code.startsWith('lane:') ? { lane: code.slice(5) } : { tier: code as Tier })
 
 /** The block with these rules; an empty list removes the key, so the document is the pack-only form again. */
 export function withRules(a: AssessorSettingsDoc, rules: CustomRuleView[]): AssessorSettingsDoc {
@@ -94,7 +104,7 @@ export function addTranslated(doc: ConfigDocument, proposed: readonly Translated
   const take = proposed.slice(0, room).map((p): CustomRuleView => {
     const id = freeId(slugId(p.instruction), ids)
     ids.push(id)
-    return { id, tier: p.tier, instruction: p.instruction, state: 'observe' }
+    return { id, ...(p.lane !== undefined ? { lane: p.lane } : { tier: p.tier ?? 'standard' }), instruction: p.instruction, state: 'observe' }
   })
   if (take.length === 0) return { doc, added: 0 }
   return { doc: { ...doc, assessor: withRules(a, [...rules, ...take]) }, added: take.length }
@@ -137,8 +147,8 @@ export function adminRulesComment(prev: AssessorSettingsDoc | undefined, next: A
   const parts: string[] = []
   for (const r of after) {
     const b = before.get(r.id)
-    if (!b) parts.push(`add ${r.id} (${r.tier}, ${r.state})`)
-    else if (b.instruction.trim() !== r.instruction.trim() || b.tier !== r.tier) parts.push(`edit ${r.id} (${r.tier}, ${r.state}; evidence restarts)`)
+    if (!b) parts.push(`add ${r.id} (${targetOf(r)}, ${r.state})`)
+    else if (b.instruction.trim() !== r.instruction.trim() || targetOf(b) !== targetOf(r)) parts.push(`edit ${r.id} (${targetOf(r)}, ${r.state}; evidence restarts)`)
     else if (b.state !== r.state) parts.push(r.state === 'act' ? `turn on ${r.id}: ${evidenceText(currentEvidence(data, r.id), data?.window)}` : `turn off ${r.id}`)
   }
   for (const id of before.keys()) if (!after.some((r) => r.id === id)) parts.push(`remove ${id}`)

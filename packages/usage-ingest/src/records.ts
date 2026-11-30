@@ -178,7 +178,9 @@ export function buildRequest(line: RouterLine, f: LineFigures, resolved: Resolve
   const principal = principalKey(line.principal)
   const routable = f.routable && f.baselines.static?.b !== undefined
   const baseTier = routable ? (f.baselines.static?.tier ?? '-') : '-'
-  const cell = `${safe(line.dialect)}#${safe(line.servedModel)}#${baseTier}`
+  // ADR 0004: a line served in a lane carries the lane as a 4th segment (absent otherwise: cells as before).
+  const servedLane = line.decision?.lane !== undefined ? laneOf(line) : undefined
+  const cell = `${safe(line.dialect)}#${safe(line.servedModel)}#${baseTier}${servedLane ? `#${servedLane}` : ''}`
   const c = counters(line, f)
   const rollTtl = t.epochS + ROLLUP_TTL_DAYS * DAY_S
   const servedTier = servedTierOf(line, policy, catalog)

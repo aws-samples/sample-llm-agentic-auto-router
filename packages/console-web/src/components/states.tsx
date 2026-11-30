@@ -45,7 +45,10 @@ export type NotFoundAs = 'not-found' | 'config' | 'error'
 export function useMutationErrorText(): (e: unknown) => string {
   const { t } = useI18n()
   return (e) => (e instanceof ApiError && e.code === 'config-unavailable' ? t('ext.state.configUnavailable')
-    : e instanceof ApiError && e.code === 'provider-dns-sync-failed' ? t('ext.error.providerDnsSyncFailed') : t('state.error.title'))
+    : e instanceof ApiError && e.code === 'provider-dns-sync-failed' ? t('ext.error.providerDnsSyncFailed')
+    // ADR 0004: console-api's message says which rule refused the binding (no lane, not sealed, identity, router image).
+    : e instanceof ApiError && e.code === 'lane-binding-invalid' ? t('lanes.error.binding', { message: e.message })
+    : e instanceof ApiError && e.code === 'lane-binding-identity' ? t('lanes.error.identity', { message: e.message }) : t('state.error.title'))
 }
 
 /** Renders an API error as the matching state; `inline` for card-level errors (the page still renders). */

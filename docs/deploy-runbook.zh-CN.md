@@ -137,6 +137,7 @@ pnpm -C infra typecheck && pnpm -C infra test      # 断言和 cdk-nag
 | 控制台版本 | `<ConsoleUrl>/build.json` | 部署的 commit（仅控制台部署） |
 | usage 写入 | 部署之后 Lambda `$P-usage-ingest` 的 `Errors` 指标；`$P-usage-ingest-dlq` 的消息数 | 都是 0 |
 | router 日志 | `/<prefix>/router` 中部署之后 `kind = "error"` 的行 | 没有新增 |
+| lane 支持（仅当有调用方绑定到 lane） | `/<prefix>/router` 中每个新 task 的 `kind = "config"` 行 | `features` 含 `lanes`（第 9 节） |
 
 修复后如果 DLQ 里还有消息，按 [packages/usage-ingest/README.md](../packages/usage-ingest/README.md#failures-and-replay) 重放。
 
@@ -199,6 +200,18 @@ pnpm -C infra typecheck && pnpm -C infra test      # 断言和 cdk-nag
 | 部署成功但新版本有问题 | 在上一个正常的 commit 上准备干净目录（第 3 节），用同样的 `CTX` 部署。先 diff：回滚不能删掉之后的部署有意加上的资源（例如状态表） |
 | 某个配置版本有问题 | 在控制台打开“路由策略 → 版本”，启用上一个版本，不需要部署 |
 | usage 记录写入失败 | 修好后重放 DLQ（见第 6 节） |
+
+**lane 绑定与 router 镜像回滚。** 只要有成员或服务客户端被绑定到 lane（控制台：成员或服务客户端详情里的 lane 绑定），就不要把 router 镜像回滚到不支持 lane 的版本。这样的镜像会忽略 `policy.lanes`，并静默丢掉调用方名单里所有带 `lane` 的条目，被绑定的调用方因此由普通模型池服务，跑到 lane 之外，而且没有任何报错（带 lane 别名或 lane 规则目标的配置文档会被它拒绝，它改用别的配置运行）。相比之下，在控制台回滚配置是安全的：启用一个没有被绑定 lane 的版本时，这些调用方会被拒绝（403 `lane-unavailable`），而不是被发到别处。
+
+- **回滚之前先确认**目标镜像支持 lane：router 的每一行配置日志（包括定期的状态行）都带 `features: ["lanes"]`。在 CloudWatch Logs Insights 里对 `/<prefix>/router` 运行：
+  ```
+  fields @timestamp, @logStream, source, features
+  | filter kind = "config"
+  | sort @timestamp desc
+  ```
+  每个运行中的 task（日志流）都应有近期的行，且 `features` 里有 `lanes`。控制台在所有运行中的 task 都报告之前拒绝新建绑定，但拦不住对已有绑定的镜像回滚。
+- **如果必须回滚到不支持 lane 的镜像**，先停用被绑定的成员和服务客户端，停掉它们的流量（停用在所有镜像上都生效）。改为解除绑定的话，它们的请求会被送到模型池。
+- **存在绑定时，身份识别必须保持 `require`**：`observe` 下不带 token 的请求不受绑定约束。有调用方被绑定时，控制台拒绝启用更低的身份识别模式；部署时也不要把 `-c identityMode` 改低，因为当前配置文档没有设置身份识别模式时，router 用的就是它。不论模式是怎么降下来的，只要还有绑定，router 的每一行 config 和 principals 日志都会带 `lane-binding-unenforced:<mode>`；依赖绑定时，可以对它设告警。
 
 ## 10. 销毁
 

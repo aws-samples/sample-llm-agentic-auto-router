@@ -5,11 +5,11 @@
 
 import type {
   ActivateRequest, ApiErrorBody, AuditQuery, Baseline, BudgetsPatch, BudgetStatus, Cap, ClientPatch, ConfigDocument, ConfigSectionName, ConfigState, CreateClientRequest, DeploymentSettings, ReportedConfig, RouterMode, SettingSource,
-  DeploymentInfo, Dialect, HealthRange, HealthReport, InviteRequest, Member, MemberDetail, MemberPatch, PrincipalKey, Profile, RecordQuery, Role,
+  DeploymentInfo, Dialect, HealthRange, HealthReport, InviteRequest, LaneBinding, Member, MemberDetail, MemberPatch, PrincipalKey, Profile, RecordQuery, Role,
   SaveDraftRequest, SavingsQuery, Series, SettingsPatch, SetupInfo, StatusClass, Tier, UsageDimension, UsageQuery, ValidateRequest, TranslateRulesRequest, TranslateRulesResponse,
 } from '@auto-router/console-contract'
 import { allowed, isDay, matchRoute, qBool, qList, qStr } from '@auto-router/console-contract'
-import { guardedModelIds } from '@auto-router/core'
+import { guardedModelIds, isLaneName } from '@auto-router/core'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { filterRecords, savingsReport, scope, session, summaryOf, usageReport } from './aggregate.ts'
@@ -251,6 +251,32 @@ export function createApi(o: ApiOptions) {
     return e?.cap ?? active().document.access.groups[e?.group ?? role]
   }
 
+  /** The effective policy's lanes (ADR 0004): the active document's, else the baked one's. */
+  const effectiveLanes = () => ((effective().document?.policy ?? active().document.policy) as { lanes?: Record<string, { sealed?: boolean; models?: Record<string, Array<{ model: string }>> }> }).lanes ?? {}
+
+  /** console-api laneOf: undefined = no change, null = unbind, else a sealed lane under identity require (422 otherwise). */
+  function laneOf(v: unknown, at: string): string | null | undefined {
+    if (v === undefined || v === null) return v
+    const bad = (message: string): never => { throw new HttpError(422, 'lane-binding-invalid', message, [{ path: at, message, code: 'access', rule: 'lane-binding-invalid' }]) }
+    if (!isLaneName(v)) bad('a lane name is required')
+    const lane = effectiveLanes()[v as string]
+    if (!lane) bad(`the active policy has no lane ${v as string}`)
+    if (lane?.sealed !== true) bad(`lane ${v as string} is not sealed: only a sealed lane keeps a caller's requests inside it`)
+    if (effective().identityMode.value !== 'require') bad("a binding needs identity mode 'require': otherwise a request without a token is served outside the lane")
+    if (!db.laneSupport) bad('not every running router task reports lane support: deploy a router image with lanes first')
+    return v as string
+  }
+
+  /** console-api laneBindingOf: the caller's binding with the lane's models, when the lane is still there. */
+  function laneBindingFor(sub: string): LaneBinding | undefined {
+    const name = db.members.find((x) => x.id === sub)?.lane
+    const lane = name ? effectiveLanes()[name] : undefined
+    if (!name || !lane) return undefined
+    const models: LaneBinding['models'] = {}
+    for (const [d, list] of Object.entries(lane.models ?? {})) models[d as Dialect] = list.map((e) => e.model)
+    return { name, models }
+  }
+
   function syncPrincipal(key: PrincipalKey, group: 'admin' | 'member' | 'service', cap: Cap | undefined) {
     db.principalEntries.set(key, cap ? { group, cap } : { group })
   }
@@ -277,7 +303,7 @@ export function createApi(o: ApiOptions) {
 
   function usageQuery(sp: URLSearchParams, admin: boolean): UsageQuery {
     const q: UsageQuery = { ...dayRange(sp) }
-    const dims: readonly UsageDimension[] = admin ? ['model', 'tier', 'dialect', 'day', 'caller'] : ['model', 'tier', 'dialect', 'day']
+    const dims: readonly UsageDimension[] = admin ? ['model', 'tier', 'dialect', 'day', 'caller', 'lane'] : ['model', 'tier', 'dialect', 'day', 'lane']
     const g = qStr(sp, 'groupBy'); if (g) { if (!(dims as readonly string[]).includes(g)) throw new HttpError(400, 'bad-request', 'invalid groupBy'); q.groupBy = g as UsageDimension }
     const s = qStr(sp, 'stackBy'); if (s) { if (!(dims as readonly string[]).includes(s) || s === 'day') throw new HttpError(400, 'bad-request', 'invalid stackBy'); q.stackBy = s as UsageQuery['stackBy'] & string }
     const caller = qList(sp, 'caller'); if (caller) { if (!admin) throw new HttpError(400, 'bad-request', 'caller filter is admin only'); q.caller = caller }
@@ -308,6 +334,7 @@ export function createApi(o: ApiOptions) {
     const point = qList(sp, 'point'); if (point) q.point = point as RecordQuery['point'] & string[]
     const model = qList(sp, 'model'); if (model) q.model = model
     const tier = listOf(sp, 'tier', TIERS); if (tier) q.tier = tier
+    const lane = qList(sp, 'lane'); if (lane) q.lane = lane
     const status = listOf(sp, 'status', STATUS); if (status) q.status = status
     const md = qStr(sp, 'mode'); if (md) { if (md !== 'observe' && md !== 'auto') throw new HttpError(400, 'bad-request', 'invalid mode'); q.mode = md }
     for (const k of ['assessor', 'failover', 'wouldChooseDiffers'] as const) { const b = qBool(sp, k); if (b !== undefined) q[k] = b }
@@ -352,7 +379,9 @@ export function createApi(o: ApiOptions) {
         const p: Profile = { principal: c.key, username: account?.username ?? c.sub, role: c.role, groups: account?.groups ?? [], deployment: deployment() }
         if (account) { p.name = account.name; p.email = account.email }
         if (m?.budget) p.budget = { ...m.budget, spentUsd: spent(c.key), month: month() } satisfies BudgetStatus
-        const cap = capFor(c.key, c.role); if (cap) p.tierLimit = cap
+        const lane = laneBindingFor(c.sub)
+        const cap = capFor(c.key, c.role); if (cap && !lane) p.tierLimit = cap
+        if (lane) p.lane = lane
         const first = db.records.find((r) => r.p === c.key); if (first) p.firstRequestAt = first.detail.ts
         return [200, p]
       }
@@ -407,13 +436,16 @@ export function createApi(o: ApiOptions) {
           configureJson: { schemaVersion: 1, region: REGION, cognitoDomain: domain, clientId: 'cli-mock-client-id', scope: `${PREFIX}/invoke`, redirectPorts: [48951, 48952, 48953], codexOauthPort: 48954, gatewayUrl: db.gateway.url, identityHeader: 'x-api-key', refreshDays: 30 },
           ...effectiveModes(), observeDefaults: pol.observeDefaults ?? {},
           aliases: pol.aliases ?? { auto: 'default', 'auto:fast': 'fast', 'auto:standard': 'standard', 'auto:frontier': 'frontier' },
-          pools: (Object.entries(pol.pools) as Array<[Dialect, { defaultTier: Tier; models: Array<{ model: string; tier?: Tier }> }]>).map(([dialect, p]) => ({
+          pools: laneBindingFor(c.sub) ? [] : (Object.entries(pol.pools) as Array<[Dialect, { defaultTier: Tier; models: Array<{ model: string; tier?: Tier }> }]>).map(([dialect, p]) => ({
             dialect, defaultTier: p.defaultTier,
             tiers: TIERS.filter((t) => TIERS.indexOf(t) <= max).map((t) => ({ tier: t, models: p.models.filter((m) => tierOf(m) === t).map((m) => m.model) })),
           })),
           refreshDays: 30, forwardedHeaders: db.gateway.forwardedHeaders,
         }
-        if (cap) s.tierLimit = cap
+        // ADR 0004: a bound caller is served by its lane only: no pools, no tier limit.
+        const lane = laneBindingFor(c.sub)
+        if (lane) s.lane = lane
+        else if (cap) s.tierLimit = cap
         const m = db.members.find((x) => x.id === c.sub)
         if (m?.budget) s.budget = { ...m.budget, spentUsd: spent(c.key), month: month() }
         return [200, s]
@@ -448,10 +480,12 @@ export function createApi(o: ApiOptions) {
           throw new HttpError(400, 'bad-request', 'email, name and role are required')
         }
         if (db.members.some((m) => m.email.toLowerCase() === b.email.toLowerCase())) throw new HttpError(409, 'email-exists', 'a user with this e-mail exists')
+        const lane = laneOf(b.lane, '/lane')
         const id = `u-${randomBytes(4).toString('hex')}`
         const m: Member = { id, username: b.email.split('@')[0] as string, name: b.name.trim(), email: b.email, role: b.role, status: 'invited', mfa: 'not-enrolled', createdAt: new Date().toISOString(), costThisMonthUsd: 0 }
         if (b.budget) m.budget = b.budget
         if (b.tierLimit) m.tierLimit = b.tierLimit
+        if (lane) m.lane = lane
         db.members.push(m)
         syncPrincipal(`user:${id}`, m.role, m.tierLimit)
         db.memberHistory.set(id, [{ ts: m.createdAt, status: 'invited', by: c.name }])
@@ -463,6 +497,7 @@ export function createApi(o: ApiOptions) {
         const m = db.members.find((x) => x.id === params.id)
         if (!m) throw new HttpError(404, 'not-found', 'member not found')
         const b = asBody<MemberPatch>(await readJson(req))
+        const lane = laneOf(b.lane, '/lane')
         if (b.role !== undefined) {
           if (b.role !== 'admin' && b.role !== 'member') throw new HttpError(400, 'bad-request', 'invalid role')
           if (m.role === 'admin' && b.role === 'member' && db.members.filter((x) => x.role === 'admin' && x.status !== 'disabled').length <= 1) throw new HttpError(409, 'last-admin', 'cannot remove the last admin')
@@ -473,7 +508,9 @@ export function createApi(o: ApiOptions) {
         }
         if (b.budget !== undefined) { if (b.budget === null) delete m.budget; else m.budget = b.budget }
         if (b.tierLimit !== undefined) { if (b.tierLimit === null) delete m.tierLimit; else m.tierLimit = b.tierLimit }
+        if (lane !== undefined) { if (lane === null) delete m.lane; else m.lane = lane }
         if (b.budget !== undefined || b.tierLimit !== undefined) audit(c, 'member.update', m.email, 'Budget or tier limit changed')
+        if (lane !== undefined) audit(c, 'member.update', m.email, lane === null ? 'Lane binding removed' : `Bound to lane ${lane}`)
         syncPrincipal(`user:${m.id}`, m.role, m.tierLimit)
         applying.set(m.id, Date.now())
         publishIdentity(c, 'member change')
@@ -520,7 +557,8 @@ export function createApi(o: ApiOptions) {
       case 'admin.clients.create': {
         const b = asBody<CreateClientRequest>(await readJson(req))
         if (typeof b.name !== 'string' || !/^[A-Za-z0-9 ._-]{1,64}$/.test(b.name)) throw new HttpError(400, 'bad-request', 'name is required (letters, digits, space . _ -)')
-        const client = { id: `c-${randomBytes(6).toString('hex')}`, name: b.name, status: 'active' as const, createdAt: new Date().toISOString(), costThisMonthUsd: 0, scope: `${PREFIX}/invoke`, ...(b.description ? { description: b.description } : {}), ...(b.budget ? { budget: b.budget } : {}), ...(b.tierLimit ? { tierLimit: b.tierLimit } : {}) }
+        const lane = laneOf(b.lane, '/lane')
+        const client = { id: `c-${randomBytes(6).toString('hex')}`, name: b.name, status: 'active' as const, createdAt: new Date().toISOString(), costThisMonthUsd: 0, scope: `${PREFIX}/invoke`, ...(b.description ? { description: b.description } : {}), ...(b.budget ? { budget: b.budget } : {}), ...(b.tierLimit ? { tierLimit: b.tierLimit } : {}), ...(lane ? { lane } : {}) }
         db.clients.push(client)
         const p = `client:${client.id}`
         syncPrincipal(p, 'service', client.tierLimit)
@@ -532,6 +570,8 @@ export function createApi(o: ApiOptions) {
         const x = db.clients.find((y) => y.id === params.id)
         if (!x) throw new HttpError(404, 'not-found', 'client not found')
         const b = asBody<ClientPatch>(await readJson(req))
+        const lane = laneOf(b.lane, '/lane')
+        if (lane !== undefined) { if (lane === null) delete x.lane; else x.lane = lane }
         if (typeof b.name === 'string') x.name = b.name
         if (typeof b.description === 'string') x.description = b.description
         if (b.budget !== undefined) { if (b.budget === null) delete x.budget; else x.budget = b.budget }
@@ -611,6 +651,12 @@ export function createApi(o: ApiOptions) {
           throw new HttpError(422, 'identity-keys-not-loaded', keysMessage(), [keysIssue()], db.identityKeys.reason)
         }
         if (issues.length) throw new HttpError(422, 'validation-failed', 'the document is invalid', issues)
+        // ADR 0004 (console-api config.ts): a binding holds only under identity require.
+        const bound = [...db.members, ...db.clients].filter((x) => x.lane !== undefined)
+        if (bound.length && b.document.identity?.mode !== 'require') {
+          const message = `${bound.length} caller(s) are bound to lanes; a binding holds only under identity 'require' (unbind them first)`
+          throw new HttpError(422, 'lane-binding-identity', `identity ${b.document.identity?.mode ?? 'unknown'} refused: ${message}`, [{ path: '/identity/mode', message, code: 'identity', rule: 'lane-binding-identity' }])
+        }
         const effects = validator.effects(active().document, b.document)
         if (effects.some((e) => e.severity === 'disruptive') && !b.confirmDisruptive) throw new HttpError(409, 'disruptive-unconfirmed', 'this change makes requests fail at once; confirm it')
         const document: ConfigDocument = { ...b.document, version }
@@ -645,7 +691,16 @@ export function createApi(o: ApiOptions) {
         const plan = /plan|计划/i.test(b.text)
         // Task content (task 11-18): a proposed admin assessor rule instead of "task-content".
         const visual = /visual|animation|video|动画|视觉|视频/i.test(b.text)
-        const out: TranslateRulesResponse = visual
+        // ADR 0004: a sentence about HR work, with a lane `hr` in the active policy, becomes a rule into that lane.
+        const hrLane = effectiveLanes().hr
+        const hr = hrLane !== undefined && /\bhr\b|人事/i.test(b.text)
+        const out: TranslateRulesResponse = hr
+          ? {
+            rules: [{ id: 'nl-1', when: { agentId: ['hr'] }, lane: 'hr' }],
+            assessorRules: [{ source: zh ? '人事工作只用 hr 通道' : 'HR work stays in the hr lane', lane: 'hr', instruction: 'The task handles HR work: personnel records, compensation, hiring or performance reviews.' }],
+            unsupported: [], model: db.rulesTranslator.model, costUsd: 0.0012, latencyMs: 1700, ...(hrLane.sealed ? { sealedLaneRule: true as const } : {}),
+          }
+          : visual
           ? {
             rules: /sub-?agent|子代理|子 agent/i.test(b.text) ? [{ id: 'nl-1', when: { lineageKind: 'subagent' }, tier: 'fast' }] : [],
             assessorRules: [{ source: zh ? '动画、视频或好看的视觉 UI 设计用 frontier 模型' : 'animation or video work, or good-looking visual UI design, should use a frontier model', tier: 'frontier',

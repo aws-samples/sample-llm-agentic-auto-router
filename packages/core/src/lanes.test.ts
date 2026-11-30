@@ -362,3 +362,17 @@ describe('an assessor lane opinion (admin lane rule)', () => {
     expect(d.assessment?.lane).toBeUndefined()
   })
 })
+
+describe('a lane that is not sealed, every model failed', () => {
+  it('hands the request back to the pool (a sealed lane keeps the lineage where it is)', async () => {
+    const hz = free()
+    const conv = new Conversation({ model: 'auto:side' }).push(userText('a'))
+    expect((await hz.cc(conv.body(), sess('f1'))).decision.model).toBe(HR_S)
+    conv.push(assistantText('b'), userText('c'))
+    await hz.cc(conv.body('auto'), sess('f1'), { at: T0 + SEC, status: 503 })
+    const d = (await hz.cc(conv.body('auto'), sess('f1'), { at: T0 + 2 * SEC })).decision
+    expect(d.lane).toBeUndefined()
+    expect(parseReason(d.reason).laneFallback).toBe('side')
+    expect([OPUS, SONNET, HAIKU]).toContain(d.model)
+  })
+})

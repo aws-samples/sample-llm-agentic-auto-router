@@ -1,6 +1,6 @@
 // Members, service clients, budgets and settings: Cognito via the directory port, identity objects for the router.
 import { describe, expect, it } from 'vitest'
-import { ADMIN, baseDocument, call, ev, MEMBER, MEMBER_SUB, OTHER_SUB, setup, type Setup } from './test-fixtures.ts'
+import { ADMIN, baseDocument, call, ev, keysLoaded, MEMBER, MEMBER_SUB, OTHER_SUB, setup, type Setup } from './test-fixtures.ts'
 
 const principals = (s: Setup) => JSON.parse(s.objects.objects.get('identity/principals.json') ?? '{}')
 const blocks = (s: Setup) => JSON.parse(s.objects.objects.get('identity/blocks.json') ?? '{"principals":[]}')
@@ -202,6 +202,7 @@ describe('lane bindings (ADR 0004)', () => {
     d.policy.lanes = { hr: { sealed, models: { 'anthropic-messages': [{ model }] } } }
     d.identity = { mode }
     s.objects.objects.set('config/baked.json', JSON.stringify(d))
+    keysLoaded(s, 't1', { features: ['lanes'] })
   }
   const patch = (s: Setup, body: Record<string, unknown>) => call(s.handler, ev('PATCH', `/api/admin/members/${MEMBER_SUB}`, { body }))
 
@@ -225,6 +226,13 @@ describe('lane bindings (ADR 0004)', () => {
       expect(r, `${mode} ${sealed} ${lane}`).toMatchObject({ status: 422, body: { error: { code: 'lane-binding-invalid', issues: [{ path: '/lane', rule: 'lane-binding-invalid' }] } } })
       expect(principals(s)[`user:${MEMBER_SUB}`]?.lane).toBeUndefined()
     }
+  })
+
+  it('refuses a binding while a running router task does not report lane support (R1)', async () => {
+    const s = setup()
+    withLane(s)
+    keysLoaded(s, 't1') // an image before lanes: no features
+    expect(await patch(s, { lane: 'hr' })).toMatchObject({ status: 422, body: { error: { code: 'lane-binding-invalid' } } })
   })
 
   it('service clients take a binding at create and patch', async () => {

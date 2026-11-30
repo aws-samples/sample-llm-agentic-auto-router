@@ -269,7 +269,7 @@ pack 的规则随镜像发布，管理员改不了。管理员可以在配置文
 | 字段 | 约束 |
 |---|---|
 | `id` | `x-` 开头，`^x-[a-z0-9-]{1,38}$`；pack 规则 id 不允许用 `x-` 开头，所以不会重名 |
-| `tier` | fast / standard / frontier |
+| `tier` 或 `lane` | 恰好一个。`tier`：fast / standard / frontier。`lane`：policy 里一个 lane 的名字（规则同 `policy.lanes`；配置文档校验时不存在的 lane 报 `lane-unknown`），见下文"目标是 lane 的规则" |
 | `instruction` | 单行，1–600 字符，不含控制字符 |
 | `state` | `observe`（只记录）或 `act`（参与定档） |
 
@@ -310,6 +310,17 @@ pack 的规则随镜像发布，管理员改不了。管理员可以在配置文
 **act 规则不被同向的 pack 依据拖住。** `autoRules: pack` 时，映射依据里每一项都要允许 auto 才会把 tier 交给 core；pack 规则都是
 `auto: false`。所以当 act 规则和同一档位的 pack 规则或事实信号（例如 `deep-investigation`、`fact:prior-failures`）一起成为依据时，
 仍然算可以交给 core：act 规则单独命中也会在同一步映射到同一档位。observe 规则永远不进实际映射的依据。
+
+**目标是 lane 的规则**（ADR 0004）。管理员规则可以把命中的会话送进一个 lane（[架构 §6.7](architecture.zh-CN.md#67-lane档位阶梯之外的路线)），而不是定档：
+
+- **渲染为 `[route]`。** 管理员小节里写作 `- <id> [route]: <instruction>`，不出现 lane 名，也不出现 tier 词，避免 lane 名本身影响模型的判断。它和其他规则一样进入输出 schema 的 `rule_id` 枚举，在同一次调用里判断。
+- **不进 tier 映射。** lane 规则既不进实际映射，也不进影子映射，`mapTier`、`basis` 和 `mark` 都不含它。它单独判定：实际结果取管理员规则顺序中**第一条**命中的 `act` lane 规则，作为结果的 `lane`；影子结果取第一条命中的 lane 规则（不论状态），和实际结果不同时记为 `shadowLane`。所以 `observe` 状态的 lane 规则只产生 `shadowLane`。
+- **低于置信度阈值也成立。** lane 规则不看置信度（和 `act` tier 规则的阈值例外一样），只要求这次输出通过校验；precheck 跳过、超时、错误和无效输出都没有 lane。存在 `act` 规则（包括 lane 规则）时，router 给 core 的最低置信度是 0。
+- **从不作用于子 agent。** card 是子 agent 会话链时，lane 规则的命中只记录，不产生 `lane`，也不产生 `shadowLane`。子 agent 只在会话 root 已经进入 lane 之后跟随进入。
+- **core 怎么用。** 结果里的 `lane` 只在 `assessorMode: auto` **并且** `policy.mode: auto` 时生效：core 在 lane 里重新决策（进入方式 `assessor`），这是尽力而为的入口，只在 lineage 可以换模型时进入，硬锁期间这一轮照常按 tier 决策。同一次咨询得出的 tier 照常记进日志，但 lane 优先。lane 不作为保留意见存储：进入之后由会话 root 的 lane 标记把会话留在 lane 里，之后在 lane 里不再咨询 assessor。`observe` 模式下只记录。
+- **版本、哈希和 assessor id。** 有 lane 规则时管理员小节的文本变了，`rulesVersion` 随之变化。`ruleHash` 的输入里用 `lane:<name>` 代替 tier（`sha256(id|lane:<name>|instruction)[:8]`），`settingsFingerprint` 的规则序列化同样用 `lane:<name>` 代替 tier。只有 tier 规则的部署，prompt、`rulesVersion`、`ruleHash` 和 assessor id 都和以前逐字节相同（有测试）。
+- **证据。** usage-ingest 给 lane 规则另计"影子结果会进入这个 lane"和"用户 turn 实际在 lane 里服务"的次数；请求经 assessor 进入 lane、且记录的规则就是它时，计为实际生效。
+- **不是合规手段。** 判断之前，card 已经发给了 Bedrock 上的 assessor 模型；漏判、observe、硬锁、命中之前的轮次和会话开始时的附带请求都在 lane 外服务。需要保证时，把调用方绑定到 sealed lane（ADR 0004）。
 
 **局限。** 管理员规则仍会出现在子 agent 的 prompt 里，可能间接影响模型对 pack 规则的判断；policy 打开 `sessionTier: "root"`
 （默认关闭）时，子 agent 继承主会话的档位，包括被 act 规则抬高的档位。pack 若带学习型 frontier 头（`mapping.learned.heads.frontier`，
@@ -469,6 +480,7 @@ shipped pack 的规则全是 `auto: false`，所以默认配置下 auto 模式�
 | `latencyMs`、`costUsd`、`called` | 延迟、这次咨询的花费、是否真的调用了模型 |
 | `applied`、`cached`、`guard` | 是否改变了模型、是否复用；`guard`：`assessor-downgrade-guarded`（被降级保护钳制）或 `assessor-hold-blocked`（保留的意见不在 `holdTiers` 里，没有沿用） |
 | `held`、`holdTiers` | 用了保留的意见；保留意见可以沿用的 tier（§2.4） |
+| `lane`、`laneRule`、`shadowLane`、`shadowLaneRule` | 只在配置了目标是 lane 的管理员规则（§4.5）并且命中时出现：实际结果的 lane 和规则 id（请求是否真的进入 lane 看决策的 `lane` 和 `applied`）；影子结果的 lane 和规则 id（与实际不同时）。只有 lane 名和规则 id |
 | `rulesVersion`、`custom`、`customMissing`、`shadowTier`、`lineageKind`、`prev` | 只在配置了管理员规则（§4.5）时出现，复用的记录没有：管理员小节的版本；每条管理员规则的 id → `ruleHash`（只在输出通过校验时）；模型漏判的管理员规则；影子映射的 tier（与实际不同时）；card 的会话链类型；这次咨询前沿用意见的 tier 和标记。规则文本和判断理由不进日志 |
 
 这些结构化字段是 router 在 `engine.decide()` 外面用 AsyncLocalStorage 按请求收集的：core 的 `Decision.assessment`

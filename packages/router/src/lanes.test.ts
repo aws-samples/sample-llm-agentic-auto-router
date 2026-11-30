@@ -125,7 +125,7 @@ describe('a bound caller through the router', () => {
   it('a pin outside the lane is refused 403 before any upstream call; a pin to a lane model is served', async () => {
     const { compat, bedrock, router } = await setup(() => 'user:hr1')
     const out = await post(router, 'anthropic-messages', body('anthropic-messages', HAIKU))
-    expect([out.status, await out.json()]).toEqual([403, { error: 'the model is outside the lane your requests are bound to', code: 'lane-pin-outside' }])
+    expect([out.status, await out.json()]).toEqual([403, { error: 'the model is outside the lane this request is served in', code: 'lane-pin-outside' }])
     const hdr = await post(router, 'anthropic-messages', body('anthropic-messages', 'auto'), { 'x-router-hint': `pin=${SONNET}` })
     expect(hdr.status).toBe(403)
     await hdr.text()
@@ -235,5 +235,26 @@ describe('P3: admin lane rules in the router', () => {
       assessment: { assessorId: 'a#f', status: 'ok' as const, latencyMs: 1, applied: true, lane: 'hr' }, lane: { name: 'hr', sealed: true, source: 'assessor' as const } }
     const log = assessorLog(decision, { lane: 'hr', laneRule: 'x-hr', shadowLane: 'legal' }, { mode: 'auto', autoRules: 'pack', rulesVersion: '0123456789ab' })
     expect(log).toMatchObject({ applied: true, lane: 'hr', laneRule: 'x-hr', shadowLane: 'legal' })
+  })
+})
+
+describe('router features (R1)', () => {
+  it('every config line reports the lanes feature, so the console can refuse bindings on older images', async () => {
+    const { router } = await setup(() => undefined)
+    const t = Date.now()
+    while (!router.logs.some((l) => l.kind === 'config') && Date.now() - t < 2000) await new Promise((ok) => setTimeout(ok, 10))
+    const configLines = router.logs.filter((l) => l.kind === 'config')
+    expect(configLines.length).toBeGreaterThan(0)
+    expect(configLines.every((l) => Array.isArray(l.features) && (l.features as string[]).includes('lanes'))).toBe(true)
+  })
+})
+
+describe('identity below require with bindings (R6)', () => {
+  it('config and principals lines warn lane-binding-unenforced', async () => {
+    const { router } = await setup(() => undefined)
+    const t = Date.now()
+    while (!router.logs.some((l) => l.source === 'principals') && Date.now() - t < 2000) await new Promise((ok) => setTimeout(ok, 10))
+    const p = router.logs.find((l) => l.kind === 'config' && l.source === 'principals')
+    expect(p?.issues).toEqual(expect.arrayContaining(['lane-binding-unenforced:off']))
   })
 })

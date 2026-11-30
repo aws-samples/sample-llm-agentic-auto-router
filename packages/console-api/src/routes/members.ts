@@ -11,7 +11,7 @@ import type { Deps, DirectoryUser, MemberSettings } from '../ports.ts'
 import type { Ctx, Handler } from '../app.ts'
 import { applyOptional, audit, budgetOf, capOf, iso, monthOf, nanoToUsd, onlyKeys, stringField, SUB } from './common.ts'
 import { budgetStatus } from './me.ts'
-import { effectiveConfig } from '../effective.ts'
+import { effectiveConfig, routerSupports } from '../effective.ts'
 import { isLaneName } from '@auto-router/core/policy'
 
 export const PRINCIPALS_KEY = 'identity/principals.json'
@@ -44,6 +44,7 @@ async function laneOf(deps: Deps, v: unknown, at: string): Promise<string | null
   if (!lane) bad(`the active policy has no lane ${v as string}`)
   if (lane?.sealed !== true) bad(`lane ${v as string} is not sealed: only a sealed lane keeps a caller's requests inside it`)
   if (eff.values.identity?.mode !== 'require') bad("a binding needs identity mode 'require': otherwise a request without a token is served outside the lane")
+  if (!(await routerSupports(deps, 'lanes'))) bad('not every running router task reports lane support: deploy a router image with lanes first')
   return v as string
 }
 

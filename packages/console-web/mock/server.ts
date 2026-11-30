@@ -8,14 +8,15 @@
 // MOCK_MODE=observe (router in observe mode: config v1 only, every record observe), MOCK_ROUTING=v11 (the live
 // routing document as the active version), MOCK_RULES_MODEL=none (natural-language rules off), MOCK_CATALOG=held|blocked|off
 // (dynamic catalog demo states), MOCK_GRANT_MS / MOCK_REFRESH_MS (simulated grant and refresh durations),
-// MOCK_PROVIDER_KEYS=off (no provider secret prefix: key routes answer 503), MOCK_BOUNDARY=none (no egress mode, no providers).
+// MOCK_PROVIDER_KEYS=off (no provider secret prefix: key routes answer 503), MOCK_BOUNDARY=none (no egress mode, no providers),
+// MOCK_LANES=1 (lanes hr, sealed, and research; identity require; Mia bound to hr), MOCK_LANE_SUPPORT=off (bindings refused).
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { createApi } from './api.ts'
 import type { IdentityKeysReason } from '@auto-router/console-contract'
 import { v11 } from '../src/pages/admin/routing/fixtures.ts'
 import type { CatalogScenario } from './catalog.ts'
-import { buildDb, configVersion, KEY_STATES, PREFIX } from './data.ts'
+import { addLaneDemo, buildDb, configVersion, KEY_STATES, PREFIX } from './data.ts'
 import { NO_BOUNDARY } from './providers.ts'
 import { createIdp } from './idp.ts'
 import { JwtKey } from './jwt.ts'
@@ -60,6 +61,10 @@ export interface MockOptions {
   noProviderKeys?: boolean
   /** ADR 0002: a deployment without an egress mode (MOCK_BOUNDARY=none): no providers, none allowed. */
   noBoundary?: boolean
+  /** ADR 0004 (MOCK_LANES=1): a config version with lanes hr (sealed) and research, identity require, Mia bound to hr. */
+  lanes?: boolean
+  /** ADR 0004 (MOCK_LANE_SUPPORT=off): a router task without the 'lanes' feature (bindings refused). */
+  noLaneSupport?: boolean
 }
 
 export async function startMock(opts: MockOptions = {}): Promise<MockStack> {
@@ -92,6 +97,8 @@ export async function startMock(opts: MockOptions = {}): Promise<MockStack> {
     const pv = db.packs.packs.find((p) => p.name === 'v2.2')?.packVersion ?? 'v2.2'
     db.versions.push({ version, n, author: 'Ada Admin', createdAt: new Date(at).toISOString(), comment: 'Tier-first pools; assessor in auto.', changed: ['policy', 'assessor'], document: v11(version, pv) })
   }
+  if (opts.lanes) addLaneDemo(db)
+  if (opts.noLaneSupport) db.laneSupport = false
   if (opts.configFailure) db.configFailure = opts.configFailure
   const keys = opts.identityKeys ?? (opts.identityKeysUnloaded ? 'task-without-keys' : undefined)
   if (keys) db.identityKeys = KEY_STATES[keys]
@@ -131,6 +138,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     noTranslator: env.MOCK_RULES_MODEL === 'none',
     noProviderKeys: env.MOCK_PROVIDER_KEYS === 'off',
     noBoundary: env.MOCK_BOUNDARY === 'none',
+    lanes: env.MOCK_LANES === '1',
+    noLaneSupport: env.MOCK_LANE_SUPPORT === 'off',
     ...(env.MOCK_CONFIG_FAILURE === '404' || env.MOCK_CONFIG_FAILURE === '503' ? { configFailure: Number(env.MOCK_CONFIG_FAILURE) as 404 | 503 } : {}),
     ...(env.MOCK_CATALOG === 'held' || env.MOCK_CATALOG === 'blocked' || env.MOCK_CATALOG === 'off' ? { catalog: env.MOCK_CATALOG } : {}),
     ...(env.MOCK_GRANT_MS ? { grantMs: Number(env.MOCK_GRANT_MS) } : {}),

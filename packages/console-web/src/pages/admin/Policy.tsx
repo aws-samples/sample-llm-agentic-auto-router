@@ -38,8 +38,9 @@ import { useI18n } from '../../i18n/I18n.tsx'
 import type { MessageKey } from '../../i18n/messages.ts'
 import { ModeSwitches, ObserveDefaults } from './routing/AdvancedRouting.tsx'
 import { ModeCard, Rich, SummaryCard } from './routing/ModeCard.tsx'
-import { applyMode, policyOf, type PolicyDoc, type RoutingCtx } from './routing/model.ts'
+import { applyMode, policyOf, type AliasTarget, type PolicyDoc, type RoutingCtx } from './routing/model.ts'
 import { PoolCard } from './routing/PoolCard.tsx'
+import { LanesCard } from './routing/LanesCard.tsx'
 import { RulesCard } from './routing/RulesCard.tsx'
 import { familyComment } from './routing/families.ts'
 import { adminRulesComment, joinComments } from './assessor/admin-rules.ts'
@@ -148,6 +149,7 @@ function Editor({ s }: { s: ConfigState }) {
               <ModeCard doc={doc} active={s.active.document} ctx={ctx} effectiveKnown={effectiveKnown} onChange={setDoc} assessorConfirm={assessorConfirm} setAssessorConfirm={setAssessorConfirm} />
               <SummaryCard doc={doc} ctx={ctx} />
               <PoolCard doc={doc} ctx={ctx} issues={result && !result.ok ? result.issues : []} onChange={setDoc} />
+              <LanesCard doc={doc} ctx={ctx} onChange={setDoc} />
               <RulesCard doc={doc} ctx={ctx} {...(s.rulesTranslator ? { translator: s.rulesTranslator } : {})} onChange={setDoc} onEnableAssessor={() => setDoc((cur) => applyMode(cur, 'auto-assessor', ctx))} />
               <FamilyRulesCard doc={doc} onChange={setDoc} />
               <Container header={<Header variant="h2" description={t('access.help')}>{t('access.title')}</Header>}>
@@ -176,7 +178,7 @@ function Editor({ s }: { s: ConfigState }) {
                   <ModeSwitches doc={doc} ctx={ctx} effectiveKnown={effectiveKnown} onChange={setDoc} />
                   <ObserveDefaults doc={doc} ctx={ctx} onChange={setDoc} />
                   <FormField label={t('policy.aliases')} description={t('policy.aliases.help')}>
-                    <AliasesEditor aliases={policy.aliases ?? {}} onChange={(a) => setPolicy((p) => { p.aliases = a })} />
+                    <AliasesEditor aliases={policy.aliases ?? {}} lanes={Object.keys(policy.lanes ?? {})} onChange={(a) => setPolicy((p) => { p.aliases = a })} />
                   </FormField>
                   <FormField label={t('policy.advanced.rulesJson')} description={t('policy.rules.help')}>
                     <JsonField value={policy.rules ?? []} label={t('policy.advanced.rulesJson')} onChange={(v) => setPolicy((p) => { p.rules = v as unknown[] })} />
@@ -220,11 +222,17 @@ export function ValidationResult({ r }: { r: ValidateResponse }) {
   )
 }
 
-/** Console copy for effects console-api adds (73); the others show their code and core's English detail. */
+/** Console copy for effects console-api adds (73) and core's lane effects (ADR 0004); the others show their code and core's English detail. */
 const EFFECT_COPY: Partial<Record<string, MessageKey>> = {
   'identity-weakened': 'ext.effects.identityWeakened',
   'identity-strengthened': 'ext.effects.identityStrengthened',
   'assessor-mode': 'ext.effects.assessorMode',
+  'lane-added': 'lanes.effect.added',
+  'lane-removed': 'lanes.effect.removed',
+  'lane-sealed': 'lanes.effect.sealed',
+  'lane-unsealed': 'lanes.effect.unsealed',
+  'lane-model-added': 'lanes.effect.modelAdded',
+  'lane-model-removed': 'lanes.effect.modelRemoved',
 }
 
 export function EffectsList({ effects }: { effects: SwapEffect[] }) {
@@ -240,7 +248,7 @@ export function EffectsList({ effects }: { effects: SwapEffect[] }) {
           </Alert>
         ) : (
           <StatusIndicator key={i} type={e.severity === 'disruptive' ? 'error' : e.severity === 'warn' ? 'warning' : 'info'}>
-            {EFFECT_COPY[e.effect] ? <span data-testid={`effect-${e.effect}`}>{t(EFFECT_COPY[e.effect] as MessageKey)} <Mono>{e.detail}</Mono></span> : <><Mono>{e.effect}</Mono> {e.detail}</>}{e.affected !== undefined ? ` (${e.affected})` : ''}
+            {EFFECT_COPY[e.effect] ? <span data-testid={`effect-${e.effect}`}>{t(EFFECT_COPY[e.effect] as MessageKey, { lane: e.lane ?? '—', model: e.model ?? '—', severity: e.severity })} <Mono>{e.detail}</Mono></span> : <><Mono>{e.effect}</Mono> {e.detail}</>}{e.affected !== undefined ? ` (${e.affected})` : ''}
           </StatusIndicator>
         )
       ))}
@@ -334,17 +342,19 @@ function SummaryDiff({ prev, next, ctx }: { prev: ConfigDocument; next: ConfigDo
   )
 }
 
-function AliasesEditor({ aliases, onChange }: { aliases: Record<string, Tier | 'default'>; onChange: (a: Record<string, Tier | 'default'>) => void }) {
+function AliasesEditor({ aliases, lanes, onChange }: { aliases: Record<string, AliasTarget>; lanes: string[]; onChange: (a: Record<string, AliasTarget>) => void }) {
   const { t } = useI18n()
   const entries = Object.entries(aliases)
-  const opts = [{ value: 'default', label: t('policy.aliases.default') }, ...TIERS.map((x) => ({ value: x, label: t(`enum.tier.${x}`) }))]
-  const set = (list: Array<[string, Tier | 'default']>) => onChange(Object.fromEntries(list))
+  // ADR 0004: an alias may name a lane (`lane:<name>`); every lane also has `auto:<lane>` without one.
+  const opts = [{ value: 'default', label: t('policy.aliases.default') }, ...TIERS.map((x) => ({ value: x, label: t(`enum.tier.${x}`) })),
+    ...lanes.map((n) => ({ value: `lane:${n}`, label: t('lanes.rule.option.lane', { name: n }) }))]
+  const set = (list: Array<[string, AliasTarget]>) => onChange(Object.fromEntries(list))
   return (
     <SpaceBetween size="xs">
       {entries.map(([name, target], i) => (
         <ColumnLayout key={i} columns={3}>
           <FormField label={t('policy.aliases.name')}><Input value={name} onChange={(e) => set(entries.map((x, k) => (k === i ? [e.detail.value, x[1]] : x)))} /></FormField>
-          <FormField label={t('policy.aliases.target')}><Select selectedOption={opts.find((o) => o.value === target) ?? null} options={opts} onChange={(e) => set(entries.map((x, k) => (k === i ? [x[0], e.detail.selectedOption.value as Tier | 'default'] : x)))} /></FormField>
+          <FormField label={t('policy.aliases.target')}><Select selectedOption={opts.find((o) => o.value === target) ?? (target.startsWith('lane:') ? { value: target, label: target } : null)} options={opts} onChange={(e) => set(entries.map((x, k) => (k === i ? [x[0], e.detail.selectedOption.value as AliasTarget] : x)))} /></FormField>
           <Box padding={{ top: 'xl' }}><Button variant="icon" iconName="remove" ariaLabel={`${t('common.delete')} ${name}`} onClick={() => set(entries.filter((_, k) => k !== i))} /></Box>
         </ColumnLayout>
       ))}

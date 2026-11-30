@@ -193,6 +193,15 @@ export function identityKeysState(fresh: readonly StateReport[], running: number
   return { loaded: true, ...base }
 }
 
+/**
+ * ADR 0004 (R1): every running router task reports the 'lanes' feature (as identityKeysState: at least one fresh task,
+ * no fewer fresh than running). An image without it would drop lane bindings, so a binding needs this first.
+ */
+export async function routerSupports(deps: Deps, feature: string): Promise<boolean> {
+  const [fresh, running] = await Promise.all([freshStates(deps), deps.tasks.runningCount().catch(() => undefined)])
+  return fresh.length > 0 && running !== undefined && fresh.length >= running && fresh.every((r) => r.features?.includes(feature) === true)
+}
+
 export async function identityKeys(deps: Deps): Promise<IdentityKeysState> {
   const [fresh, running] = await Promise.all([freshStates(deps), deps.tasks.runningCount().catch(() => undefined)])
   return identityKeysState(fresh, running)

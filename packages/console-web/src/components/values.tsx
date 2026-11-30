@@ -51,6 +51,20 @@ export function TierBadge({ tier }: { tier: Tier | undefined }) {
   return <Badge color={color}>{t(`enum.tier.${tier}`)}</Badge>
 }
 
+/**
+ * A lane (ADR 0004). Lanes are not tiers, so never a tier colour: grey, with the name as code. `sealed` adds the
+ * sealed marker when known.
+ */
+export function LaneBadge({ lane, sealed }: { lane: string | undefined; sealed?: boolean }) {
+  const { t } = useI18n()
+  if (!lane) return null
+  return (
+    <span data-testid="lane-badge" title={sealed === undefined ? undefined : t(sealed ? 'lanes.badge.sealed' : 'lanes.badge.open')}>
+      <Badge color="grey">{t('lanes.badge', { name: lane })}{sealed ? ` · ${t('lanes.badge.sealed')}` : ''}</Badge>
+    </span>
+  )
+}
+
 /** Short label for principal 'none' (73's code table); term.unattributed is the glossary sentence for the tooltip. */
 export const unattributedLabel = (locale: Locale): string => codeLabel('principal.kind', 'none', locale).label
 

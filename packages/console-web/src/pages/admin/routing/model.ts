@@ -5,7 +5,7 @@
 
 import type { ActiveAssessorSettings, AssessorSettingsDoc, CatalogModelView, ConfigDocument, Dialect, PacksResponse, PolicyRuleView, Tier } from '@auto-router/console-contract'
 import { PRESET_CUSTOM_RULES } from '@auto-router/assessor/custom'
-import { RULE_WHEN_KEYS, WHEN_TOKEN_RE } from '@auto-router/core/policy'
+import { isLaneName, RULE_WHEN_KEYS, WHEN_TOKEN_RE } from '@auto-router/core/policy'
 
 /** Display order of the client types (parent PRD S2). */
 export const DIALECTS: Dialect[] = ['anthropic-messages', 'openai-responses', 'openai-chat']
@@ -15,14 +15,20 @@ const RANK: Record<Tier, number> = { fast: 0, standard: 1, frontier: 2 }
 
 export interface PoolEntry { model: string; tier?: Tier; failover?: string[] }
 export interface PoolDoc { defaultTier: Tier; models: PoolEntry[] }
+/** An alias target: a tier, the pool default, or a lane (`lane:<name>`, ADR 0004). */
+export type AliasTarget = Tier | 'default' | `lane:${string}`
+/** A lane (ADR 0004, GLOSSARY): models per dialect beside the tier ladder; `sealed` keeps its conversations inside it. */
+export interface LaneEntry { model: string; failover?: string[] }
+export interface LaneDoc { sealed: boolean; models: Partial<Record<Dialect, LaneEntry[]>> }
 export interface PolicyDoc {
   mode?: 'observe' | 'auto'
   userTurn?: 'cost-gated' | 'retain' | 'upgrade-only'
   sessionTier?: 'root'
   pools?: Partial<Record<Dialect, PoolDoc>>
   observeDefaults?: Partial<Record<Dialect, string>>
-  aliases?: Record<string, Tier | 'default'>
+  aliases?: Record<string, AliasTarget>
   rules?: unknown[]
+  lanes?: Record<string, LaneDoc>
   gate?: { contextHeadroom?: number }
   cache?: { ttlSafetyMarginMs?: number; writeTtl?: Record<string, string> }
   hysteresis?: { costRatio?: number; minUsd?: number; minTurnsBeforeSwitch?: number; maxSwitchesPerLineage?: number }
@@ -41,12 +47,14 @@ export interface RoutingCtx {
 }
 
 /** core DEFAULT_ALIASES: used when the policy has no `aliases` (explicit aliases replace them). */
-export const DEFAULT_ALIASES: Readonly<Record<string, Tier | 'default'>> = { auto: 'default', 'auto:fast': 'fast', 'auto:standard': 'standard', 'auto:frontier': 'frontier' }
+export const DEFAULT_ALIASES: Readonly<Record<string, AliasTarget>> = { auto: 'default', 'auto:fast': 'fast', 'auto:standard': 'standard', 'auto:frontier': 'frontier' }
 /** The Assessor page's defaults for a block turned on from 'off' or absent (the fields an 'off' block kept win). */
 export const ASSESSOR_DEFAULTS: Omit<ActiveAssessorSettings, 'mode'> = { pack: 'v2.2', model: 'global.openai.gpt-6-luna', threshold: 0.7, timeoutMs: 2500, autoRules: 'pack' }
 
 export const policyOf = (doc: ConfigDocument): PolicyDoc => doc.policy as PolicyDoc
-export const aliasesOf = (p: PolicyDoc): Record<string, Tier | 'default'> => p.aliases ?? { ...DEFAULT_ALIASES }
+export const aliasesOf = (p: PolicyDoc): Record<string, AliasTarget> => p.aliases ?? { ...DEFAULT_ALIASES }
+/** The lane an alias target names (`lane:<name>`), else undefined. */
+export const laneOfAlias = (v: AliasTarget | undefined): string | undefined => (typeof v === 'string' && v.startsWith('lane:') ? v.slice(5) : undefined)
 const catalogModel = (ctx: Pick<RoutingCtx, 'catalog'>, id: string) => ctx.catalog.find((m) => m.modelId === id)
 
 /** core baseModelId: the model behind an inference profile id (region / geo prefix removed). */
@@ -271,8 +279,13 @@ export function readRules(raw: unknown): PolicyRuleView[] | undefined {
   for (const r of raw as unknown[]) {
     if (typeof r !== 'object' || r === null || Array.isArray(r)) return undefined
     const x = r as Record<string, unknown>
-    if (Object.keys(x).some((k) => k !== 'id' && k !== 'when' && k !== 'tier')) return undefined
-    if (typeof x.id !== 'string' || x.id === '' || ids.has(x.id) || typeof x.tier !== 'string' || !TIERS.includes(x.tier)) return undefined
+    if (Object.keys(x).some((k) => k !== 'id' && k !== 'when' && k !== 'tier' && k !== 'lane')) return undefined
+    if (typeof x.id !== 'string' || x.id === '' || ids.has(x.id)) return undefined
+    // Exactly one target: a tier, or a lane (ADR 0004; core checks the lane exists).
+    const tierOk = typeof x.tier === 'string' && TIERS.includes(x.tier)
+    const laneOk = isLaneName(x.lane)
+    if (x.tier !== undefined && x.lane !== undefined) return undefined
+    if (!tierOk && !laneOk) return undefined
     ids.add(x.id)
     const w = x.when ?? {}
     if (typeof w !== 'object' || w === null || Array.isArray(w)) return undefined
