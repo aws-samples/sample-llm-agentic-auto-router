@@ -44,6 +44,15 @@ describe('stripChatUsage', () => {
     kept.forEach((x, i) => expect(out[i]).toBe(x.raw.replace(',"usage":null', '')))
   })
 
+  it('also strips a usage object an upstream sends on every chunk (no usage-only chunk)', () => {
+    const u = '{"prompt_tokens":8,"completion_tokens":3,"total_tokens":11}'
+    const mid = `{"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}],"usage":${u}}`
+    const last = `{"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":${u},"system_fingerprint":"x"}`
+    expect(stripChatUsage({ data: mid, raw: `data: ${mid}\n\n` })).toBe(`data: ${mid.replace(`,"usage":${u}`, '')}\n\n`)
+    expect(stripChatUsage({ data: last, raw: `data: ${last}\n\n` })).toBe(`data: ${last.replace(`"usage":${u},`, '')}\n\n`)
+    expect(stripChatUsage({ data: '[DONE]', raw: 'data: [DONE]\n\n' })).toBe('data: [DONE]\n\n')
+  })
+
   it('keeps each data line prefix as sent (data: or data:)', () => {
     expect(stripChatUsage({ data: '{"a":1}', raw: 'data:{"a":1}\n\n' })).toBe('data:{"a":1}\n\n')
     expect(stripChatUsage({ data: '{"a":1,"usage":null}', raw: 'data:{"a":1,"usage":null}\r\n\r\n' })).toBe('data:{"a":1}\r\n\r\n')

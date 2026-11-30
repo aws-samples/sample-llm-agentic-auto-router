@@ -45,8 +45,11 @@ function frame(raw: string): SseFrame {
 
 /**
  * For router-injected `include_usage` (inject-strip): drop the usage-only chunk (`choices: []` + usage) and
- * remove the top-level `"usage":null` the upstream adds to every other chunk, so the client stream matches a
- * request without include_usage. Returns undefined to drop the frame.
+ * remove the top-level `usage` member from every other chunk, so the client stream matches a request without
+ * include_usage. OpenAI-compatible upstreams send `"usage":null` there; some send a usage object on every chunk with
+ * no usage-only chunk (live 2026-11-30: a registry provider's DeepSeek model, running totals on each chunk), so the
+ * member goes whatever its value. Accounting reads the frames before this (stream accumulator). Returns undefined to
+ * drop the frame.
  */
 export function stripChatUsage(f: SseFrame): string | undefined {
   if (f.data === '[DONE]' || !f.data.startsWith('{')) return f.raw
@@ -57,7 +60,7 @@ export function stripChatUsage(f: SseFrame): string | undefined {
   // Keep each line's own `data:` / `data: ` prefix: only the `usage` member may change.
   return f.raw.split(/(\r?\n)/).map((part) => {
     const m = /^data: ?/.exec(part)
-    return m ? m[0] + removeTopLevelKey(part.slice(m[0].length), 'usage', 'null') : part
+    return m ? m[0] + removeTopLevelKey(part.slice(m[0].length), 'usage') : part
   }).join('')
 }
 

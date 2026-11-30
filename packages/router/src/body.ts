@@ -119,16 +119,17 @@ export function spliceTopLevel(b: Buffer, key: string, jsonValue: string): Buffe
 }
 
 /**
- * Removes top-level `key` (and one adjoining comma) from a JSON object text when its value is exactly
- * `ifValue` (e.g. 'null'). Returns the input unchanged otherwise. Used on SSE data lines, so it takes a string.
+ * Removes top-level `key` (and one adjoining comma) from a JSON object text: when its value is exactly `ifValue`
+ * (e.g. 'null'), or whatever its value is when `ifValue` is undefined. Returns the input unchanged otherwise. Used on
+ * SSE data lines, so it takes a string.
  */
-export function removeTopLevelKey(text: string, key: string, ifValue: string): string {
+export function removeTopLevelKey(text: string, key: string, ifValue?: string): string {
   const b = Buffer.from(text, 'utf8')
   let parsed
   try { parsed = topLevelMembers(b) } catch { return text }
   const idx = parsed.members.findIndex((m) => m.key === key)
   const m = parsed.members[idx]
-  if (!m || b.subarray(m.valueStart, m.valueEnd).toString('utf8') !== ifValue) return text
+  if (!m || (ifValue !== undefined && b.subarray(m.valueStart, m.valueEnd).toString('utf8') !== ifValue)) return text
   let start = m.keyStart
   let end = m.valueEnd
   const next = parsed.members[idx + 1]
