@@ -214,7 +214,7 @@ describe('packs, gateway, health, audit', () => {
     expect((await call(s.handler, ev('GET', '/api/packs/assessor%2Fv2.2%2B000000000000', { as: MEMBER }))).status).toBe(404)
     // '/' and '+' encoded (any case), raw '+', and a double-encoded value all reach the same archive key.
     const [id, hash] = v22.packVersion.split('+') as [string, string]
-    for (const p of [`${id.replace('/', '%2f')}%2b${hash}`, `${id.replace('/', '%2F')}+${hash}`, encodeURIComponent(encodeURIComponent(v22.packVersion))]) {
+    for (const p of [`${id.replaceAll('/', '%2f')}%2b${hash}`, `${id.replaceAll('/', '%2F')}+${hash}`, encodeURIComponent(encodeURIComponent(v22.packVersion))]) {
       const res = await call(s.handler, ev('GET', `/api/packs/${p}`, { as: MEMBER }))
       expect(res.status, p).toBe(200)
       expect(res.body.packVersion).toBe(v22.packVersion)

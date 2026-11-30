@@ -83,6 +83,7 @@ def tcp(host: str, port: int, send: bytes = b'HEAD / HTTP/1.0\r\n\r\n', timeout:
 
 def tls(host: str, port: int = 443, timeout: float = TIMEOUT) -> dict:
     ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE   # only "did a handshake with something out there complete"
     try:

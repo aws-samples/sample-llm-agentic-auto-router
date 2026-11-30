@@ -210,7 +210,8 @@ def test_visible_text_reads_headings_and_alerts():
     t = e2e.visible_text(page)
     assert t.startswith('This console is not configured | schemaVersion must be 1') and len(t) == 120
     err = e2e.page_problem(page, 'no Sign in button')
-    assert 'https://d1.example.net/' in str(err) and 'code=abc' not in str(err) and 'not configured' in str(err)
+    assert str(err).startswith('no Sign in button; page https://d1.example.net/ says: This console is not configured')
+    assert 'code=abc' not in str(err)
     broken = types.SimpleNamespace(evaluate=lambda js: (_ for _ in ()).throw(RuntimeError('detached')), url='about:blank')
     assert e2e.visible_text(broken) == '<unreadable: RuntimeError>'
 
