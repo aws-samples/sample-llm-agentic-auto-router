@@ -263,7 +263,8 @@ export function adminSection(custom: readonly CustomRule[]): string {
   return [
     '## Admin rules (added by this deployment\'s admin)',
     'Judge every admin rule exactly once as well, in the same rule_assessments list. An admin rule may say that it applies to the session\'s task: then judge it on the first user message as well as the latest one.',
-    ...custom.map((r) => `- ${r.id} [${r.tier}]: ${r.instruction}`),
+    // A lane rule shows no lane name (it would sway the judgement) and no tier word (ADR 0004, plan Q-L7).
+    ...custom.map((r) => `- ${r.id} [${r.lane !== undefined ? 'route' : r.tier}]: ${r.instruction}`),
   ].join('\n')
 }
 
@@ -274,9 +275,12 @@ export function rulesVersionOf(custom: readonly CustomRule[] | undefined): strin
   return custom !== undefined && custom.length > 0 ? sha(adminSection(custom)).slice(0, 12) : undefined
 }
 
-/** One admin rule's text identity, `sha256(id|tier|instruction)[:8]`: evidence restarts when the text or tier changes. */
-export function ruleHash(r: Pick<CustomRule, 'id' | 'tier' | 'instruction'>): string {
-  return sha(`${r.id}|${r.tier}|${r.instruction}`).slice(0, 8)
+/**
+ * One admin rule's text identity, `sha256(id|tier|instruction)[:8]` (a lane rule: `lane:<name>` for the tier):
+ * evidence restarts when the text or target changes.
+ */
+export function ruleHash(r: Pick<CustomRule, 'id' | 'tier' | 'lane' | 'instruction'>): string {
+  return sha(`${r.id}|${r.lane !== undefined ? `lane:${r.lane}` : r.tier}|${r.instruction}`).slice(0, 8)
 }
 
 /**

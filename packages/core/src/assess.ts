@@ -1,7 +1,7 @@
 // Tier assessor hook (parent design.md §3, approved 2026-11-04; core design.md §12). The assessor itself lives in
 // @auto-router/assessor; core decides when to consult it, bounds it with a timeout, caches its answer per
 // (lineage, user turn) and turns the answer into an optional desired-tier source.
-import { TIERS, type Tier } from './policy.ts'
+import { isLaneName, TIERS, type Tier } from './policy.ts'
 import type { AssessedTurn, RequestSummary, SessionState, TierAssessor } from './types.ts'
 
 export type AssessorMode = 'off' | 'observe' | 'auto'
@@ -150,10 +150,12 @@ function readResult(r: unknown, measured: number): Outcome {
   const c = o.confidence
   if (typeof c !== 'number' || !Number.isFinite(c) || c < 0 || c > 1) return { status: 'invalid', latencyMs }
   const cost = typeof o.costUsd === 'number' && Number.isFinite(o.costUsd) && o.costUsd >= 0 ? { costUsd: o.costUsd } : {}
-  if (o.tier === undefined) return { status: 'ok', confidence: c, latencyMs, ...cost }
+  // ADR 0004: a lane name only; anything else is dropped (never 'invalid': the tier part stays usable).
+  const lane = isLaneName(o.lane) ? { lane: o.lane } : {}
+  if (o.tier === undefined) return { status: 'ok', confidence: c, latencyMs, ...cost, ...lane }
   if (!isTier(o.tier)) return { status: 'invalid', confidence: c, latencyMs, ...cost }
   const mark = markOf(o.mark)
-  return { status: 'ok', tier: o.tier, confidence: c, latencyMs, ...cost, ...(mark ? { mark } : {}) }
+  return { status: 'ok', tier: o.tier, confidence: c, latencyMs, ...cost, ...(mark ? { mark } : {}), ...lane }
 }
 
 /** Looks the consultation up in the memo, then in SessionState.assessed. */

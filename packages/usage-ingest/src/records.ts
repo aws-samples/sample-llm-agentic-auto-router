@@ -266,7 +266,9 @@ function recordFields(line: RouterLine, f: LineFigures, resolved: ResolvedConfig
       tier: a.tier, proposedTier: a.proposedTier, confidence: a.confidence, basis: a.basis, outcome: a.outcome,
       matched: Array.isArray(a.matched) ? a.matched : undefined, facts: a.facts && typeof a.facts === 'object' ? a.facts : undefined,
       guard: a.guard, applied: a.applied, latencyMs: a.latencyMs, status: a.status, mode: a.mode, cached: a.cached, deferred: a.deferred === true ? true : undefined,
-      held: a.held === true ? true : undefined, packVersion: a.packVersion, costNano: f.x || undefined, threshold: resolved?.assessorThreshold }
+      held: a.held === true ? true : undefined, packVersion: a.packVersion, costNano: f.x || undefined, threshold: resolved?.assessorThreshold,
+      lane: typeof a.lane === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(a.lane) ? a.lane : undefined,
+      shadowLane: typeof a.shadowLane === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(a.shadowLane) ? a.shadowLane : undefined }
   }
   // Assessor hold tiers (task B3): the deploy's holdTiers on every consultation; [] is kept (no tier may hold).
   const holdTiers = tierList(a?.holdTiers)

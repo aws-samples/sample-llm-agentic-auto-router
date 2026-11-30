@@ -90,7 +90,10 @@ export function customRulesAdds(line: RouterLine, k: { month: string; dd: string
       if (matched.has(id)) {
         inc(C.matched)
         if (sub) inc(C.matchedSub)
-        if (basis.has(id)) inc(C.applied)
+        // A lane rule (ADR 0004) acts when the line was served in a lane through the assessor with this rule named.
+        if (basis.has(id) || (a.laneRule === id && line.decision.lane?.source === 'assessor')) inc(C.applied)
+        if (a.shadowLaneRule === id && !sub) inc(C.shadowLane)
+        if (!sub && userTurn && line.decision.lane !== undefined) inc(C.inLane)
         if (f.shadowTier) inc(customShadowCounter(f.shadowTier))
         if (!sub && userTurn && served) inc(customServedCounter(served))
         if (failed) inc(C.err)

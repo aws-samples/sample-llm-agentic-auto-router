@@ -9,7 +9,7 @@ import { checkPolicyAgainstCatalog, laneModelIds, PolicyError, validatePolicy, t
 import type { ModelPrice, PriceCatalog } from './pricing-types.ts'
 import { parseReason } from './reason.ts'
 import { policySwapEffects } from './swap-effects.ts'
-import type { DecideExtras } from './types.ts'
+import type { AssessorResult, DecideExtras, TierAssessor } from './types.ts'
 
 const HR_L = 'hrco/hr-large'
 const HR_L2 = 'hrco/hr-large-eu'
@@ -309,5 +309,56 @@ describe('no lanes, no cost', () => {
     await e.decide(s)
     expect(counts.rootLane).toBeUndefined()
     expect(counts.get).toBe(1) // decide's own read only
+  })
+})
+
+// ---------------------------------------------------------------- P3: admin lane rules through the assessor
+
+describe('an assessor lane opinion (admin lane rule)', () => {
+  const laneAssessor = (lane: string | undefined, tier?: 'fast' | 'standard' | 'frontier'): TierAssessor => ({
+    id: 'fake/lane',
+    assess: async (): Promise<AssessorResult> => ({ status: 'ok', confidence: 0.4, audit: {}, latencyMs: 1, ...(tier ? { tier } : {}), ...(lane ? { lane } : {}) }),
+  })
+  const withAssessor = (mode: 'auto' | 'observe', lane: string | undefined, over: Partial<PolicyInput> = {}, tier?: 'fast' | 'standard' | 'frontier') =>
+    new Harness(p2(over), { catalog, assessor: laneAssessor(lane, tier), assessorMode: mode, assessorMinConfidence: 0 }, { card: () => ({}) })
+
+  it('assessor auto + policy auto: the request is served in the lane, and the session stays there without consulting again', async () => {
+    const hz = withAssessor('auto', 'hr', {}, 'frontier')
+    const conv = new Conversation().push(userText('payroll'))
+    const first = await hz.cc(conv.body(), sess('a1'))
+    expect(first.decision).toMatchObject({ model: HR_L, lane: { name: 'hr', sealed: true, source: 'assessor' }, assessment: { lane: 'hr', applied: true } })
+    expect(await hz.store.rootLane(first.summary.session.root)).toEqual({ name: 'hr', sealed: true })
+    const st = (await hz.store.get(first.summary.session.lineage))!
+    expect(st.heldOpinion?.tier).toBe('frontier') // the tier part is held as usual; the lane is held by its marker
+    expect(st.assessed?.lane).toBe('hr')
+    conv.push(assistantText('ok'), userText('and the bonus?'))
+    const next = await hz.cc(conv.body(), sess('a1'), { at: T0 + SEC })
+    expect(next.decision).toMatchObject({ model: HR_L, lane: { source: 'held' } })
+    expect(next.decision.assessment).toBeUndefined()
+  })
+
+  it('assessor observe: the lane is reported, never served', async () => {
+    const hz = withAssessor('observe', 'hr')
+    const st = await hz.cc(new Conversation().push(userText('payroll')).body(), sess('a2'))
+    expect(st.decision.lane).toBeUndefined()
+    await hz.engine.settle?.(st.summary)?.patch
+    expect(await hz.store.rootLane(st.summary.session.root)).toBeUndefined()
+  })
+
+  it('policy observe: an assessor lane opinion does not move the session', async () => {
+    const hz = withAssessor('auto', 'hr', { mode: 'observe', observeDefaults: { 'anthropic-messages': SONNET, 'openai-chat': SOL, 'openai-responses': SOL } } as Partial<PolicyInput>)
+    const st = await hz.cc(new Conversation().push(userText('payroll')).body(), sess('a3'))
+    expect(st.decision.lane).toBeUndefined()
+    expect(st.decision.model).toBe(SONNET)
+  })
+
+  it('a lane the policy does not have is ignored; malformed lane values are dropped', async () => {
+    const hz = withAssessor('auto', 'legal')
+    expect((await hz.cc(new Conversation().push(userText('a')).body(), sess('a4'))).decision.lane).toBeUndefined()
+    const bad = withAssessor('auto', 'Not A Lane')
+    const d = (await bad.cc(new Conversation().push(userText('a')).body(), sess('a5'))).decision
+    expect(d.lane).toBeUndefined()
+    expect(d.assessment?.status).toBe('ok')
+    expect(d.assessment?.lane).toBeUndefined()
   })
 })

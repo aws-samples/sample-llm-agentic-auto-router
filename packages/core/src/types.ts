@@ -109,7 +109,7 @@ export interface LaneDecision { name: string; sealed: boolean; source: LaneSourc
  * How the request got into the lane: the caller's binding; 'held' = its session root (or lineage) entered it before;
  * an `auto:<lane>` / `lane:<name>` alias; the first matching policy rule (`rule:<id>`).
  */
-export type LaneSource = 'binding' | 'held' | 'alias' | `rule:${string}`
+export type LaneSource = 'binding' | 'held' | 'alias' | `rule:${string}` | 'assessor'
 /** The lane a session root entered (StateStore.rootLane), and whether it was sealed then. */
 export interface RootLane { name: string; sealed: boolean }
 
@@ -126,7 +126,13 @@ export type AssessorResult =
      * opinion (the router: the admin rule ids in the served basis). Kept in SessionState.heldOpinion with the opinion
      * and shown on later turns as Assessment.prev. Core never reads it; malformed values are dropped.
      */
-    mark?: string[] }
+    mark?: string[]
+    /**
+     * ADR 0004: an admin rule that sends matching conversations into this lane matched (a lane name; root lineages
+     * only). Core serves the lane under assessorMode 'auto' and policy mode 'auto' (best effort, at a point where the
+     * lineage may move); it is never held like a tier opinion: the lane's own root marker keeps the session in it.
+     */
+    lane?: string }
   | { status: 'unavailable'; reason: string; latencyMs: number }
 
 /** What core passes into `extras.card(ctx)`: lineage state the caller cannot see. */
@@ -215,6 +221,8 @@ export interface Assessment {
    * whether or not it was used; its `mark` as stored. Absent when the lineage held none from this assessor.
    */
   prev?: { tier: Tier; mark?: string[] }
+  /** ADR 0004: the lane an admin rule of this consultation named (served or not; `applied` says whether it moved the request). */
+  lane?: string
 }
 
 /** SessionState.assessed: the last consultation of the lineage, keyed by user turn (see core design §12). */
@@ -229,6 +237,8 @@ export interface AssessedTurn {
   costUsd?: number
   /** AssessorResult.mark of the consultation (task 11-18), so a reuse of this record carries it into heldOpinion. */
   mark?: string[]
+  /** AssessorResult.lane of the consultation (ADR 0004). */
+  lane?: string
 }
 
 /**

@@ -185,7 +185,14 @@ async function decidePool(ctx: DecideContext, s: RequestSummary, extras: DecideE
       deferLate(ctx, s, new Set(['assessment']), async () => ({ assessment: (await assess()).assessment }), () => ({ assessment: errorAssessment(cfg as AssessorConfig) }))
       return { ...base, ...baseline }
     }
-    return { ...base, ...choices(await assess()).auto }
+    const r = await assess()
+    // ADR 0004: an admin lane rule matched (assessorMode 'auto'): the lane serves the request when it can take it now.
+    const name = r.assessment.lane
+    if ((cfg as AssessorConfig).mode === 'auto' && name !== undefined && policy.lanes?.[name] !== undefined) {
+      const inLane = await decideLane(ctx, s, { name, source: 'assessor', strict: false }, base, extras ?? {}, state)
+      if ('model' in inLane) return { ...inLane, assessment: { ...r.assessment, applied: true } }
+    }
+    return { ...base, ...choices(r).auto }
   }
 
   // 8. Observe (aliases only: concrete models are pins): same evaluation, but serve the observe default. A lineage
@@ -1103,6 +1110,7 @@ async function withAssessment(
   else if (holdBlocked !== undefined) assessment.guard = 'assessor-hold-blocked'
   if (rec.tier !== undefined) assessment.tier = rec.tier
   if (rec.confidence !== undefined) assessment.confidence = rec.confidence
+  if (rec.status === 'ok' && rec.lane !== undefined) assessment.lane = rec.lane
   if (hit !== undefined) assessment.cached = true
   else if (rec.costUsd !== undefined) assessment.costUsd = rec.costUsd
   if (opinion !== undefined) {

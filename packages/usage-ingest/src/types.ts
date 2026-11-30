@@ -65,6 +65,11 @@ export interface AssessorLine {
   custom?: Record<string, string>
   customMissing?: string[]
   shadowTier?: Tier
+  /** ADR 0004: the lane an act admin lane rule named, the rule, and the shadow lane (codes). */
+  lane?: string
+  laneRule?: string
+  shadowLane?: string
+  shadowLaneRule?: string
   prev?: { tier: Tier; mark?: string[] }
   /** Router ≥ custom assessor rules: the card's lineage kind on fresh consultations with admin rules. */
   lineageKind?: 'root' | 'subagent'

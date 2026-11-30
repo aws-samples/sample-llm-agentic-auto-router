@@ -349,6 +349,11 @@ export function validateConfigDocument(raw: unknown, bedrockOrEffective: PriceCa
       }
     }
   }
+  // ADR 0004: an admin rule's lane must be one of the policy's (the two sections change together in a document).
+  const ruleLanes = Array.isArray(assessor?.customRules) ? (assessor.customRules as Array<{ id?: unknown; lane?: unknown }>) : []
+  ruleLanes.forEach((r, i) => {
+    if (typeof r.lane === 'string' && policy?.lanes?.[r.lane] === undefined) issues.push(`assessor.customRules[${i}].lane: lane-unknown: the policy has no lane '${r.lane}'`)
+  })
   // ADR 0004: a binding holds only for verified callers; outside 'require' an unauthenticated request is served unbound.
   // A warning here (the router never sees principals.json with the document); the console refuses the combination.
   if (policy && Object.values(policy.lanes ?? {}).some((l) => l.sealed) && identity !== undefined && identity.mode !== 'require') {

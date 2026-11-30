@@ -201,7 +201,7 @@ function AdminRulesList({ doc, onChange }: { doc: ConfigDocument; onChange: (d: 
         {rules.map((r) => (
           <li key={r.id}>
             <SpaceBetween direction="horizontal" size="xs" alignItems="center">
-              <span>{t('ext.policy.adminRules.item', { id: r.id, tier: t(`policy.tier.${r.tier}`), state: t(`ext.adminRules.state.${r.state}`) })} <span lang="en">“{r.instruction}”</span></span>
+              <span>{t('ext.policy.adminRules.item', { id: r.id, tier: r.lane !== undefined ? r.lane : t(`policy.tier.${r.tier ?? 'standard'}`), state: t(`ext.adminRules.state.${r.state}`) })} <span lang="en">“{r.instruction}”</span></span>
               <Button variant="icon" iconName="remove" ariaLabel={t('ext.adminRules.delete', { id: r.id })} onClick={() => onChange({ ...doc, assessor: removeRule(a, r.id) })} />
             </SpaceBetween>
           </li>

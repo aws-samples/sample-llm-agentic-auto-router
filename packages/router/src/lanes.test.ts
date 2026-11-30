@@ -3,6 +3,9 @@
 // and a binding the policy cannot honour is refused rather than dropped.
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Dialect } from '@auto-router/pricing'
+import { createHash } from 'node:crypto'
+import { loadPack, packDirs } from '@auto-router/assessor'
+import { assessorLog, settingsFingerprint } from './assessor.ts'
 import { betaVeto } from './beta.ts'
 import { failoverTargets } from './failover.ts'
 import { laneTiers } from './models.ts'
@@ -200,5 +203,37 @@ describe('P2 through the router: lane aliases, discovery, retirement', () => {
     const r = await post(two.router, 'anthropic-messages', body('anthropic-messages', 'auto'), sid)
     expect([r.status, (await r.json() as { code: string }).code]).toEqual([409, 'lane-retired'])
     expect(two.bedrock.requests.length + two.compat.requests.length).toBe(0)
+  })
+})
+
+describe('P3: admin lane rules in the router', () => {
+  const tierRule = { id: 'x-visual', tier: 'frontier' as const, instruction: 'visual work', state: 'act' as const }
+  const laneRule = { id: 'x-hr', lane: 'hr', instruction: 'employee matters', state: 'act' as const }
+  const base = { model: LUNA, threshold: 0.8, autoRules: 'pack' as const }
+
+  it('the settings fingerprint is unchanged for tier rules and follows the lane of a lane rule', () => {
+    const fp = (customRules: Array<typeof tierRule | typeof laneRule>) => settingsFingerprint('p+1', { ...base, customRules })
+    const golden = createHash('sha256').update(`p+1|${LUNA}|0.8|pack|${createHash('sha256').update(JSON.stringify([['x-visual', 'frontier', 'visual work', 'act']])).digest('hex').slice(0, 8)}`).digest('hex').slice(0, 8)
+    expect(fp([tierRule])).toBe(golden)
+    expect(fp([laneRule])).not.toBe(fp([{ ...laneRule, lane: 'legal' }]))
+  })
+
+  it('a document refuses an admin rule whose lane the policy does not have', () => {
+    const catalog = mergeRegistry(loadCatalog('ap-northeast-1'), testRegistry('http://127.0.0.1:9/api'))
+    const doc = (lane: string) => ({ schemaVersion: 1, version: '1-t', policy: JSON.parse(JSON.stringify(lanePolicy())), identity: { mode: 'require' },
+      assessor: { mode: 'auto', pack: 'v2.5', model: LUNA, threshold: 0.8, timeoutMs: 5000, autoRules: 'pack', customRules: [{ ...laneRule, lane }] } })
+    const packs = [{ name: 'v2.5', packVersion: loadPack(packDirs['v2.5']).id, autoCapable: false }]
+    const ctx = { assessor: { catalog, packs, hasAdapter: () => true } }
+    const bad = validateConfigDocument(doc('legal'), catalog, ctx as never)
+    expect(!bad.ok && bad.issues.join()).toMatch(/assessor\.customRules\[0\]\.lane: lane-unknown/)
+    const ok = validateConfigDocument(doc('hr'), catalog, ctx as never)
+    expect(ok.ok ? [] : ok.issues).toEqual([])
+  })
+
+  it('the assessor log carries the lane fields (codes only)', () => {
+    const decision = { action: 'initialize' as const, model: 'compat/haiku-x', point: 'session-start' as const, reason: 'x', policyVersion: 'v', mode: 'auto' as const,
+      assessment: { assessorId: 'a#f', status: 'ok' as const, latencyMs: 1, applied: true, lane: 'hr' }, lane: { name: 'hr', sealed: true, source: 'assessor' as const } }
+    const log = assessorLog(decision, { lane: 'hr', laneRule: 'x-hr', shadowLane: 'legal' }, { mode: 'auto', autoRules: 'pack', rulesVersion: '0123456789ab' })
+    expect(log).toMatchObject({ applied: true, lane: 'hr', laneRule: 'x-hr', shadowLane: 'legal' })
   })
 })

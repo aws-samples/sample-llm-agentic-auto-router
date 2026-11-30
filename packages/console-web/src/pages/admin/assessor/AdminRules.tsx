@@ -97,10 +97,11 @@ function RuleModal({ rule, takenIds, onClose, onSave }: { rule: CustomRuleView; 
   const { t } = useI18n()
   const [id, setId] = useState(rule.id)
   const [idTouched, setIdTouched] = useState(rule.instruction !== '')
-  const [tier, setTier] = useState<Tier>(rule.tier)
+  // Lane targets (ADR 0004) get their editor later; until then a lane rule keeps its lane when edited here.
+  const [tier, setTier] = useState<Tier>(rule.tier ?? 'standard')
   const [instruction, setInstruction] = useState(rule.instruction)
   const [state, setStateV] = useState<CustomRuleState>(rule.state)
-  const next: CustomRuleView = { id: id.trim(), tier, instruction: instruction.trim(), state }
+  const next: CustomRuleView = { id: id.trim(), ...(rule.lane !== undefined ? { lane: rule.lane } : { tier }), instruction: instruction.trim(), state }
   const issue = ruleIssue(next, takenIds)
   const idIssue = issue === 'id' || issue === 'idTaken' ? issue : undefined
   const insIssue = issue && !idIssue && (instruction !== '' || issue !== 'instruction') ? issue : undefined

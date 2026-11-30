@@ -241,6 +241,7 @@ function applyAssessed(state: SessionState, d: Decision, turnKey: string): void 
   state.assessed = { turnKey, assessorId: a.assessorId, status: a.status, latencyMs: a.latencyMs }
   if (a.tier !== undefined) state.assessed.tier = a.tier
   if (a.confidence !== undefined) state.assessed.confidence = a.confidence
+  if (a.lane !== undefined) state.assessed.lane = a.lane
   if (a.opinion !== undefined && a.opinion.held !== true) {
     state.heldOpinion = { tier: a.opinion.tier, confidence: a.opinion.confidence, assessorId: a.assessorId }
     // Task 11-18: the opaque mark travels with the opinion (and with the turn's record, so a reuse keeps it).

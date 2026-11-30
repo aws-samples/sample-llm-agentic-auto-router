@@ -694,7 +694,9 @@ export type CustomRuleState = 'observe' | 'act'
  */
 export interface CustomRuleView {
   id: string
-  tier: Tier
+  /** Exactly one of tier and lane (ADR 0004: a lane rule sends matching conversations into a lane, best effort). */
+  tier?: Tier
+  lane?: string
   instruction: string
   state: CustomRuleState
 }

@@ -212,6 +212,12 @@ export interface AssessorLog {
   customMissing?: string[]
   /** The tier with every admin rule acting (observe ones as if on), when it differs from `proposedTier`. */
   shadowTier?: Tier
+  /** ADR 0004: the lane an act admin lane rule named (served when `applied`), and the rule. Codes only. */
+  lane?: string
+  laneRule?: string
+  /** ADR 0004: the lane with every admin rule acting (observe ones as if on), when it differs from `lane`. */
+  shadowLane?: string
+  shadowLaneRule?: string
   /** The card's lineage kind; admin rules never change a sub-agent's tier. */
   lineageKind?: 'root' | 'subagent'
   /** The lineage's held opinion before this turn (same assessor id): its tier and the admin rule ids it acted on. */

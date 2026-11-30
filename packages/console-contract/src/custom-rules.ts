@@ -41,6 +41,10 @@ export const CUSTOM_RULE_COUNTERS = {
   err: 'err',
   /** Matched lines served by a failover. */
   failover: 'fo',
+  /** ADR 0004, lane rules: matched lines whose shadow (observe rules as if on) sends the request into a lane. */
+  shadowLane: 'shl',
+  /** ADR 0004, lane rules: matched root lines served in a lane (by this rule, or already held there). */
+  inLane: 'usl',
 } as const
 
 /** Matched lines whose shadow mapping (observe rules as if on) gave another tier: `sh_<tier>`. */
