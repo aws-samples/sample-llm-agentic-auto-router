@@ -13,7 +13,7 @@ import { routingCatalog } from '../providers.ts'
 import { effectiveConfig } from '../effective.ts'
 import { callerRefs, dayRange, principalKeyOf } from './common.ts'
 
-const DIMS: readonly UsageDimension[] = ['model', 'tier', 'dialect', 'day', 'caller']
+const DIMS: readonly UsageDimension[] = ['model', 'tier', 'dialect', 'day', 'caller', 'lane']
 const TIERS: readonly Tier[] = ['fast', 'standard', 'frontier']
 const DIALECTS = ['anthropic-messages', 'openai-chat', 'openai-responses'] as const
 const STATUS: readonly StatusClass[] = ['2xx', '4xx', '5xx', '499']
@@ -65,7 +65,7 @@ export async function usage(ctx: Ctx, scope: 'self' | 'admin') {
   }
   const groupBy = (str(sp, 'groupBy') ?? 'model') as UsageDimension
   const stackBy = (str(sp, 'stackBy') ?? 'model') as Exclude<UsageDimension, 'day'>
-  if (!DIMS.includes(groupBy) || !DIMS.includes(stackBy) || stackBy === ('day' as string)) throw new HttpError(400, 'bad-request', 'groupBy / stackBy: model | tier | dialect | day | caller')
+  if (!DIMS.includes(groupBy) || !DIMS.includes(stackBy) || stackBy === ('day' as string)) throw new HttpError(400, 'bad-request', 'groupBy / stackBy: model | tier | dialect | day | caller | lane')
   if (scope === 'self' && (groupBy === 'caller' || stackBy === 'caller')) throw new HttpError(400, 'bad-request', 'caller dimension: admin only')
   return usageReport(filtered, { from: r.from, to: r.to, groupBy, stackBy, catalog: routingCatalog(deps), ...(refs ? { callers: refs } : {}) })
 }
@@ -90,7 +90,7 @@ export function recordQuery(ctx: Ctx, scope: 'self' | 'admin'): { scan: RecordSc
   const q: Omit<RecordQuery, 'from' | 'to' | 'cursor' | 'limit' | 'caller'> = {
     ...(session ? { session } : {}),
     dialect: list(sp, 'dialect', DIALECTS) as RecordQuery['dialect'], action: list(sp, 'action', ['initialize', 'retain', 'switch', 'pin'] as const),
-    point: list(sp, 'point') as RecordQuery['point'], model: list<string>(sp, 'model'), tier: list(sp, 'tier', TIERS), status: list(sp, 'status', STATUS),
+    point: list(sp, 'point') as RecordQuery['point'], model: list<string>(sp, 'model'), tier: list(sp, 'tier', TIERS), lane: list<string>(sp, 'lane'), status: list(sp, 'status', STATUS),
     ...(mode ? { mode: mode as 'observe' | 'auto' } : {}), assessor: bool(sp, 'assessor'), failover: bool(sp, 'failover'),
     ...(miss ? { miss: miss as RecordQuery['miss'] } : {}), wouldChooseDiffers: bool(sp, 'wouldChooseDiffers'),
   }

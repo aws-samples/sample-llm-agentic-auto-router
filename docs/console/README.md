@@ -33,7 +33,7 @@ Members see only their own requests. Admins see everyone's, and can filter by ca
 | Page | What it shows |
 |---|---|
 | Overview | This month's list-price cost, requests, tokens and cache hit rate; your budget, if you have one; recent sessions. |
-| Usage & cost | Token usage per model by class (uncached input, cache read, cache write per TTL, output) and its list price, per UTC day. Group by model, tier or API; export CSV. |
+| Usage & cost | Token usage per model by class (uncached input, cache read, cache write per TTL, output) and its list price, per UTC day. Group by model, tier, API or lane; export CSV. Grouped by tier, requests served in a lane are a row of their own. |
 | Savings | What routing changed in list-price cost against a baseline (see below). |
 | Decisions | Each routing decision: requested model, action, decision point, served model, tokens, cost, cache hit rate, assessor opinion and its basis. Open a session to see its timeline. |
 | Get started | Setup for `llmar`, Claude Code, Codex, the SDKs and curl, filled in with this deployment's values, for macOS / Linux / WSL or Windows (PowerShell), and a "Check my setup" button. |
@@ -72,6 +72,8 @@ requests a baseline cannot price are counted and left out.
   routing saving.
 - In observe mode, "Projected if auto" estimates what auto mode would have cost. It is indicative, not measured.
 - Prompt-cache saving is a separate figure. It comes from caching, not from routing.
+- Requests served in a lane are left out of every savings figure (no tier baseline prices them) and shown apart,
+  with their count and spend.
 
 Three limits apply to every savings figure. It uses list prices. It assumes the same token usage on the baseline
 model, while a different model may use more or fewer tokens and turns. It does not measure quality: a cheaper model
@@ -94,13 +96,18 @@ and auto with the assessor cost 2.6–4.1 times fixed standard with no quality g
 - **Sign out everywhere** revokes refresh tokens. Access tokens already issued still pass the gateway until they
   expire, unless you also disable the member.
 - **Delete** is possible only for disabled members. Their records stay, shown as "Deleted member".
+- **Lane binding:** a member bound to a sealed lane is served only by that lane's models, whatever the request
+  says; tier limits no longer apply to them, budgets do. Only a sealed lane can be bound, and only while identity is
+  `require` and every router task reports lane support; while any binding exists, identity cannot be lowered below
+  `require`. Binding is the only way to guarantee that a caller's prompts reach no model outside a lane: see the
+  [admin guide §5](admin-guide.zh-CN.md#5-lane通道档位之外的指定路线).
 - Changes reach the router through a published caller list and block list. The row shows "Applying…" until the
   router reports the new version, and "Not delivered" with a Republish button if publishing failed.
 
 ### Service clients
 
 Machine callers for CI and agents, on the client-credentials flow. The secret is shown once when you create or
-rotate it; store it in Secrets Manager. Budgets and tier limits work as for members. See the README section
+rotate it; store it in Secrets Manager. Budgets, tier limits and lane bindings work as for members. See the README section
 [Service clients](../../README.md#service-clients-ci-and-agents).
 
 ### Budgets and tier limits
@@ -151,6 +158,13 @@ Which model serves a request, when, and at what price. The form, top to bottom:
   samples and health. *Add rule* puts a `templateFamily → fast` rule in the editor; it takes effect only after save,
   validate and activate. The admin guide (Chinese) describes the review steps:
   [admin-guide.zh-CN.md](admin-guide.zh-CN.md#33-建议的-fast-规则来自流量).
+- **Lanes.** A lane is a named route beside the tiers: per API, the models that serve it (registry models of
+  other providers included), never ranked against tiers. A conversation in a *sealed* lane never reaches a model
+  outside it, and a request the lane cannot serve is refused; a lane that is not sealed hands such a request back to
+  the pool. Ways in: a member's or service client's lane binding, the `auto:<lane>` alias or an alias set to
+  `lane:<name>`, a rule whose target is a lane, and an admin assessor rule whose target is a lane (best effort). A
+  session that entered a lane stays in it. Removing a sealed lane, unsealing it or removing one of its models must be
+  confirmed at activation. See the [admin guide §5](admin-guide.zh-CN.md#5-lane通道档位之外的指定路线).
 - **Tier limits** and **Advanced** (mode switches, observe model per API, aliases, rules as JSON, the numeric
   settings).
 
@@ -179,7 +193,8 @@ visual UI design → frontier". A new rule records only: the evidence table show
 *Turn on* when the evidence looks right, then validate and activate. Act rules change tiers only while the assessor and
 the routing mode are automatic; they never raise a sub-agent's tier. A matched frontier or standard rule that is on
 holds even when the assessor's confidence is below the threshold (pack rules do not count there); a fast match against
-it is still a conflict. Editing a rule's text or tier restarts its
+it is still a conflict. A rule's target may also be a lane (matching conversations enter it): a best-effort way in,
+not a compliance control. Editing a rule's text or tier restarts its
 evidence. Each rule adds about 100–150 cacheable prompt tokens and 30–50 output tokens per consultation. See the
 [admin guide §4.3](admin-guide.zh-CN.md#43-管理员规则按任务内容判断).
 
@@ -238,6 +253,7 @@ running on its last config.
 | 429 `budget-exceeded` | The monthly budget is used up and the hard stop is on. |
 | 400 `access-cap` / `access-cap-context` | Above the tier limit, or no allowed model fits the context. |
 | 400 `pin-not-allowed` | The pinned or named model is not in the routing policy. |
+| 403 `lane-unavailable` / `lane-pin-outside`, 400 `lane-no-model` / `lane-context` / `lane-not-portable`, 409 `lane-conflict` / `lane-retired` | A sealed lane cannot serve the request, so it is refused rather than sent outside the lane. The codes are explained in the [admin guide §5.7](admin-guide.zh-CN.md#57-拒绝和状态码). |
 | `llmar-token` says "run llmar login" (exit 2) | The sign-in expired or was revoked, the settings changed since sign-in, or the account is disabled. |
 | Codex: "auth command exited with status 2" | Run `llmar-token` in a terminal to see why. |
 | "Check my setup" finds nothing | The tool does not send `x-api-key`. See Get started, step 4. |

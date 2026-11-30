@@ -105,7 +105,7 @@ describe('validatePolicy (scenario 21)', () => {
       expect.stringMatching(/^userTurns: unknown key \(known: schemaVersion\|version\|/),
       'pools.anthropic-messages.default: unknown key (known: defaultTier|models)',
       'pools.anthropic-messages.models[0].teir: unknown key (known: model|tier|failover)',
-      'rules[0].whenn: unknown key (known: id|when|tier)',
+      'rules[0].whenn: unknown key (known: id|when|tier|lane)',
       'hysteresis.costRatioo: unknown key (known: costRatio|minUsd|minTurnsBeforeSwitch|maxSwitchesPerLineage)',
       'failover.rotateOn: unknown key (known: windowMs|profileRotateOn)',
       'cache.ttlSafetyMargin: unknown key (known: ttlSafetyMarginMs|writeTtl)',

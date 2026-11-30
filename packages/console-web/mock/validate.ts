@@ -6,7 +6,7 @@
 // merge, `routerValidator` replaces it and the interim code goes.
 
 import type { ConfigDocument, EgressBoundaryView, GroupName, SwapEffect, Tier, ValidationIssue } from '@auto-router/console-contract'
-import { checkPolicyAgainstCatalog, failoverOtherModel, PolicyError, validatePolicy, type Policy } from '@auto-router/core'
+import { checkPolicyAgainstCatalog, failoverOtherModel, PolicyError, policySwapEffects, validatePolicy, type Policy } from '@auto-router/core'
 import type { PriceCatalog } from '@auto-router/pricing'
 import { validateCustomRules } from '@auto-router/assessor/custom'
 import { providerIssues } from './providers.ts'
@@ -55,6 +55,14 @@ export function interimValidator(ctx: ValidationContext): DocumentValidator {
             if (!ctx.universe.includes(m.model)) add(`/policy/pools/${d}/models/${i}/model`, `model '${m.model}' is outside the allowed model universe`, 'universe')
           })
         }
+        // ADR 0004: lane models come from the same universe as pool models.
+        for (const [name, lane] of Object.entries(policy.lanes ?? {})) {
+          for (const [d, list] of Object.entries(lane.models)) {
+            list?.forEach((m, i) => {
+              if (!ctx.universe.includes(m.model)) add(`/policy/lanes/${name}/models/${d}/${i}/model`, `model '${m.model}' is outside the allowed model universe`, 'universe')
+            })
+          }
+        }
         // 11-10 C1 (console-api config-doc.ts): failover holds other entry points of the same model only.
         for (const f of failoverOtherModel(policy)) {
           add(`/policy/pools/${f.dialect}/models/${f.index}/failover/${f.failoverIndex}`, `${f.failover} is another model, not another entry point of ${f.model}`, 'schema', 'failover-other-model')
@@ -93,15 +101,19 @@ export function interimValidator(ctx: ValidationContext): DocumentValidator {
           let customCanAct = false
           if (a.customRules !== undefined) {
             const c = validateCustomRules(a.customRules)
-            if (c.ok) customCanAct = c.value.some((r) => r.state === 'act')
-            else add('/assessor/customRules', c.issues.slice(0, 5).join('; '), 'assessor', 'custom-rules-invalid')
+            if (c.ok) {
+              customCanAct = c.value.some((r) => r.state === 'act')
+              // The router refuses a lane rule whose lane the policy lacks (lane-unknown, ADR 0004).
+              const lanes = Object.keys(policy?.lanes ?? {})
+              for (const r of c.value) if (r.lane !== undefined && policy && !lanes.includes(r.lane)) add('/assessor/customRules', `rule ${r.id}: the policy has no lane '${r.lane}'`, 'assessor', 'lane-unknown')
+            } else add('/assessor/customRules', c.issues.slice(0, 5).join('; '), 'assessor', 'custom-rules-invalid')
           }
           if (a.mode === 'auto' && a.autoRules === 'pack' && pack && !pack.autoCapable && !customCanAct) add('/assessor/autoRules', `every rule of pack ${pack.name} is auto:false, so with autoRules 'pack' the assessor could never act`, 'assessor', 'auto-cannot-act')
         }
       }
       return issues
     },
-    effects: interimSwapEffects,
+    effects: (prev, next) => interimSwapEffects(prev, next, ctx.catalog),
   }
 }
 
@@ -112,7 +124,7 @@ export function changedSections(prev: ConfigDocument, next: ConfigDocument): str
 }
 
 /** Stand-in for core policySwapEffects: same shape and severity rule (disruptive only for removals that fail at once). */
-function interimSwapEffects(prev: ConfigDocument, next: ConfigDocument): SwapEffect[] {
+function interimSwapEffects(prev: ConfigDocument, next: ConfigDocument, catalog: PriceCatalog): SwapEffect[] {
   // console-api: an active policy that no longer validates (e.g. a model left the catalog) cannot be diffed.
   try { validatePolicy(prev.policy) } catch (e) {
     return [{ effect: 'cannot-compare', severity: 'disruptive', detail: `the active policy no longer validates: ${(e as Error).message.split('\n')[0]}` }]
@@ -133,5 +145,9 @@ function interimSwapEffects(prev: ConfigDocument, next: ConfigDocument): SwapEff
     if (pool.defaultTier !== nextPool.defaultTier) out.push({ effect: 'default-tier', severity: 'info', dialect: d as never, detail: `${d}: default tier ${pool.defaultTier} -> ${nextPool.defaultTier}; new lineages` })
   }
   for (const a of Object.keys(pp.aliases ?? {})) if (!(a in (np.aliases ?? {}))) out.push({ effect: 'alias-removed', severity: 'disruptive', detail: `alias ${a} removed; requests using it fail at once` })
+  // Lanes (ADR 0004): core's own lane effects (the next document validated before effects are asked for).
+  try {
+    out.push(...policySwapEffects(validatePolicy(prev.policy), validatePolicy(next.policy), catalog).filter((e) => e.effect.startsWith('lane-')) as SwapEffect[])
+  } catch { /* the next policy is invalid: validate() reports it */ }
   return out
 }

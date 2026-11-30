@@ -130,10 +130,10 @@ V9d 验证结果（hop 形态，router 位置为 echo stub，无 Bedrock 调用�
 ### 5.2 router 内部管线
 
 1. **hop 校验（`ROUTER_HOP_AUTH=apigw-iam`，fail-closed）**：`x-router-caller-arn` 必须是网关角色的 session，`x-router-source-vpce` 必须等于配置的端点，`x-amz-source-arn` 必须等于网关 ARN；任何头出现多个值都拒绝。未配置时拒绝一切请求。403 响应带 `connection: close`。
-2. **body 校验**：≤ 10 MiB（413）、合法 JSON（400）、无重复顶层 key（400）；具体模型 id 必须在 catalog ∩（pool ∪ failover ∪ observe 默认）内，否则 400 `pin-not-allowed`。
-3. **决策**：`summarize` → `decide`（可选 assessor）→ beta 兼容性 veto（目标模型已知不接受某个 `anthropic-beta` 时，不切过去）。
+2. **body 校验**：≤ 10 MiB（413）、合法 JSON（400）、无重复顶层 key（400）；具体模型 id 必须在 catalog ∩（pool ∪ failover ∪ observe 默认 ∪ lane 模型）内，否则 400 `pin-not-allowed`。
+3. **决策**：解析调用方的 lane 绑定（绑定的 lane 不可用时 403 `lane-unavailable`，在读 body 之前）→ `summarize` → `decide`（可选 assessor；lane 先于一切，§6.7）→ beta 兼容性 veto（目标模型已知不接受某个 `anthropic-beta` 时，不切过去；在 lane 里只在 lane 的模型之间换）。
 4. **改写**：用最小的顶层 JSON 扫描器只替换 `model` 的值，其余字节不动（有 property test 保证）。可选 hint：Chat 流式请求注入 `stream_options.include_usage` 再把 usage chunk 剥掉（`inject-strip`），否则 Bedrock 不返回 usage。另有四处 Bedrock 兼容性修正（`bedrock-compat.ts`，默认开启，没有需要修正的内容时请求原样转发，每次修正都记入日志的 `sanitized` / `bodyEdits`）：去掉 Bedrock 会以 400 拒绝的 `anthropic-beta` 值（只动 header）；Messages 的 `metadata.user_id` 不符合 Bedrock 接受的字符集时换成它的 sha256；Chat 请求发往 GPT 模型时把 `max_tokens` 改名为 `max_completion_tokens`；Chat 请求带 function tools 发往 GPT 模型、且没有 `reasoning_effort` 时插入 `"reasoning_effort":"none"`（否则 Bedrock 返回 400）。
-5. **转发**：SigV4（service `bedrock`）调用 `bedrock-runtime.<region>.amazonaws.com`。首字节前遇到的状态在 `failover.profileRotateOn` 里（默认只有 429；网络错误按 502 计），并且 policy 给该模型配置了 failover profile 时，换 profile 重试一次。5xx 默认不重试，直接返回客户端；网关没有 fallback，下一次请求的 core failover 仍按原策略执行。
+5. **转发**：SigV4（service `bedrock`）调用 `bedrock-runtime.<region>.amazonaws.com`。首字节前遇到的状态在 `failover.profileRotateOn` 里（默认只有 429；网络错误按 502 计），并且 policy 给该模型配置了 failover profile 时，换 profile 重试一次（在 lane 里只用 lane 条目自己的 `failover` 列表）。5xx 默认不重试，直接返回客户端；网关没有 fallback，下一次请求的 core failover 仍按原策略执行。
 6. **回传**：响应头先写 `x-router-decision: <action>;<point>;<mode>`、`x-router-model`、`x-router-reason`，然后边收边转发；tee 出一路 SSE 解析器累计 usage。针对 hop 的流限制：
    - 上游静默期间，每隔 `ROUTER_SSE_HEARTBEAT_MS`（默认 60 s，0 表示关闭）在完整帧之间写一个 SSE comment（`: keepalive`），覆盖 60–240 s 的静默，避免被 API Gateway 5 分钟的 idle timeout 切断。SDK 会忽略 SSE comment。
    - 上游静默达到 240 s 时视为上游已死（`idle-timeout`，记为 `mid-stream`）。
@@ -160,6 +160,8 @@ V9d 验证结果（hop 形态，router 位置为 echo stub，无 Bedrock 调用�
 ![路由决策流程](diagrams/03-routing-decision.png)
 
 *图 3：`decide()` 的判断顺序（[SVG](diagrams/03-routing-decision.svg)）。* 判断自上而下，第一个命中即返回：pin（客户端显式 pin，或 auto 模式下请求了具体模型 id）→ 硬锁（tool loop、`previous_response_id` 链、不可移植状态）→ failover（当前模型在窗口内失败过）→ 免费断点（完整决策）→ 用户新 turn（按 `userTurn`：`retain` 不切；`upgrade-only` 只升级、立即切；`cost-gated` 升级立即切，降级过成本门和迟滞）。断点和用户 turn 都需要"期望 tier"，它按 client hint → alias → policy rules → assessor（本轮意见，没有时用 lineage 保持的上一次 standard / frontier 意见，见第 7 节）→ pool 默认的顺序取第一个有值的来源。最后由 `policy.mode` 决定：observe 模式服务固定的 `observeDefaults`，只把 auto 的选择写进 `wouldChoose`；auto 模式才真正服务选中的模型。
+
+图 3 是档位阶梯上的决策。policy 定义了 lane，或调用方被绑定到 lane 时，`decide()` 在这一切之前先解析请求的 lane（绑定 → 会话已在的 lane → lane 别名 → 目标是 lane 的规则），连 pin 都排在它后面；解析出 lane 时决策在 lane 里做，不走图 3 的阶梯，也不咨询 assessor。目标是 lane 的 assessor 管理员规则是阶梯里 assessor 那一步的一个分支。见 §6.7。
 
 ### 6.1 会话与 lineage
 
@@ -270,6 +272,49 @@ Claude Code 不需要这个取值：`anthropic-thinking-signature` 是 `same-fam
 
 **启用方式**：配置文档里写 `userTurn: "upgrade-only"` 和 `portability: { "openai-encrypted-reasoning": "strip-upgrade" }`（两者可以分开启用）。控制台在启用前把可移植性的放宽列为 warn。回滚就是重新激活上一版配置；已经剥离过的 lineage 会继续去掉记下的条目，这是对的，因为那些条目对当前模型仍然是外来的。
 
+### 6.7 Lane：档位阶梯之外的路线
+
+Lane（通道）是管理员在 policy 里定义的命名路线（`policy.lanes`，最多 5 个），每个 lane 按 dialect 列出模型（每种最多 8 个，条目可带同模型的 `failover` profile），带 `sealed` 标志。lane 不是 tier：不和 tier 比较，lane 之间也不排序，所以 cap、升档、降档保护、同档兄弟和节省基线都不会把请求移进或移出 lane。sealed lane 里的会话从不到达 lane 外的模型，服务不了的请求被拒绝；非 sealed lane 服务不了时把这个请求交回 pool。合规保证只来自把调用方绑定到 sealed lane（ADR 0004）；其他入口都依赖请求内容或客户端的选择，是尽力而为。没有 lane、也没有绑定的部署，决策和以前逐字节相同，不多读一次 store。
+
+**解析顺序**（`laneEntryOf`，在 `decide()` 的最前面，早于 pin）：
+
+1. **binding**：router 从已验证的 principal 查调用方名单里的 `lane`（`resolveLane`），作为 `DecideExtras.lane` 传给 core。名单条目带 `lane` 时从不被跳过：值非法时记为无效 lane，和"lane 不存在或不是 sealed"一样，router 在读 body 之前返回 403 `lane-unavailable`。
+2. **held**：lineage 自己的 `SessionState.lane`；没有时读会话 root 的 lane 标记（`StateStore.rootLane`，只在 policy 有 lane 时读）。附带请求的 root 是 `<sid>/side:<kind>`，lane 查找用去掉后缀的主会话 root（`laneRootOf`），所以 Codex 的线程标题请求跟随主会话，而 lineage 状态的隔离（§6.1）不变。held 的 sealed lane 已被删除或改成非 sealed 时抛 409 `lane-retired`；非 sealed 的 lane 不在了就回到 pool。binding 指向另一个 lane、而 held 的 lane 是 sealed 时抛 409 `lane-conflict`。
+3. **alias**：`auto:<lane>`（每个 lane 在 policy 校验时自动加上，和显式 alias 冲突时报错）或值为 `lane:<name>` 的 alias。
+4. **policy rule**：第一条命中、目标是 `lane` 的规则（`tier` 和 `lane` 二选一）。和 tier 规则的适用范围一样：只对 `default` alias、没有 tier hint、没有 pin、不是附带请求的调用。
+5. **assessor**：上面都没给出 lane、阶梯里走到咨询 assessor 时，assessor 的结果可以带一个 lane（目标是 lane 的管理员规则命中，[assessor 设计 §4.5](assessor-design.zh-CN.md#45-管理员规则)）；只在 `assessorMode` 和 `policy.mode` 都是 `auto` 时进入。
+
+alias、rule 和 assessor 只在 `policy.mode: auto` 下进入 lane；binding 和 held 在两种 mode 下都服务在 lane 内（observe 下 `wouldChoose` 就是 lane 里服务的模型）。binding，以及 lineage 自己已经在一个 sealed lane 里时，是 strict 入口：不管在哪个决策点，都立即在 lane 里服务。其余入口（alias、rule、assessor，以及只从 root 标记继承来的 lane）只在 lineage 可以换模型时进入：tool loop、`previous_response_id` 链、assistant prefill、客户端压缩请求期间，或者状态无法搬进 lane 时，这一次照常走阶梯（`defer`），也不写 lane 标记。
+
+**lane 内的决策**（`decideLane`）。tier hint、alias、rule、会话档位、cap 的 `maxTier` 和 assessor 都不参与。
+
+- 候选是 lane 在该 dialect 下的模型与 catalog 的交集，按列表顺序。没有候选：sealed 抛 400 `lane-no-model`，非 sealed 交回 pool（原因末尾 `; lane-fallback:<lane>`）。
+- pin 必须是 lane 的模型：sealed 抛 403 `lane-pin-outside`，非 sealed 交回 pool。附带请求 body 里不在 lane 内的模型视为没有指定（不当作 pin）。
+- 当前模型在 lane 内：硬锁和 compaction 请求和 pool 里一样保持；断点上取第一个通过 gate 的条目；用户 turn 保持当前模型（`retain: lane`），它通不过 gate 时换到第一个通过的条目（`lane-gate`）。lane 内没有按成本的切换，也没有 `strip-upgrade` 移动（没有更高的 tier）。
+- 当前模型在 lane 外（会话中途绑定，或 lane 去掉了这个模型）：strict 入口立即搬进来（`lane-enter`），可剥离的状态（`STRIPPABLE_TAGS`）照跨 provider 的 pin 去掉，其余不可移植状态或 `previous_response_id` 链抛 400 `lane-not-portable`。
+- context gate 只在 lane 内找：先找窗口内放得下的；再是当前模型（物理上放得下时）；再是物理上放得下、input 单价最低的；都不行时 sealed 抛 400 `lane-context`，非 sealed 交回 pool。
+- failover（§6.4）只在候选之间：先换 lane 条目的 profile，再换 lane 里另一个最近没失败过的模型（所有 lane 模型同一个 rank，不比较 tier）；都失败时，sealed lane 留在当前模型上，把上游状态返回客户端；非 sealed lane 把这个请求交回 pool（reason 带 `; lane-fallback:<name>`）。
+
+**sealed 的封闭**：每一条外发路径都限制在 lane 内。
+
+| 路径 | lane 内的处理 |
+|---|---|
+| assessor | lane 一旦确定就不咨询（sealed 和非 sealed 都一样；交回 pool 的那个请求照常） |
+| 同档兄弟 failover | 只在 lane 的模型之间 |
+| profile 轮换（router 首字节前重试） | `failoverTargets` 只取 lane 条目的 `failover` 列表 |
+| beta veto | 候选换成 lane 的模型；没有能接受这些 beta 的 lane 模型就保持原决策，从不出 lane |
+| 附带请求（Codex 线程标题） | 能解析到 lane（binding，或主会话 root 已在 lane 里）时在 lane 内服务；内置的 fast 档在 lane 里不生效 |
+| context gate、pin | 见上；拒绝而不是选 lane 外的模型 |
+| 决策边界 | lane 模型属于 `allowedModels`，所以也在 pin 允许集和 task role 的 Bedrock 授权里（§9） |
+
+**拒绝**。core 抛 `LaneError`，router 映射成 4xx（5xx 在旧部署里会触发网关 fallback）：403 `lane-unavailable`、`lane-pin-outside`；400 `lane-no-model`、`lane-context`、`lane-not-portable`；409 `lane-conflict`、`lane-retired`。都在任何上游调用之前，`log.reason` 是这个代码。
+
+**粘性与状态**。`record()` 在 lineage 进入一个 lane（在 lane 里服务，而状态里记的不是这个 lane）时写 `SessionState.lane = { name, sealed, atMs }`（之后某次在 lane 外服务也不清除），并调用 `StateStore.noteRootLane` 给会话 root 记下 lane：只在 root 还没有 lane 时写入，所以 root 永远留在第一次进入的 lane。之后同一 root 下的子 agent、新 lineage 和附带请求都从标记继承（held）。DynamoDB 状态表里这是 `r#<sha256(root)>` 项上的两个属性 `lane`（lane 名）和 `laneSealed`（`'1'` / `'0'`），写法是一次 `UpdateItem`：`SET lane = if_not_exists(lane, :l), laneSealed = if_not_exists(laneSealed, :s), exp = :exp`，同时刷新 root 项的 30 天过期。读用强一致的 `GetItem`；DynamoDB 失败时和 `rootLineage` 一样回落到本 task 的内存副本（跨 task 的会话可能读不到标记，binding 不受影响）。
+
+**校验与变更**。lane 模型和 failover 模型与 pool 一样要在（有 provider registry 时是合并后的）catalog 里、支持该 dialect，并进入 `allowedModels`；registry 模型受部署的 egress boundary 约束。配置文档校验还检查管理员规则的 `lane` 在 policy 里存在（`lane-unknown`），有 sealed lane 而文档的 identity 不是 `require` 时警告（`lane-binding-unenforced`）。此外，只要 principals 里有绑定、而 router 实际生效的 identity 模式（文档的，或部署时的）不是 `require`，每一行 config 和 principals 日志都会带 `lane-binding-unenforced:<mode>`。`policySwapEffects` 新增 `lane-added`、`lane-removed`、`lane-sealed`、`lane-unsealed`、`lane-model-added`、`lane-model-removed`：删除或 unseal 一个 sealed lane、从 sealed lane 移除模型是 disruptive（控制台要求确认），非 sealed 的对应改动是 warn。控制台只允许把调用方绑定到 sealed lane，要求 identity 为 `require`，并要求每个运行中的 task 都报告 `features: ["lanes"]`；存在绑定时拒绝把 identity 降到 `require` 以下（§9.1）。
+
+**记录与节省**。决策带 `lane: { name, sealed, source }`（source 为 `binding`、`held`、`alias`、`rule:<id>`、`assessor`），reason 带 `lane:<名字>`；被绑定调用方的每一行日志（包括拒绝）都带顶层的 `lane`。usage-ingest 把 lane 记进记录和日汇总（汇总 sk 的第 4 段），在 lane 里服务的行被排除在节省之外（排除原因 `lane`），花费另计为 `laneSpend`，仍计入总支出。
+
 ## 7. LLM tier assessor
 
 确定性信号（hint、alias、规则）都没有给出 tier 时，core 可以咨询一个轻量 LLM 判断"这一轮需要哪个档"。
@@ -286,7 +331,7 @@ Claude Code 不需要这个取值：`anthropic-thinking-signature` 是 `same-fam
 
 **observe 优先**：`assessorMode` 默认 `observe`，只把意见附在决策上（`applied: false`），不改变服务的模型；`assessorMode` 与 `policy.mode` 相互独立。每条规则还有自己的 `auto` 开关，目前全部关闭。
 
-**管理员规则**：配置文档的 `assessor.customRules` 里可以加最多 5 条管理员自己写的自然语言规则（`x-` 开头的 id、档位、单行说明、`observe` / `act` 状态），和 pack 规则在同一次调用里判断、地位相同；`observe` 只记录命中和"启用后会变成什么档"（`shadowTier`），`act` 才参与定档；子 agent 会话链上管理员规则不参与定档。没有管理员规则时 prompt、版本和日志与以前逐字节相同。细节见 [assessor 设计 §4.5](assessor-design.zh-CN.md#45-管理员规则)。
+**管理员规则**：配置文档的 `assessor.customRules` 里可以加最多 5 条管理员自己写的自然语言规则（`x-` 开头的 id、档位、单行说明、`observe` / `act` 状态），和 pack 规则在同一次调用里判断、地位相同；`observe` 只记录命中和"启用后会变成什么档"（`shadowTier`），`act` 才参与定档；子 agent 会话链上管理员规则不参与定档。没有管理员规则时 prompt、版本和日志与以前逐字节相同。规则的目标也可以是一个 lane：它不进 tier 映射，命中的 `act` 规则让会话进入这个 lane（尽力而为，§6.7）。细节见 [assessor 设计 §4.5](assessor-design.zh-CN.md#45-管理员规则)。
 
 **frontier 降级保护**：评估发现 assessor 几乎识别不出 frontier 级任务（下表），因此 `assessorDowngradeFrom` 默认只有 `['standard']`：assessor 只能把 standard 往下拉，不能把正在 frontier 上的会话拉下来；被拦截时意见被钳制为当前 tier，并记 `assessor-downgrade-guarded`。升级、client hint、alias 和规则不受影响。
 
@@ -346,7 +391,7 @@ Claude Code 不需要这个取值：`anthropic-thinking-signature` 是 `same-fam
 | 网关 → router | 网关角色 SigV4（`iamCredentialProvider {service: execute-api}`）→ 私有 REST API（AWS_IAM）。resource policy：只允许网关角色经本 VPCE 调用，显式 Deny 其他端点和其他 principal（同账号下仅靠身份策略的 Allow 就能进来，所以必须有显式 Deny）。VPCE 的安全组只放行网关 resource gateway 的安全组 |
 | router 自身 | `apigw-iam` hop 校验 fail-closed（§5.2）；没有生产代码里的测试旁路；本地测试旁路只在绑定 loopback 时允许 |
 | 网络 | router 在私有子网，无 IGW、无 NAT；NLB 安全组没有入站规则（只有 VPC link 流量能进）；router 安全组只放行 NLB 的 8080；出站只经 VPC endpoint |
-| router → Bedrock | task role SigV4。`bedrock:InvokeModel*` **只授予 policy 里用到的模型**（pool、failover、observe 默认），按跨 Region 推理的标准模式授权，不用通配模型 ARN |
+| router → Bedrock | task role SigV4。`bedrock:InvokeModel*` **只授予 policy 里用到的模型**（pool、failover、observe 默认、lane 模型），按跨 Region 推理的标准模式授权，不用通配模型 ARN |
 | 网关角色 | 只有 router API stage 的 `execute-api:Invoke`；无 Bedrock 调用或模型发现权限，不能绕过 router 直连 Bedrock |
 | 凭证不落地 | API Gateway 会把网关会话的 `x-amz-security-token` 透传下来，集成把它覆盖为固定值 `redacted`；router 记录 `hopToken` 状态，一旦看到非预期值就发 `Alerts` 指标 |
 | 日志卫生 | 从不记录 body、prompt、原始 session id，以及除 `anthropic-version`、`anthropic-beta`、`openai-beta`、`content-type` 之外的任何头值；有回归测试断言 `authorization`、`x-amz-security-token`、`x-api-key`、`cookie` 永不出现；lineage 只记哈希前缀；assessor 的 audit 可能引用 prompt，不进入决策对象 |
@@ -357,6 +402,7 @@ Claude Code 不需要这个取值：`anthropic-thinking-signature` 是 `same-fam
 - **做法。** 客户端把同一个 Cognito access token 发两次：`Authorization: Bearer` 给网关校验，`x-api-key` 给 router 校验。网关只认 `Authorization`，`x-api-key` 原样转发（身份识别验证实验 S1/S2）。router 在进程内校验 `x-api-key` 的 JWT：RS256 签名（公钥来自 user pool 的 JWKS，由 `jwks-sync` 每 5 分钟写到配置桶，router 不访问互联网）、签发方、`token_use=access`、有效期和 scope `<prefix>/invoke`。调用方记为 `principal`（成员是 `sub`，服务客户端是 client id），日志里只有 id，没有用户名和邮箱。
 - **模式。** `off`（不读这个头）、`observe`（校验并记录；缺失或无效时照常服务，记为未归属）、`require`（缺失或无效返回 401）。`observe` 下，拦截、预算和档位上限对每个带有效 `x-api-key` 的调用都生效，不带的调用照常服务、不归属，也不受约束；只有 `require` 下才对所有人生效。
 - **拦截和预算。** 控制台写拦截名单和调用方名单（组和档位上限），router 每 30 秒轮询，约 35 秒内生效。用量导入写预算拦截名单：它在 CloudWatch Logs 分批送达日志后才运行（通常不到 3 分钟），再加上 router 的 30 秒轮询，所以预算拦截在几分钟内生效，这段时间内的请求照常通过，支出可能略微超出预算。被拦截返回 403 `identity-blocked`，预算用完返回 429 `budget-exceeded`。这些是身份 / 预算拒绝而不是 router 故障，仍返回 4xx；当前网关无回退链，即使 router 返回 5xx 也不会绕过这些约束直接调用 Bedrock。
+- **lane 绑定。** 调用方名单的条目可以带 `lane`（§6.7）：被绑定的调用方只在这个 sealed lane 里服务。绑定只约束已验证的调用方，所以控制台只在 `require` 下允许绑定，并在存在绑定时拒绝降低身份识别模式。不支持 lane 的旧 router 镜像会跳过带 `lane` 的条目、忽略 `policy.lanes`，所以存在绑定时不能把镜像回滚到这样的版本（部署 runbook §9）。
 - **为什么不是自造认证。** 网关仍然负责认证；router 只是用 user pool 公开的密钥校验一个标准的 Cognito JWT，用于归属、拦截和预算。要冒用别人，必须持有对方的有效 token，而这本来就等于完全冒充。
 - **剩余限制。** 会话头仍由客户端自行声明：同一个会话 id 可能被别人撞上或污染 lineage，但状态里只有哈希、计数和模型 id，影响仅限路由质量。旧部署的网关回退调用曾绕过 router，不归属、不计量，也不受拦截和预算约束；当前 fail-closed 网关已移除该旁路，router 故障返回客户端（§5.3）。
 
@@ -433,7 +479,7 @@ npx cdk deploy -c region=<region> -c account=<account> -c tags='{"Owner":"team-x
 
 ## 11. 可观测性
 
-**每个请求一行 JSON 日志**：`reqId`、dialect、请求的模型（已知 id 或 alias，否则记 `other` 加长度）、决策（action、point、mode、model、wouldChoose、reason、policyVersion、estimate）、实际服务的模型、status、是否流式、归一化 usage、成本拆分、命中率、miss 归因、`overheadMs`、`upstreamTtfbMs`、`durationMs`、body 字节数、已应用的 hint、failover、`hopToken`、lineage 哈希前缀；加上身份识别后还有 `principal`（类型和 id）、`identity`（verified / missing / invalid:<code>）、`configVersion`、`catalogVersion`、切换行上的 `switchedFrom`、观察模式下的 `decision.projected`，以及断流时的 `usageMissing` 和 `costBoundUsd`。客户端标记的请求另有 `compactionRequest: true`（Codex 自己的压缩请求）或 `sideCall: "thread-title"`（Codex 的线程标题请求，§6.1）。router 每次启用或拒绝配置都写一行 `kind: "config"`。每个 router 任务还每 5 分钟写一行状态，报告它的配置版本和签名密钥是否已加载；控制台据此判断能否切到 `require`（要求 15 分钟内的状态行）。保留 7 天；控制台的用量导入从这里读取（§9.2）。
+**每个请求一行 JSON 日志**：`reqId`、dialect、请求的模型（已知 id 或 alias，否则记 `other` 加长度）、决策（action、point、mode、model、wouldChoose、reason、policyVersion、estimate）、实际服务的模型、status、是否流式、归一化 usage、成本拆分、命中率、miss 归因、`overheadMs`、`upstreamTtfbMs`、`durationMs`、body 字节数、已应用的 hint、failover、`hopToken`、lineage 哈希前缀；加上身份识别后还有 `principal`（类型和 id）、`identity`（verified / missing / invalid:<code>）、`configVersion`、`catalogVersion`、切换行上的 `switchedFrom`、观察模式下的 `decision.projected`，以及断流时的 `usageMissing` 和 `costBoundUsd`。客户端标记的请求另有 `compactionRequest: true`（Codex 自己的压缩请求）或 `sideCall: "thread-title"`（Codex 的线程标题请求，§6.1）。在 lane 里服务的决策另有 `decision.lane`（name、sealed、source），被绑定调用方的每一行带顶层 `lane`。router 每次启用或拒绝配置都写一行 `kind: "config"`，其中 `features` 列出镜像支持的能力（目前是 `["lanes"]`）。每个 router 任务还每 5 分钟写一行状态，报告它的配置版本和签名密钥是否已加载；控制台据此判断能否切到 `require`（要求 15 分钟内的状态行）。保留 7 天；控制台的用量导入从这里读取（§9.2）。
 
 **EMF 指标**（namespace `LlmAutoRouter`，刻意保持低基数）：
 
@@ -470,6 +516,8 @@ npx cdk deploy -c region=<region> -c account=<account> -c tags='{"Owner":"team-x
 | `auto:*` 作为 target 的模型 glob | 未测试（E2E 只用了 `auto`） | 待验证 |
 | 价格数据缺口 | 有的 Region 缺某些 SKU（例如 Tokyo 没有 Sonnet 5.5 SKU）；除 GPT-6 Astra 外的 GPT 价格来自模型卡；GPT-5.5 / 5.4 没有公开的 global 价格，被排除 | 在 `priceSource` 和 `excluded` 中记录 |
 | Assessor 识别不出 frontier | SWE-bench 上 frontier 召回为 0/45 | frontier 降级保护；规则保持 observe |
+| 按内容进入 lane 是尽力而为 | alias、rule 和 assessor 入口依赖请求内容或客户端的选择：assessor 判断前已读过卡片（在 Bedrock 上）；漏判、observe、硬锁和命中之前的轮次都在 lane 外；Codex 会话开始的线程标题请求早于任何标记；换会话 id 就是新会话；`stateStore=memory` 重启后标记丢失 | 合规只用 binding 到 sealed lane（§6.7、ADR 0004） |
+| 镜像回滚会让 lane 绑定失效 | 不支持 lane 的旧镜像跳过带 `lane` 的名单条目，被绑定的调用方在 lane 外服务 | 存在绑定时不回滚到这样的镜像；控制台在有 task 不报告 `features: ["lanes"]` 时拒绝新建绑定（部署 runbook §9） |
 
 ## 13. 评估结果
 

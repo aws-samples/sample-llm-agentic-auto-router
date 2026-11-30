@@ -11,12 +11,14 @@ import Alert from '@cloudscape-design/components/alert'
 import Box from '@cloudscape-design/components/box'
 import { useProfile } from '../../api/hooks.ts'
 import { useI18n } from '../../i18n/I18n.tsx'
+import { LaneBindingField } from './lane-binding.tsx'
 
-export interface LimitsDraft { budgetOn: boolean; usd: string; alertAt: string; hardStop: boolean; maxTier: Tier | ''; pins: string }
+/** `lane`: the sealed lane the caller is bound to (ADR 0004), '' = not bound. */
+export interface LimitsDraft { budgetOn: boolean; usd: string; alertAt: string; hardStop: boolean; maxTier: Tier | ''; pins: string; lane: string }
 
-export const draftOf = (b: Budget | undefined, c: Cap | undefined): LimitsDraft => ({
+export const draftOf = (b: Budget | undefined, c: Cap | undefined, lane?: string): LimitsDraft => ({
   budgetOn: !!b, usd: b ? String(b.monthlyUsd) : '', alertAt: b ? String(Math.round(b.alertAt * 100)) : '80', hardStop: b?.hardStop ?? false,
-  maxTier: c?.maxTier ?? '', pins: (c?.allowPins ?? []).join('\n'),
+  maxTier: c?.maxTier ?? '', pins: (c?.allowPins ?? []).join('\n'), lane: lane ?? '',
 })
 
 /** undefined when invalid; null clears. */
@@ -34,7 +36,8 @@ export function capOf(d: LimitsDraft): Cap | null {
   return { ...(d.maxTier ? { maxTier: d.maxTier } : {}), ...(pins.length ? { allowPins: pins } : {}) }
 }
 
-export function LimitsForm({ d, onChange }: { d: LimitsDraft; onChange: (d: LimitsDraft) => void }) {
+/** `boundTo`: the caller's binding before the edit (for unbinding a lane the config no longer has). */
+export function LimitsForm({ d, onChange, boundTo }: { d: LimitsDraft; onChange: (d: LimitsDraft) => void; boundTo?: string }) {
   const { t } = useI18n()
   const tiers: Array<{ value: Tier | ''; label: string }> = [{ value: '', label: t('access.none') }, ...(['fast', 'standard', 'frontier'] as Tier[]).map((x) => ({ value: x, label: t(`enum.tier.${x}`) }))]
   const invalidBudget = d.budgetOn && budgetOf(d) === undefined
@@ -57,6 +60,7 @@ export function LimitsForm({ d, onChange }: { d: LimitsDraft; onChange: (d: Limi
       <FormField label={t('access.allowPins')} description={t('access.allowPins.help')}>
         <Textarea rows={2} value={d.pins} onChange={(e) => onChange({ ...d, pins: e.detail.value })} />
       </FormField>
+      <LaneBindingField value={d.lane} before={boundTo} onChange={(lane) => onChange({ ...d, lane })} />
     </SpaceBetween>
   )
 }

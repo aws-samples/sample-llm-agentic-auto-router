@@ -99,7 +99,19 @@ export interface Decision {
   projectedAssessed?: { model: string; switch: boolean }
   /** Task 11-20: provider state items the router drops from this request (portability 'strip-upgrade'). */
   strip?: StripSet
+  /** ADR 0004: the request was served in a lane; how it got there. Absent = the tier ladder decided. */
+  lane?: LaneDecision
 }
+
+/** Decision.lane. `source` 'binding': the caller is bound to the lane (DecideExtras.lane). */
+export interface LaneDecision { name: string; sealed: boolean; source: LaneSource }
+/**
+ * How the request got into the lane: the caller's binding; 'held' = its session root (or lineage) entered it before;
+ * an `auto:<lane>` / `lane:<name>` alias; the first matching policy rule (`rule:<id>`).
+ */
+export type LaneSource = 'binding' | 'held' | 'alias' | `rule:${string}` | 'assessor'
+/** The lane a session root entered (StateStore.rootLane), and whether it was sealed then. */
+export interface RootLane { name: string; sealed: boolean }
 
 // ---------- tier assessor hook (parent design.md §3, approved 2026-11-04; implementation in @auto-router/assessor) ----------
 export interface TierAssessor {
@@ -114,7 +126,13 @@ export type AssessorResult =
      * opinion (the router: the admin rule ids in the served basis). Kept in SessionState.heldOpinion with the opinion
      * and shown on later turns as Assessment.prev. Core never reads it; malformed values are dropped.
      */
-    mark?: string[] }
+    mark?: string[]
+    /**
+     * ADR 0004: an admin rule that sends matching conversations into this lane matched (a lane name; root lineages
+     * only). Core serves the lane under assessorMode 'auto' and policy mode 'auto' (best effort, at a point where the
+     * lineage may move); it is never held like a tier opinion: the lane's own root marker keeps the session in it.
+     */
+    lane?: string }
   | { status: 'unavailable'; reason: string; latencyMs: number }
 
 /** What core passes into `extras.card(ctx)`: lineage state the caller cannot see. */
@@ -149,6 +167,13 @@ export interface DecideExtras {
    * An allowed concrete body model, and an x-router-pin, stay pins.
    */
   ignoreBodyModel?: true
+  /**
+   * ADR 0004, caller's resolution: the caller is bound to this lane (a sealed lane of the policy). Every decision is
+   * made inside it: tier hints, aliases, rules, session tier and the assessor do not apply, a pin must name one of its
+   * models, and a request it cannot serve throws LaneError (never a model outside it). The caller refuses a binding
+   * the policy does not hold as a sealed lane before decide().
+   */
+  lane?: string
 }
 
 /**
@@ -196,6 +221,8 @@ export interface Assessment {
    * whether or not it was used; its `mark` as stored. Absent when the lineage held none from this assessor.
    */
   prev?: { tier: Tier; mark?: string[] }
+  /** ADR 0004: the lane an admin rule of this consultation named (served or not; `applied` says whether it moved the request). */
+  lane?: string
 }
 
 /** SessionState.assessed: the last consultation of the lineage, keyed by user turn (see core design §12). */
@@ -210,6 +237,8 @@ export interface AssessedTurn {
   costUsd?: number
   /** AssessorResult.mark of the consultation (task 11-18), so a reuse of this record carries it into heldOpinion. */
   mark?: string[]
+  /** AssessorResult.lane of the consultation (ADR 0004). */
+  lane?: string
 }
 
 /**
@@ -305,6 +334,8 @@ export interface SessionState {
    * a compaction no item matches). At most STRIP_KEYS_MAX.
    */
   stripKeys?: string[]
+  /** ADR 0004: the lane the lineage was last served in (record(), from Decision.lane), and whether it was sealed then. */
+  lane?: { name: string; sealed: boolean; atMs: number }
 }
 
 export interface StateStore {
@@ -322,6 +353,13 @@ export interface StateStore {
    * the root's sub-agents), or undefined when unknown. decide() uses it only for CardContext.parentTier.
    */
   rootLineage?(root: string): Promise<string | undefined>
+  /**
+   * ADR 0004, optional: the lane the session root entered (its first lane is kept for good: a session never leaves
+   * its lane), or undefined when none or unknown. decide() reads it only when the policy has lanes.
+   */
+  rootLane?(root: string): Promise<RootLane | undefined>
+  /** ADR 0004, optional: records `lane` for the root unless it already has one; returns the root's lane as stored. */
+  noteRootLane?(root: string, lane: RootLane): Promise<RootLane>
 }
 
 export interface RecordOutcome { servedModel: string; status: number; usage?: NormalizedUsage; responseId?: string }

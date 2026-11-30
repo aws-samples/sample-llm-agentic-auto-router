@@ -38,10 +38,39 @@ export interface PolicyRule {
      */
     permissionMode?: string[]
   }
-  tier: Tier
+  /** Exactly one of `tier` and `lane` (ADR 0004: a rule may send matching requests into a lane). */
+  tier?: Tier
+  lane?: string
 }
 
+/** An alias target: a tier, the pool default, or a lane (`lane:<name>`, ADR 0004). */
+export type AliasTarget = Tier | 'default' | `lane:${string}`
+/** The lane an alias target names, else undefined. */
+export const laneOfAlias = (v: AliasTarget | undefined): string | undefined => (typeof v === 'string' && v.startsWith('lane:') ? v.slice(5) : undefined)
+
 export type LineageKind = 'root' | 'subagent'
+
+/** A lane model (ADR 0004): `failover` lists other profiles of the same model, as on a pool entry. */
+export interface LaneEntry {
+  model: string
+  failover?: string[]
+}
+
+/**
+ * A lane (ADR 0004, GLOSSARY): a named route beside the tier ladder, served by the models listed per dialect, never
+ * ranked against tiers. `sealed`: a conversation in it never reaches a model outside it, and a request the lane cannot
+ * serve is refused; otherwise the request goes back to the pool.
+ */
+export interface Lane {
+  sealed: boolean
+  models: Partial<Record<Dialect, LaneEntry[]>>
+}
+
+/** A lane name: lower-case code, never a tier or 'default' (an `auto:<lane>` alias would collide with them). */
+export const LANE_NAME_RE = /^[a-z][a-z0-9-]{0,23}$/
+export const LANE_RESERVED: readonly string[] = ['fast', 'standard', 'frontier', 'default']
+export const LANE_LIMITS = { maxLanes: 5, maxModelsPerDialect: 8 } as const
+export const isLaneName = (v: unknown): v is string => typeof v === 'string' && LANE_NAME_RE.test(v) && !LANE_RESERVED.includes(v)
 
 /**
  * Known keys per object of the policy input. A key outside them is an issue (design review 2026-11-17): a misspelled
@@ -49,11 +78,13 @@ export type LineageKind = 'root' | 'subagent'
  * default, and a rule without its `when` matches every call.
  */
 const POLICY_KEYS = ['schemaVersion', 'version', 'mode', 'userTurn', 'sessionTier', 'aliases', 'pools', 'rules', 'gate', 'cache',
-  'hysteresis', 'horizon', 'compaction', 'portability', 'failover', 'observeDefaults'] as const satisfies ReadonlyArray<keyof Policy>
+  'hysteresis', 'horizon', 'compaction', 'portability', 'failover', 'observeDefaults', 'lanes'] as const satisfies ReadonlyArray<keyof Policy>
 const POOL_KEYS = ['defaultTier', 'models'] as const
 const POOL_ENTRY_KEYS = ['model', 'tier', 'failover'] as const satisfies ReadonlyArray<keyof PoolEntry>
+const LANE_KEYS = ['sealed', 'models'] as const satisfies ReadonlyArray<keyof Lane>
+const LANE_ENTRY_KEYS = ['model', 'failover'] as const satisfies ReadonlyArray<keyof LaneEntry>
 const CACHE_KEYS = ['ttlSafetyMarginMs', 'writeTtl'] as const satisfies ReadonlyArray<keyof Policy['cache']>
-const RULE_KEYS = ['id', 'when', 'tier'] as const satisfies ReadonlyArray<keyof PolicyRule>
+const RULE_KEYS = ['id', 'when', 'tier', 'lane'] as const satisfies ReadonlyArray<keyof PolicyRule>
 
 export interface ValidatePolicyOptions {
   /**
@@ -61,6 +92,8 @@ export interface ValidatePolicyOptions {
    * reading a document that an earlier version already accepted (stored configuration history), never for a new one.
    */
   unknownKeys?: 'reject' | 'ignore'
+  /** validateRules alone: the lane names a rule's `lane` may name (validatePolicy passes the policy's lanes). */
+  laneNames?: readonly string[]
 }
 
 /** `<at><key>: unknown key` for every key of `obj` outside `known`. */
@@ -94,7 +127,8 @@ export interface Policy {
   schemaVersion: 1
   version: string
   mode: 'observe' | 'auto'
-  aliases: Record<string, Tier | 'default'>
+  /** ADR 0004: every lane also has `auto:<lane>` → `lane:<lane>`, added after the explicit or default aliases. */
+  aliases: Record<string, AliasTarget>
   pools: Partial<Record<Dialect, { defaultTier: Tier; models: PoolEntry[] }>>
   rules: PolicyRule[]
   gate: { contextHeadroom: number }
@@ -125,6 +159,8 @@ export interface Policy {
    * lineage's current model as its desired tier ('session-tier'), without consulting.
    */
   sessionTier?: 'root'
+  /** ADR 0004: lanes by name. Absent (every config before lanes) = no lane; behaviour and hashes as before. */
+  lanes?: Record<string, Lane>
 }
 
 /** Input shape accepted by validatePolicy: everything except version and pools may be omitted. */
@@ -137,7 +173,7 @@ export type PolicyInput = Partial<Omit<Policy, 'gate' | 'cache' | 'hysteresis' |
   failover?: Partial<Policy['failover']>
 }
 
-export const DEFAULT_ALIASES: Readonly<Record<string, Tier | 'default'>> = {
+export const DEFAULT_ALIASES: Readonly<Record<string, AliasTarget>> = {
   auto: 'default', 'auto:fast': 'fast', 'auto:standard': 'standard', 'auto:frontier': 'frontier',
 }
 
@@ -194,14 +230,14 @@ export function validatePolicy(input: unknown, opts: ValidatePolicyOptions = {})
   if (p.sessionTier !== undefined && p.sessionTier !== 'root') issues.push(`sessionTier: must be 'root' (or absent)`)
 
   // aliases
-  const aliases: Record<string, Tier | 'default'> = { ...DEFAULT_ALIASES }
+  const aliases: Record<string, AliasTarget> = { ...DEFAULT_ALIASES }
   if (p.aliases !== undefined) {
     if (!isObj(p.aliases)) issues.push('aliases: object required')
     else {
       for (const k of Object.keys(aliases)) delete aliases[k] // explicit aliases replace the defaults
       for (const [k, v] of Object.entries(p.aliases)) {
-        if (v !== 'default' && !isTier(v)) issues.push(`aliases.${k}: must be a tier or 'default'`)
-        else aliases[k] = v
+        if (v !== 'default' && !isTier(v) && !(typeof v === 'string' && v.startsWith('lane:'))) issues.push(`aliases.${k}: must be a tier, 'default' or 'lane:<name>'`)
+        else aliases[k] = v as AliasTarget
       }
     }
   }
@@ -235,8 +271,61 @@ export function validatePolicy(input: unknown, opts: ValidatePolicyOptions = {})
     }
   }
 
+  // lanes (ADR 0004)
+  let lanes: Policy['lanes']
+  if (p.lanes !== undefined) {
+    if (!isObj(p.lanes)) issues.push('lanes: object required')
+    else {
+      lanes = {}
+      const names = Object.keys(p.lanes)
+      if (names.length > LANE_LIMITS.maxLanes) issues.push(`lanes: at most ${LANE_LIMITS.maxLanes} lanes (got ${names.length})`)
+      for (const [name, lane] of Object.entries(p.lanes)) {
+        const at = `lanes.${name}`
+        if (!isLaneName(name)) { issues.push(`${at}: name must match ${LANE_NAME_RE.source} and not be ${LANE_RESERVED.join('|')}`); continue }
+        if (!isObj(lane)) { issues.push(`${at}: object required`); continue }
+        known(lane, LANE_KEYS, `${at}.`)
+        if (typeof lane.sealed !== 'boolean') issues.push(`${at}.sealed: boolean required`)
+        if (!isObj(lane.models)) { issues.push(`${at}.models: object required`); continue }
+        const models: Lane['models'] = {}
+        for (const [d, list] of Object.entries(lane.models)) {
+          if (!isDialect(d)) { issues.push(`${at}.models.${d}: unknown dialect`); continue }
+          if (!Array.isArray(list)) { issues.push(`${at}.models.${d}: array required`); continue }
+          if (list.length > LANE_LIMITS.maxModelsPerDialect) issues.push(`${at}.models.${d}: at most ${LANE_LIMITS.maxModelsPerDialect} models`)
+          const entries: LaneEntry[] = []
+          const seen = new Set<string>()
+          list.forEach((e: unknown, i: number) => {
+            const eat = `${at}.models.${d}[${i}]`
+            if (!isObj(e) || typeof e.model !== 'string' || e.model === '') { issues.push(`${eat}.model: non-empty string required`); return }
+            known(e, LANE_ENTRY_KEYS, `${eat}.`)
+            if (seen.has(e.model)) issues.push(`${eat}.model: duplicate '${e.model}'`)
+            seen.add(e.model)
+            if (e.failover !== undefined && !isStrArr(e.failover)) issues.push(`${eat}.failover: array of model ids required`)
+            const entry: LaneEntry = { model: e.model }
+            if (isStrArr(e.failover)) entry.failover = [...e.failover]
+            entries.push(entry)
+          })
+          if (entries.length > 0) models[d] = entries
+        }
+        if (Object.keys(models).length === 0) issues.push(`${at}.models: at least one dialect with a model required`)
+        lanes[name] = { sealed: lane.sealed === true, models }
+      }
+    }
+  }
+
+  // Lane aliases (ADR 0004): each `lane:` target names a lane, and every lane gets `auto:<lane>`.
+  const laneNames = Object.keys(lanes ?? {})
+  for (const [k, v] of Object.entries(aliases)) {
+    const l = laneOfAlias(v)
+    if (l !== undefined && !laneNames.includes(l)) issues.push(`aliases.${k}: no lane '${l}'`)
+  }
+  for (const name of laneNames) {
+    const k = `auto:${name}`
+    if (Object.hasOwn(aliases, k) && aliases[k] !== `lane:${name}`) issues.push(`aliases.${k}: reserved for lane ${name} (lane:${name})`)
+    else aliases[k] = `lane:${name}`
+  }
+
   // rules
-  const vr = validateRules(p.rules, 'rules', opts)
+  const vr = validateRules(p.rules, 'rules', { ...opts, laneNames })
   issues.push(...vr.issues)
   const rules = vr.rules
 
@@ -339,6 +428,7 @@ export function validatePolicy(input: unknown, opts: ValidatePolicyOptions = {})
   }
   if (observeDefaults) policy.observeDefaults = observeDefaults
   if (p.sessionTier === 'root') policy.sessionTier = 'root'
+  if (lanes !== undefined && Object.keys(lanes).length > 0) policy.lanes = lanes
   return policy
 }
 
@@ -360,7 +450,10 @@ export function validateRules(raw: unknown, at0 = 'rules', opts: ValidatePolicyO
     if (typeof r.id !== 'string' || r.id === '') issues.push(`${at}.id: non-empty string required`)
     else if (ruleIds.has(r.id)) issues.push(`${at}.id: duplicate '${r.id}'`)
     else ruleIds.add(r.id)
-    if (!isTier(r.tier)) issues.push(`${at}.tier: must be one of ${TIERS.join('|')}`)
+    if (r.lane !== undefined) {
+      if (r.tier !== undefined) issues.push(`${at}: either tier or lane, not both`)
+      else if (typeof r.lane !== 'string' || !(opts.laneNames ?? []).includes(r.lane)) issues.push(`${at}.lane: no lane '${String(r.lane).slice(0, 40)}'`)
+    } else if (!isTier(r.tier)) issues.push(`${at}.tier: must be one of ${TIERS.join('|')}`)
     const when = r.when ?? {}
     if (!isObj(when)) { issues.push(`${at}.when: object required`); continue }
     for (const k of Object.keys(when)) {
@@ -381,7 +474,8 @@ export function validateRules(raw: unknown, at0 = 'rules', opts: ValidatePolicyO
         issues.push(`${at}.when.${k}: non-empty array of codes (${WHEN_TOKEN_RE.source}) required`)
       }
     }
-    rules.push({ id: String(r.id), when: structuredClone(when) as PolicyRule['when'], tier: isTier(r.tier) ? r.tier : 'standard' })
+    const target: Pick<PolicyRule, 'tier' | 'lane'> = typeof r.lane === 'string' && r.tier === undefined ? { lane: r.lane } : { tier: isTier(r.tier) ? r.tier : 'standard' }
+    rules.push({ id: String(r.id), when: structuredClone(when) as PolicyRule['when'], ...target })
   }
   return { rules, issues }
 }
@@ -394,14 +488,31 @@ export const baseModelId = (id: string): string => id.replace(/^(global|[a-z]{2,
  * different model there is served without the cross-model checks and is attributed the entry's tier, so the console
  * refuses it and the router warns (11-10-console-routing-ux C1). One message per offending entry.
  */
-export function failoverOtherModel(policy: Pick<Policy, 'pools'>): Array<{ dialect: Dialect; index: number; failoverIndex: number; model: string; failover: string }> {
-  const out: Array<{ dialect: Dialect; index: number; failoverIndex: number; model: string; failover: string }> = []
+export function failoverOtherModel(policy: Pick<Policy, 'pools'> & Partial<Pick<Policy, 'lanes'>>): Array<{ dialect: Dialect; index: number; failoverIndex: number; model: string; failover: string; lane?: string }> {
+  const out: Array<{ dialect: Dialect; index: number; failoverIndex: number; model: string; failover: string; lane?: string }> = []
   for (const [d, pool] of Object.entries(policy.pools) as Array<[Dialect, NonNullable<Policy['pools'][Dialect]>]>) {
     pool.models.forEach((e, i) => e.failover?.forEach((f, j) => {
       if (baseModelId(f) !== baseModelId(e.model)) out.push({ dialect: d, index: i, failoverIndex: j, model: e.model, failover: f })
     }))
   }
+  for (const [name, lane] of Object.entries(policy.lanes ?? {})) {
+    for (const [d, list] of Object.entries(lane.models) as Array<[Dialect, LaneEntry[]]>) {
+      list.forEach((e, i) => e.failover?.forEach((f, j) => {
+        if (baseModelId(f) !== baseModelId(e.model)) out.push({ dialect: d, index: i, failoverIndex: j, model: e.model, failover: f, lane: name })
+      }))
+    }
+  }
   return out
+}
+
+/** Every model id a lane may serve (entries and their failover profiles), across dialects or for one. */
+export function laneModelIds(lane: Lane, dialect?: Dialect): string[] {
+  const ids = new Set<string>()
+  for (const [d, list] of Object.entries(lane.models) as Array<[Dialect, LaneEntry[]]>) {
+    if (dialect !== undefined && d !== dialect) continue
+    for (const e of list) { ids.add(e.model); for (const f of e.failover ?? []) ids.add(f) }
+  }
+  return [...ids]
 }
 
 /**
@@ -432,6 +543,14 @@ export function checkPolicyAgainstCatalog(policy: Policy, catalog: PolicyCheckCa
       check(e.model, d, `pools.${d}.models[${i}]`)
       e.failover?.forEach((f, j) => check(f, d, `pools.${d}.models[${i}].failover[${j}]`))
     })
+  }
+  for (const [name, lane] of Object.entries(policy.lanes ?? {})) {
+    for (const [d, list] of Object.entries(lane.models) as Array<[Dialect, LaneEntry[]]>) {
+      list.forEach((e, i) => {
+        check(e.model, d, `lanes.${name}.models.${d}[${i}]`)
+        e.failover?.forEach((f, j) => check(f, d, `lanes.${name}.models.${d}[${i}].failover[${j}]`))
+      })
+    }
   }
   for (const [d, m] of Object.entries(policy.observeDefaults ?? {}) as Array<[Dialect, string]>) check(m, d, `observeDefaults.${d}`)
   // A write TTL the model does not offer would be priced at its default TTL by costOf while warmth

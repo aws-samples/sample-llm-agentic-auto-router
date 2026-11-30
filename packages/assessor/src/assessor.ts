@@ -134,9 +134,12 @@ export function createAssessor(config: AssessorConfig): Assessor {
   for (const r of custom) if (packIds.has(r.id)) throw new Error(`assessor: custom rule ${r.id} collides with a rule of pack ${pack.id}`)
   const customIds: ReadonlySet<string> = new Set(custom.map((r) => r.id))
   // Custom rules as mapping rules: auto (the admin turned an act rule on; an observe rule is "as if on" in the shadow).
-  const asRule = (r: CustomRule): PackRule => ({ id: r.id, tier: r.tier, enabled: true, auto: true, instruction: r.instruction })
-  const servedRules: readonly PackRule[] = [...pack.rules, ...custom.filter((r) => r.state === 'act').map(asRule)]
-  const shadowRules: readonly PackRule[] = [...pack.rules, ...custom.map(asRule)]
+  // Lane rules (ADR 0004) never enter the tier mapping: they name a lane, judged apart (first match in admin order).
+  const tierRules = custom.filter((r): r is CustomRule & { tier: NonNullable<CustomRule['tier']> } => r.tier !== undefined)
+  const laneRules = custom.filter((r): r is CustomRule & { lane: string } => r.lane !== undefined)
+  const asRule = (r: CustomRule & { tier: NonNullable<CustomRule['tier']> }): PackRule => ({ id: r.id, tier: r.tier, enabled: true, auto: true, instruction: r.instruction })
+  const servedRules: readonly PackRule[] = [...pack.rules, ...tierRules.filter((r) => r.state === 'act').map(asRule)]
+  const shadowRules: readonly PackRule[] = [...pack.rules, ...tierRules.map(asRule)]
   const customHashes: Record<string, string> = Object.fromEntries(custom.map((r) => [r.id, ruleHash(r)]))
   // An admin rule's match holds below the confidence threshold (served: act rules; shadow: every rule, "as if on").
   const servedSure: ReadonlySet<string> = new Set(custom.filter((r) => r.state === 'act').map((r) => r.id))
@@ -216,6 +219,10 @@ export function createAssessor(config: AssessorConfig): Assessor {
     const judged = new Set(a.rule_assessments.map((r) => r.rule_id))
     const customMissing = custom.filter((r) => !judged.has(r.id)).map((r) => r.id)
     const mark = m.basis.filter((b) => customIds.has(b)).slice(0, 8)
+    // Lane rules (root lineages only, like every admin rule): a match holds below the threshold, as an act rule's does.
+    const hit = new Set(a.rule_assessments.filter((r) => r.matched).map((r) => r.rule_id))
+    const servedLane = sub ? undefined : laneRules.find((r) => r.state === 'act' && hit.has(r.id))
+    const shadowLane = sub ? undefined : laneRules.find((r) => hit.has(r.id))
     // An act rule in the basis acts by itself: every basis item supports the mapped tier, and the act rule alone would
     // map to it, so a co-supporting pack rule or fact that is not auto-eligible (autoRules 'pack') must not hold it
     // back (same rank as a pack rule, R3). Without act rules in the basis this is the pack's own eligibility.
@@ -234,6 +241,8 @@ export function createAssessor(config: AssessorConfig): Assessor {
       ...(rulesVersion !== undefined ? { rulesVersion, custom: { ...customHashes } } : {}),
       ...(customMissing.length > 0 ? { customMissing } : {}),
       ...(shadow.proposedTier !== undefined && shadow.proposedTier !== m.proposedTier ? { shadowTier: shadow.proposedTier } : {}),
+      ...(servedLane ? { lane: servedLane.lane, laneRule: servedLane.id } : {}),
+      ...(shadowLane && shadowLane.lane !== servedLane?.lane ? { shadowLane: shadowLane.lane, shadowLaneRule: shadowLane.id } : {}),
     }
     const result: AssessorResult = {
       status: 'ok',
@@ -243,6 +252,7 @@ export function createAssessor(config: AssessorConfig): Assessor {
       latencyMs: ms(),
       ...(costUsd !== undefined ? { costUsd } : {}),
       ...(mark.length > 0 ? { mark } : {}),
+      ...(servedLane ? { lane: servedLane.lane } : {}),
     }
     return { result, info: called }
   }

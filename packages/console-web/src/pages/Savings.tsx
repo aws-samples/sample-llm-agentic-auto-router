@@ -123,7 +123,7 @@ export default function Savings() {
       t('usage.export.header', { time: new Date().toISOString(), region: rep.catalog.region, catalogVersion: rep.catalog.version, filters: `${range.from} ${range.to} ${dialect.join(' ')}`.trim() }),
       `baseline=${rep.baseline} view=${view} mode=${rep.mode}${pa ? ` covered=${pa.kpis.requests} total=${pa.total}` : ''}`,
       'N = B - A - X = R - S - X; R = B - A*; S = A - A*',
-      `promptCacheSaving=${rep.promptCacheSaving} otherColdCost=${rep.otherColdCost} cappedRequests=${rep.capped.requests} unmetered=${rep.unmetered.count}`,
+      `promptCacheSaving=${rep.promptCacheSaving} otherColdCost=${rep.otherColdCost} cappedRequests=${rep.capped.requests} unmetered=${rep.unmetered.count}${rep.lanes ? ` laneRequests=${rep.lanes.requests} laneSpendUsd=${rep.lanes.spendUsd}` : ''}`,
     ]
     download(`savings-${rep.baseline}-${range.from}-${range.to}.csv`, toCsv(meta, [groupBy, 'requests', 'A', 'B', 'R', 'S', 'X', 'N', 'rate'], [...b.rows.map((r) => [r.key, r.requests, r.A, r.B, r.R, r.S, r.X, r.N, r.rate]), ['total', b.kpis.requests, b.kpis.A, b.kpis.B, b.kpis.R, b.kpis.S, b.kpis.X, b.kpis.N, b.kpis.rate]]))
   }
@@ -136,7 +136,7 @@ export default function Savings() {
           <ListFilter label={t('usage.filter.dialect')} value={dialect} onChange={setDialect} options={DIALECTS.map((x) => ({ value: x, label: t(`enum.dialect.${x}`) }))} />
         </SpaceBetween>
         <Box variant="small" color="text-body-secondary">{t('savings.baseline.help')} {baseline === 'static' ? t('savings.baseline.static.help') : baseline === 'observe-default' ? t('savings.baseline.observeDefault.help') : ''}</Box>
-        <QueryView q={q} empty={(rep) => rep.kpis.requests === 0 && rep.capped.requests === 0 && <Empty title={t('state.empty.range')} />}>
+        <QueryView q={q} empty={(rep) => rep.kpis.requests === 0 && rep.capped.requests === 0 && !rep.lanes && <Empty title={t('state.empty.range')} />}>
           {(rep) => (
             <SpaceBetween size="l">
               {/* Mandatory captions: always visible, never in a tooltip (4f §4.3). */}
@@ -162,11 +162,17 @@ export default function Savings() {
                   }] : []),
                 ]}
               />
-              <ColumnLayout columns={2}>
+              <ColumnLayout columns={rep.lanes ? 3 : 2}>
                 <Container header={<Header variant="h2" description={t('savings.otherCold.help')}>{t('savings.otherCold')}</Header>}><Box variant="awsui-value-large"><Usd v={rep.otherColdCost} /></Box></Container>
                 <Container header={<Header variant="h2" description={t('savings.capRow.help')}>{t('savings.capRow')}</Header>}>
                   <Box>{t('common.requests', { count: rep.capped.requests })} · A <Usd v={rep.capped.A} /> · B <Usd v={rep.capped.B} /></Box>
                 </Container>
+                {/* ADR 0004: lane traffic has no tier baseline, so it is outside every figure above. */}
+                {rep.lanes && (
+                  <Container data-testid="savings-lanes" header={<Header variant="h2" description={t('lanes.savings.help')}>{t('lanes.savings.title')}</Header>}>
+                    <Box>{t('common.requests', { count: rep.lanes.requests })} · <Usd v={rep.lanes.spendUsd} /></Box>
+                  </Container>
+                )}
               </ColumnLayout>
               <ExpandableSection headerText={t('savings.method')} variant="container">
                 <SpaceBetween size="xs">

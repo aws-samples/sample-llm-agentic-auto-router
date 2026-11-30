@@ -275,11 +275,12 @@ function checkAssessor(a: NonNullable<Settings['assessor']>, catalog: MetaCatalo
   }
 }
 
-/** Same set as the router's allowedModels: catalog ∩ (pool models ∪ failover profiles ∪ observe defaults). */
+/** Same set as the router's allowedModels: catalog ∩ (pool models ∪ failover profiles ∪ observe defaults ∪ lane models). */
 export function allowedModels(policy: Policy, catalog: Pick<MetaCatalog, 'models'>): string[] {
   const known = new Set(catalog.models.map((m) => m.modelId))
   const ids = new Set<string>()
   for (const pool of Object.values(policy.pools)) for (const e of pool?.models ?? []) { ids.add(e.model); for (const f of e.failover ?? []) ids.add(f) }
   for (const m of Object.values(policy.observeDefaults ?? {})) if (m) ids.add(m)
+  for (const lane of Object.values(policy.lanes ?? {})) for (const list of Object.values(lane.models)) for (const e of list ?? []) { ids.add(e.model); for (const f of e.failover ?? []) ids.add(f) }
   return [...ids].filter((id) => known.has(id)).sort()
 }

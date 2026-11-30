@@ -20,9 +20,12 @@ const TIERS = ['fast', 'standard', 'frontier'] as const
 /** Tier → model per client type, so "use Sonnet" can be mapped to the tier that serves it. */
 export type TierModels = Partial<Record<string, Partial<Record<(typeof TIERS)[number], string>>>>
 
+/** ADR 0004: the lanes of the active policy, offered as rule targets (`lane:<name>`). */
+export interface LaneRef { name: string; sealed: boolean }
+
 export interface RulesTranslator {
   readonly model: string
-  translate(text: string, locale: 'en' | 'zh-CN', pools: TierModels, signal: AbortSignal): Promise<TranslateRulesResponse>
+  translate(text: string, locale: 'en' | 'zh-CN', pools: TierModels, signal: AbortSignal, lanes?: readonly LaneRef[]): Promise<TranslateRulesResponse>
 }
 
 export class TranslateError extends Error {
@@ -35,7 +38,17 @@ type Schema = Record<string, unknown>
 const nullable = (s: Schema): Schema => ({ anyOf: [s, { type: 'null' }] })
 const strArr: Schema = { type: 'array', items: { type: 'string' } }
 
-/** Strict-mode schema (every property required, nulls for "not used"), valid for OpenAI json_schema and Claude tools. */
+/**
+ * Strict-mode schema (every property required, nulls for "not used"), valid for OpenAI json_schema and Claude tools.
+ * With lanes (ADR 0004) the target enum also lists `lane:<name>`; without, it is OUTPUT_SCHEMA as before.
+ */
+export function outputSchema(lanes: readonly LaneRef[] = []): Schema {
+  const targets = [...TIERS, ...lanes.map((l) => `lane:${l.name}`)]
+  const s = structuredClone(OUTPUT_SCHEMA) as { properties: Record<string, { items: { properties: Record<string, unknown> } }> }
+  for (const k of ['rules', 'assessorRules']) (s.properties[k] as { items: { properties: Record<string, unknown> } }).items.properties.tier = { type: 'string', enum: targets }
+  return s as unknown as Schema
+}
+
 export const OUTPUT_SCHEMA: Schema = {
   type: 'object', additionalProperties: false, required: ['rules', 'assessorRules', 'unsupported'],
   properties: {
@@ -115,10 +128,20 @@ What neither rules nor assessor rules can express goes to "unsupported", quoting
 
 Never invent conditions. Several independent requirements become several rules, in the order the sentence gives them. Put the narrower rule first when one rule would hide another.`
 
-function userPrompt(text: string, locale: 'en' | 'zh-CN', pools: TierModels): string {
+function userPrompt(text: string, locale: 'en' | 'zh-CN', pools: TierModels, lanes: readonly LaneRef[] = []): string {
   const rows = Object.entries(pools).map(([dialect, t]) => `- ${dialect}: ${TIERS.map((x) => `${x}=${t?.[x] ?? '(not used)'}`).join(', ')}`)
+  // ADR 0004: lanes are offered only when the policy has some (the prompt is unchanged otherwise).
+  const laneRows = lanes.length === 0 ? [] : ['', 'Lanes (named routes beside the tiers; "lane:<name>" as the tier value sends matching requests into that lane;'
+    + ' use one only when the sentence names the lane or clearly asks for its route):', ...lanes.map((l) => `- lane:${l.name}`)]
   return [`Administrator's language: ${locale === 'zh-CN' ? 'Simplified Chinese' : 'English'}.`,
-    'Models per tier:', ...(rows.length ? rows : ['- (no pools)']), '', 'Sentence:', text].join('\n')
+    'Models per tier:', ...(rows.length ? rows : ['- (no pools)']), ...laneRows, '', 'Sentence:', text].join('\n')
+}
+
+/** A model's target value as a rule target: a tier, else a lane of `lanes` (`lane:<name>`), else undefined. */
+function targetOf(v: unknown, lanes: readonly LaneRef[]): { tier: string } | { lane: string } | undefined {
+  if (typeof v !== 'string') return undefined
+  if (v.startsWith('lane:')) return lanes.some((l) => l.name === v.slice(5)) ? { lane: v.slice(5) } : undefined
+  return { tier: v }
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -133,7 +156,8 @@ const oneLine = (s: string): string => s.replace(/[\u0000-\u0008\u000b-\u001f\u0
 const int = (v: unknown): number | undefined => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : undefined)
 
 /** Model JSON → validated rules and assessor rules, everything else as unsupported (exported for tests). */
-export function shapeAnswer(raw: unknown): Pick<TranslateRulesResponse, 'rules' | 'unsupported'> & { assessorRules: TranslatedAssessorRule[] } {
+export function shapeAnswer(raw: unknown, lanes: readonly LaneRef[] = []): Pick<TranslateRulesResponse, 'rules' | 'unsupported' | 'sealedLaneRule'> & { assessorRules: TranslatedAssessorRule[] } {
+  const laneNames = lanes.map((l) => l.name)
   const unsupported: TranslateRulesResponse['unsupported'] = []
   const o = isObj(raw) ? raw : {}
   for (const u of Array.isArray(o.unsupported) ? o.unsupported : []) {
@@ -154,8 +178,9 @@ export function shapeAnswer(raw: unknown): Pick<TranslateRulesResponse, 'rules' 
     for (const k of ['requestedModel', 'agentId'] as const) { const v = strs(w[k]); if (v) when[k] = v }
     // Client-sent tokens as sent; core validates their shape (a bad one makes the rule invalid).
     for (const k of ['permissionMode', 'effort'] as const) { const v = strs(w[k]); if (v) when[k] = v }
-    const candidate = { id: `nl-${rules.length + 1}`, when, tier: isObj(r) ? r.tier : undefined }
-    const v = validateRules([candidate])
+    const target = targetOf(isObj(r) ? r.tier : undefined, lanes)
+    const candidate = { id: `nl-${rules.length + 1}`, when, ...(target ?? { tier: undefined }) }
+    const v = validateRules([candidate], 'rules', { laneNames })
     const never = min !== undefined && max !== undefined && min > max
     if (v.issues.length > 0 || never || Object.keys(when).length === 0) {
       // A rule with no condition would move every request: that is the default tier's job, not a rule's.
@@ -169,13 +194,16 @@ export function shapeAnswer(raw: unknown): Pick<TranslateRulesResponse, 'rules' 
   for (const r of Array.isArray(o.assessorRules) ? o.assessorRules : []) {
     const source = isObj(r) && typeof r.source === 'string' ? cut(r.source) : ''
     const instruction = isObj(r) && typeof r.instruction === 'string' ? oneLine(r.instruction) : ''
-    const tier = isObj(r) ? r.tier : undefined
+    const target = targetOf(isObj(r) ? r.tier : undefined, lanes) ?? { tier: undefined }
     const ok = instruction.length <= CUSTOM_RULE_INSTRUCTION_CHARS && assessorRules.length < MAX_TRANSLATED_ASSESSOR_RULES
-      && validateCustomRules([{ id: 'x-nl', tier, instruction, state: 'observe' }]).ok
+      && validateCustomRules([{ id: 'x-nl', ...target, instruction, state: 'observe' }]).ok
     if (!ok) { unsupported.push({ text: source || '—', reason: 'invalid' }); continue }
-    assessorRules.push({ source, tier: tier as TranslatedAssessorRule['tier'], instruction })
+    assessorRules.push({ source, ...(target as Pick<TranslatedAssessorRule, 'tier' | 'lane'>), instruction })
   }
-  return { rules, assessorRules, unsupported: unsupported.slice(0, MAX_UNSUPPORTED) }
+  // ADR 0004: a rule into a sealed lane is best effort, never the compliance boundary (that is a member binding).
+  const sealed = new Set(lanes.filter((l) => l.sealed).map((l) => l.name))
+  const sealedLaneRule = [...rules, ...assessorRules].some((r) => r.lane !== undefined && sealed.has(r.lane))
+  return { rules, assessorRules, unsupported: unsupported.slice(0, MAX_UNSUPPORTED), ...(sealedLaneRule ? { sealedLaneRule: true as const } : {}) }
 }
 
 export function createRulesTranslator(o: { model: string; catalog: PriceCatalog; transport: Transport; now?: () => number }): RulesTranslator {
@@ -185,11 +213,11 @@ export function createRulesTranslator(o: { model: string; catalog: PriceCatalog;
   const now = o.now ?? (() => performance.now())
   return {
     model: o.model,
-    async translate(text, locale, pools, signal) {
+    async translate(text, locale, pools, signal, lanes = []) {
       const t0 = now()
       // The model's service tier as the assessor sends it (a flex-only model answers 429 without it).
       const req = withServiceTier(adapter.buildRequest({
-        model: o.model, system: SYSTEM_PROMPT, user: userPrompt(text, locale, pools), schema: OUTPUT_SCHEMA as unknown as JsonSchema,
+        model: o.model, system: SYSTEM_PROMPT, user: userPrompt(text, locale, pools, lanes), schema: (lanes.length ? outputSchema(lanes) : OUTPUT_SCHEMA) as unknown as JsonSchema,
         cfg: { maxOutputTokens: 4000, reasoningEffort: price.family === 'gpt' ? 'low' : null, cache: false, packVersion: 'rules-translate/v1' },
       }), adapter.dialect, price)
       let res
@@ -205,7 +233,7 @@ export function createRulesTranslator(o: { model: string; catalog: PriceCatalog;
       if (!parsed.ok) throw new TranslateError(parsed.reason.split(':', 1)[0] ?? 'parse')
       let costUsd = 0
       try { costUsd = costOf(normalizeUsage(adapter.dialect, body), price, servedServiceTier(body, req.body)).total } catch { /* no usage block: cost unknown, 0 */ }
-      return { ...shapeAnswer(parsed.raw), model: o.model, costUsd, latencyMs: Math.max(0, Math.round(now() - t0)) }
+      return { ...shapeAnswer(parsed.raw, lanes), model: o.model, costUsd, latencyMs: Math.max(0, Math.round(now() - t0)) }
     },
   }
 }

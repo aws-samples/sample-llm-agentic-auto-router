@@ -1,5 +1,5 @@
 // Decision reason parsing (pure; part of `@auto-router/core/policy`). A reason is
-// `[<prefix>: ]<code>: <text>; family=<f> est=<n>[; gate-fallback[:current|:cheapest]][; access-cap:<max>:<from>][; strip:<tag>]...`.
+// `[<prefix>: ]<code>: <text>; family=<f> est=<n>[; lane:<name>][; gate-fallback[:current|:cheapest]][; access-cap:<max>:<from>][; strip:<tag>]...`.
 // The code and the keys are the contract; the free text is not (consumers must not parse it).
 import { TIERS, type Tier } from './policy.ts'
 
@@ -18,6 +18,10 @@ export interface ParsedReason {
   accessCapFrom?: Tier
   /** Task 11-20: the move went up through portability 'strip-upgrade'; the state tag whose items the router drops. */
   strip?: string
+  /** ADR 0004: the decision was made inside this lane (`; lane:<name>`). */
+  lane?: string
+  /** ADR 0004: a lane that is not sealed could not serve the request, so the pool did (`; lane-fallback:<name>`). */
+  laneFallback?: string
 }
 
 const PREFIXES: readonly ReasonPrefix[] = ['observe-default', 'observe-hold']
@@ -35,6 +39,10 @@ export function parseReason(reason: string): ParsedReason {
     if (part === 'gate-fallback' || part === 'gate-fallback:current' || part === 'gate-fallback:cheapest') out.gate = part
     const st = /^strip:([a-z][a-z-]{0,63})$/.exec(part)
     if (st) out.strip = st[1] as string
+    const ln = /^lane:([a-z][a-z0-9-]{0,23})$/.exec(part)
+    if (ln) out.lane = ln[1] as string
+    const lf = /^lane-fallback:([a-z][a-z0-9-]{0,23})$/.exec(part)
+    if (lf) out.laneFallback = lf[1] as string
     const c = /^access-cap:(\w+)(?::(\w+))?$/.exec(part)
     if (c && (TIERS as readonly string[]).includes(c[1] as string)) {
       out.accessCap = c[1] as Tier

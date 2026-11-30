@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildRule } from './RulesCard.tsx'
+import { buildRule } from './rule-build.ts'
 
 describe('buildRule: client-sent conditions', () => {
   it('lists of core tokens; a malformed one is a token error, an empty one a list error', () => {

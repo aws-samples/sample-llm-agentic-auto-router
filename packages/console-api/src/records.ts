@@ -87,6 +87,7 @@ export function summaryOf(r: StoredRecord, caller?: CallerRef): RecordSummary {
     promptTokens: num(u?.promptTokens), outputTokens: num(u?.outputTokens), costUsd: usd(cost?.a), hitRate: num(r.hitRate),
     errorCode: failed ? s(r.reason) : undefined,
     sideCall: r.sideCall === 'thread-title' ? ('thread-title' as const) : undefined,
+    lane: typeof r.lane === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(r.lane) ? r.lane : undefined,
     flags,
     bar: u ? { read: num(u.cacheReadTokens) ?? 0, write: Object.values(writes ?? {}).reduce<number>((x, y) => x + (num(y) ?? 0), 0), uncached: num(u.uncachedInputTokens) ?? 0 } : undefined,
   })
@@ -156,6 +157,7 @@ export function recordFilter(q: Omit<RecordQuery, 'from' | 'to' | 'cursor' | 'li
   if (q.point) preds.push((r) => q.point!.includes(d(r)?.point as never))
   if (q.model) preds.push((r) => q.model!.includes(r.servedModel as string))
   if (q.tier) preds.push((r) => q.tier!.includes(r.servedTier as never))
+  if (q.lane) preds.push((r) => typeof r.lane === 'string' && q.lane!.includes(r.lane))
   if (q.status) preds.push((r) => q.status!.includes(statusClass(r)))
   if (q.mode) preds.push((r) => d(r)?.mode === q.mode)
   if (q.assessor !== undefined) preds.push((r) => (r.assessor !== undefined) === q.assessor)

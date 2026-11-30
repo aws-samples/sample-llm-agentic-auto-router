@@ -41,7 +41,7 @@ import Versions from './admin/Versions.tsx'
 // The mocks run as child processes on loopback (their file lookups need a Node environment, not jsdom): the default
 // one, one whose deploy defaults (config/baked.json) are unreadable, and one with a router task reporting other settings.
 interface Mock { child?: ChildProcess; apiUrl: string; idpUrl: string }
-const mocks: Record<'default' | 'unknown' | 'mismatch' | 'routing', Mock> = { default: { apiUrl: '', idpUrl: '' }, unknown: { apiUrl: '', idpUrl: '' }, mismatch: { apiUrl: '', idpUrl: '' }, routing: { apiUrl: '', idpUrl: '' } }
+const mocks: Record<'default' | 'unknown' | 'mismatch' | 'routing' | 'lanes', Mock> = { default: { apiUrl: '', idpUrl: '' }, unknown: { apiUrl: '', idpUrl: '' }, mismatch: { apiUrl: '', idpUrl: '' }, routing: { apiUrl: '', idpUrl: '' }, lanes: { apiUrl: '', idpUrl: '' } }
 const APP = 'http://127.0.0.1:5998'
 const CLIENT = 'console-mock-client'
 
@@ -70,6 +70,8 @@ beforeAll(async () => {
     startMock(mocks.mismatch, { MOCK_REPORTED_MISMATCH: '1', MOCK_KEYS: 'task-without-keys' }),
     // The live v11 routing document as the active version (task 11-10-console-routing-form).
     startMock(mocks.routing, { MOCK_ROUTING: 'v11' }),
+    // Lanes (ADR 0004): hr (sealed) and research, identity require, Mia bound to hr.
+    startMock(mocks.lanes, { MOCK_LANES: '1' }),
   ])
 }, 60_000)
 afterAll(() => { for (const m of Object.values(mocks)) m.child?.kill('SIGTERM') })
@@ -150,6 +152,33 @@ describe.each(['en', 'zh-CN'] as Locale[])('pages in %s', (locale) => {
       expect(screen.queryByTestId('state-error')).toBeNull()
     })
   }
+})
+
+describe.each(['en', 'zh-CN'] as Locale[])('lanes (ADR 0004, %s)', (locale) => {
+  it('a bound member sees her lane and its models instead of the pools', async () => {
+    const t = createTranslator(locale, await loadMessages(locale))
+    await renderPage(GetStarted, { locale, sub: 'u-mia', groups: ['member'], mock: 'lanes' })
+    const box = await screen.findByTestId('lane-binding', {}, { timeout: 8000 })
+    expect(box.textContent).toContain(t('lanes.me.bound', { name: 'hr' }))
+    expect(screen.getByText(shortModel('global.anthropic.claude-sonnet-5-5'))).toBeTruthy()
+    expect(screen.getAllByText(t('lanes.me.noModel')).length).toBe(2)
+  })
+
+  it('savings report lane traffic apart; members list the binding; the routing page shows the lanes', async () => {
+    const t = createTranslator(locale, await loadMessages(locale))
+    await renderPage(Savings, { locale, sub: 'u-admin', groups: ['admin'], mock: 'lanes' })
+    expect((await screen.findByTestId('savings-lanes', {}, { timeout: 8000 })).textContent).toContain(t('lanes.savings.title'))
+    cleanup()
+    await renderPage(Members, { locale, sub: 'u-admin', groups: ['admin'], admin: true, mock: 'lanes' })
+    await waitFor(() => expect(screen.getAllByText(t('lanes.badge', { name: 'hr' })).length).toBe(1), { timeout: 8000 })
+    cleanup()
+    await renderPage(Policy, { locale, sub: 'u-admin', groups: ['admin'], admin: true, mock: 'lanes' })
+    const card = await screen.findByTestId('lanes-card', {}, { timeout: 8000 })
+    expect(within(card).getByTestId('lane-hr')).toBeTruthy()
+    expect(within(card).getByTestId('lane-research')).toBeTruthy()
+    // the policy rule into research (not sealed) has no note; the admin rule into hr (sealed) has the best-effort note
+    expect(screen.getAllByTestId('lane-best-effort').length).toBeGreaterThan(0)
+  })
 })
 
 describe('providers page', () => {

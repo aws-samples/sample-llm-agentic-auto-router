@@ -26,6 +26,13 @@ const DAY_S = 86_400
 const ID_RE = /^[A-Za-z0-9_.:+@-]{1,128}$/
 
 /** s2xx | s3xx | s4xx | s5xx | s499 (client closed), for the model/error lines (rejected lines: rej*). */
+const LANE_RE = /^[a-z][a-z0-9-]{0,23}$/
+/** The lane of a line: the decision's (where it was served), else the caller's binding; codes only. */
+export function laneOf(line: RouterLine): string | undefined {
+  const n = line.decision?.lane?.name ?? line.lane
+  return typeof n === 'string' && LANE_RE.test(n) ? n : undefined
+}
+
 export function statusClass(status: number): string {
   if (status === 499) return 's499'
   const c = Math.floor(status / 100)
@@ -86,6 +93,8 @@ export function counters(line: RouterLine, f: LineFigures): Record<string, numbe
     add('bound', f.bound)
   }
   if (f.excluded) add(`ex_${f.excluded}`, 1)
+  // ADR 0004: spend served in lanes, apart from the tier savings set (its A is in `spend` too).
+  if (f.excluded === 'lane') add('laneSpend', f.a)
   if (f.costMismatch) add('costMismatch', 1)
   add('cnet', f.cNet)
   add('cold', f.coldOther)
@@ -169,7 +178,9 @@ export function buildRequest(line: RouterLine, f: LineFigures, resolved: Resolve
   const principal = principalKey(line.principal)
   const routable = f.routable && f.baselines.static?.b !== undefined
   const baseTier = routable ? (f.baselines.static?.tier ?? '-') : '-'
-  const cell = `${safe(line.dialect)}#${safe(line.servedModel)}#${baseTier}`
+  // ADR 0004: a line served in a lane carries the lane as a 4th segment (absent otherwise: cells as before).
+  const servedLane = line.decision?.lane !== undefined ? laneOf(line) : undefined
+  const cell = `${safe(line.dialect)}#${safe(line.servedModel)}#${baseTier}${servedLane ? `#${servedLane}` : ''}`
   const c = counters(line, f)
   const rollTtl = t.epochS + ROLLUP_TTL_DAYS * DAY_S
   const servedTier = servedTierOf(line, policy, catalog)
@@ -240,6 +251,8 @@ function recordFields(line: RouterLine, f: LineFigures, resolved: ResolvedConfig
     upstreamError: typeof line.upstreamError === 'string' && /^[A-Za-z][A-Za-z0-9_.:-]{0,59}$/.test(line.upstreamError) ? line.upstreamError : undefined,
     reason: line.reason, clientAborted: line.clientAborted, compactionRequest: line.compactionRequest === true ? true : undefined,
     sideCall: line.sideCall === 'thread-title' ? line.sideCall : undefined,
+    // ADR 0004: the lane the request was served in (else the caller's binding, e.g. on a refusal); a code only.
+    lane: laneOf(line),
     bodyReadMs: line.bodyReadMs, overheadMs: line.overheadMs, decideMs: line.decideMs, upstreamTtfbMs: line.upstreamTtfbMs,
     durationMs: line.durationMs,
   }
@@ -255,7 +268,9 @@ function recordFields(line: RouterLine, f: LineFigures, resolved: ResolvedConfig
       tier: a.tier, proposedTier: a.proposedTier, confidence: a.confidence, basis: a.basis, outcome: a.outcome,
       matched: Array.isArray(a.matched) ? a.matched : undefined, facts: a.facts && typeof a.facts === 'object' ? a.facts : undefined,
       guard: a.guard, applied: a.applied, latencyMs: a.latencyMs, status: a.status, mode: a.mode, cached: a.cached, deferred: a.deferred === true ? true : undefined,
-      held: a.held === true ? true : undefined, packVersion: a.packVersion, costNano: f.x || undefined, threshold: resolved?.assessorThreshold }
+      held: a.held === true ? true : undefined, packVersion: a.packVersion, costNano: f.x || undefined, threshold: resolved?.assessorThreshold,
+      lane: typeof a.lane === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(a.lane) ? a.lane : undefined,
+      shadowLane: typeof a.shadowLane === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(a.shadowLane) ? a.shadowLane : undefined }
   }
   // Assessor hold tiers (task B3): the deploy's holdTiers on every consultation; [] is kept (no tier may hold).
   const holdTiers = tierList(a?.holdTiers)

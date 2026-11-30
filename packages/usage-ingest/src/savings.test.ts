@@ -4,6 +4,7 @@ import { validatePolicy } from '@auto-router/core'
 import { costOf, findModel, validateCatalog, type ModelPrice, type PriceCatalog } from '@auto-router/pricing'
 import { F1, F2, F3, F4, F5, F6, fxAuto, fxCatalog, fxPolicies } from './__fixtures__/fx.ts'
 import { askedTier, coldAdj, isAccessCapped, lineFigures, modelForTier, reasonCode, reshape, warmAdj, type LineFigures } from './savings.ts'
+import { counters, laneOf } from './records.ts'
 import type { RouterLine } from './types.ts'
 
 const fig = (l: RouterLine): LineFigures => lineFigures(l, l.decision ? fxPolicies[l.decision.policyVersion] : undefined, fxCatalog)
@@ -161,6 +162,17 @@ describe('building blocks', () => {
     expect([capped.excluded, capped.routable, capped.baselines.static?.b]).toEqual(['access-cap', false, 59_750_000])
   })
 
+  it('lines served in a lane (ADR 0004) leave the savings set; their spend is counted apart', () => {
+    const inLane = { ...F1[0]!, reqId: 'x3', lane: 'hr', decision: { ...F1[0]!.decision!, lane: { name: 'hr', sealed: true, source: 'binding' } } }
+    const f = fig(inLane)
+    expect([f.excluded, f.routable, f.priced]).toEqual(['lane', false, true])
+    const c = counters(inLane, f)
+    expect([c.ex_lane, c.laneSpend, c.spend]).toEqual([1, f.a, f.a])
+    expect(laneOf(inLane)).toBe('hr')
+    expect(laneOf({ ...F1[0]!, lane: 'Not A Code' })).toBeUndefined()
+    expect(laneOf(F1[0]!)).toBeUndefined()
+  })
+
   it('a baseline whose context window is too small is excluded for that baseline only', () => {
     const small = { ...fxCatalog, models: fxCatalog.models.map((m) => (m.modelId === 'fx.frontier' ? { ...m, contextWindow: 10_000 } : m)) }
     const f = lineFigures(F1[0]!, fxAuto, small)
@@ -202,5 +214,13 @@ describe('service tier (task 11-17-bedrock-service-tier)', () => {
     expect(f.a).toBe(14_937_500)
     // A flex line priced at the base price by an older router is a cost mismatch here.
     expect(lineFigures({ ...F1[0]!, serviceTier: 'flex' }, fxAuto, tiered).costMismatch).toBe(true)
+  })
+})
+
+describe('router features on state items (ADR 0004, R1)', () => {
+  it('a config line\'s features reach the C#state item', async () => {
+    const { buildState } = await import('./records.ts')
+    const item = buildState({ ts: '2026-11-30T10:00:00.000Z', kind: 'config', source: 'state', outcome: 'active', features: ['lanes'] } as never, 'task-1')
+    expect(item.features).toEqual(['lanes'])
   })
 })

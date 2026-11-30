@@ -21,10 +21,11 @@ import { useFlash } from '../../app/flash.tsx'
 import { CodeBlock } from '../../components/blocks.tsx'
 import { DeliveryBanner } from '../../components/delivery.tsx'
 import { Empty, QueryView } from '../../components/states.tsx'
-import { Mono, Time } from '../../components/values.tsx'
+import { LaneBadge, Mono, Time } from '../../components/values.tsx'
 import { useI18n } from '../../i18n/I18n.tsx'
 import { budgetOf, capOf, draftOf, LimitsForm, type LimitsDraft } from './limits.tsx'
-import { ConfirmModal } from './Members.tsx'
+import { lanePatch } from './lane-binding.tsx'
+import { ConfirmModal, memberErrorKey } from './Members.tsx'
 
 type Dialog = { kind: 'create' } | { kind: 'limits'; c: ServiceClient } | { kind: 'confirm'; c: ServiceClient; action: 'rotate-secret' | 'disable' | 'delete' }
 
@@ -62,6 +63,7 @@ export default function Clients() {
               { id: 'scope', header: t('clients.col.scope'), cell: (c) => <Mono>{c.scope}</Mono> },
               { id: 'budget', header: t('clients.col.budget'), cell: (c) => (c.budget ? f.usd(c.budget.monthlyUsd) : t('budget.none')) },
               { id: 'cap', header: t('clients.col.cap'), cell: (c) => (c.tierLimit?.maxTier ? t(`enum.tier.${c.tierLimit.maxTier}`) : t('access.none')) },
+              { id: 'lane', header: t('lanes.col.lane'), cell: (c) => (c.lane ? <LaneBadge lane={c.lane} /> : '—') },
               {
                 id: 'actions', header: t('common.details'), cell: (c) => (
                   <ButtonDropdown variant="inline-icon" expandToViewport ariaLabel={`${t('common.details')}: ${c.name}`}
@@ -110,7 +112,7 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
         <Button variant="link" onClick={onClose}>{t('common.cancel')}</Button>
         <Button variant="primary" disabled={!nameOk || budget === undefined} loading={create.isPending} onClick={() => {
           const cap = capOf(limits)
-          create.mutate({ name, ...(description ? { description } : {}), ...(budget ? { budget } : {}), ...(cap ? { tierLimit: cap } : {}) }, { onSuccess: onCreated, onError: () => setError(t('state.error.title')) })
+          create.mutate({ name, ...(description ? { description } : {}), ...(budget ? { budget } : {}), ...(cap ? { tierLimit: cap } : {}), ...(limits.lane ? { lane: limits.lane } : {}) }, { onSuccess: onCreated, onError: (e) => { const k = memberErrorKey(e); setError(t(k.key, k.values)) } })
         }}>{t('clients.create')}</Button>
       </SpaceBetween></Box>}>
       <SpaceBetween size="m">
@@ -153,11 +155,13 @@ function ClientLimitsModal({ c, onClose }: { c: ServiceClient; onClose: () => vo
   const { t } = useI18n()
   const flash = useFlash()
   const patch = usePatchClient()
-  const [d, setD] = useState<LimitsDraft>(draftOf(c.budget, c.tierLimit))
+  const [d, setD] = useState<LimitsDraft>(draftOf(c.budget, c.tierLimit, c.lane))
+  const [error, setError] = useState<string | undefined>()
   const budget = budgetOf(d)
+  const lane = lanePatch(d.lane, c.lane)
   return (
     <ConfirmModal title={`${t('budget.title')} / ${t('access.title')}: ${c.name}`} loading={patch.isPending} onClose={onClose}
-      onConfirm={() => { if (budget !== undefined) patch.mutate({ id: c.id, patch: { budget, tierLimit: capOf(d) } }, { onSuccess: () => { flash.push({ type: 'success', content: t('settings.saved') }); onClose() }, onError: () => flash.push({ type: 'error', content: t('state.error.title') }) }) }}
-      body={<SpaceBetween size="s"><Box color="text-body-secondary">{t('access.help')}</Box><LimitsForm d={d} onChange={setD} /></SpaceBetween>} />
+      onConfirm={() => { if (budget !== undefined) patch.mutate({ id: c.id, patch: { budget, tierLimit: capOf(d), ...(lane !== undefined ? { lane } : {}) } }, { onSuccess: () => { flash.push({ type: 'success', content: t('settings.saved') }); onClose() }, onError: (e) => { const k = memberErrorKey(e); setError(t(k.key, k.values)) } }) }}
+      body={<SpaceBetween size="s">{error && <Alert type="error" data-testid="limits-error">{error}</Alert>}<Box color="text-body-secondary">{t('access.help')}</Box><LimitsForm d={d} onChange={setD} boundTo={c.lane} /></SpaceBetween>} />
   )
 }

@@ -53,7 +53,9 @@ function keyOf(s: StoredRecord, dim: UsageDimension): string {
   const d = s.detail
   switch (dim) {
     case 'model': return d.servedModel ?? '—'
-    case 'tier': return d.tier ?? '—'
+    // ADR 0004 (console-api report.ts): lanes are not tiers; a lane row stands apart in the tier view.
+    case 'tier': return d.lane !== undefined && d.servedModel !== undefined ? `lane:${d.lane}` : d.tier ?? '—'
+    case 'lane': return d.lane !== undefined && d.servedModel !== undefined ? d.lane : '-'
     case 'dialect': return d.dialect ?? '—'
     case 'day': return dayOf(d.ts)
     case 'caller': return s.p
@@ -191,9 +193,12 @@ export function savingsReport(db: MockDb, principal: PrincipalKey | undefined, q
     cache += s.sv.Cnet
     if (s.sv.capped) { capped.requests++; capped.A += s.sv.A; capped.B += s.sv.B[baseline] }
   }
+  // ADR 0004: requests served in lanes carry no savings terms (no tier baseline prices a lane); reported on their own.
+  const inLanes = rs.filter((s) => s.detail.lane !== undefined && s.detail.servedModel !== undefined)
+  const lanes = inLanes.length ? { requests: inLanes.length, spendUsd: inLanes.reduce((a, s) => a + (s.detail.costUsd ?? 0), 0) } : undefined
   const out: SavingsReport = {
     ...actual, range: { from: q.from, to: q.to }, catalog: { region: db.catalog.region, version: db.catalog.version }, baseline, mode,
-    promptCacheSaving: cache, otherColdCost: otherCold, capped, unmetered,
+    promptCacheSaving: cache, otherColdCost: otherCold, capped, ...(lanes ? { lanes } : {}), unmetered,
   }
   const obs = rs.filter((s) => s.detail.mode === 'observe' && s.sv?.projected)
   if (obs.length > 0) {
@@ -217,7 +222,7 @@ export function savingsReport(db: MockDb, principal: PrincipalKey | undefined, q
 export function summaryOf(s: StoredRecord, admin: boolean): RecordSummary {
   const d = s.detail
   const out: RecordSummary = { ts: d.ts, reqId: d.reqId, kind: d.kind, status: d.status, flags: { ...d.flags } }
-  for (const k of ['session', 'lineage', 'dialect', 'requested', 'action', 'point', 'mode', 'servedModel', 'tier', 'wouldChoose', 'promptTokens', 'outputTokens', 'costUsd', 'hitRate', 'errorCode', 'bar'] as const) {
+  for (const k of ['session', 'lineage', 'dialect', 'requested', 'action', 'point', 'mode', 'servedModel', 'tier', 'wouldChoose', 'promptTokens', 'outputTokens', 'costUsd', 'hitRate', 'errorCode', 'lane', 'bar'] as const) {
     if (d[k] !== undefined) (out as unknown as Record<string, unknown>)[k] = d[k]
   }
   if (admin) out.caller = d.caller ?? { key: 'none', kind: 'none' }
@@ -235,6 +240,7 @@ export function filterRecords(rs: StoredRecord[], q: RecordQuery): StoredRecord[
     if (q.point && !q.point.includes(d.point as never)) return false
     if (q.model && !q.model.includes(d.servedModel ?? '')) return false
     if (q.tier && !q.tier.includes(d.tier as Tier)) return false
+    if (q.lane && !(d.lane !== undefined && q.lane.includes(d.lane))) return false
     if (q.status && !q.status.includes(statusClass(d.status))) return false
     if (q.mode && d.mode !== q.mode) return false
     if (q.assessor !== undefined && (d.flags.assessor !== undefined) !== q.assessor) return false

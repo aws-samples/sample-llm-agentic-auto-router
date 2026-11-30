@@ -19,7 +19,7 @@ import { useProfile, useSignOutEverywhere } from '../api/hooks.ts'
 import { useFlash } from '../app/flash.tsx'
 import { useAuth } from '../auth/AuthContext.tsx'
 import { CALLBACK_PATH } from '../auth/user-manager.ts'
-import { Pii } from '../components/values.tsx'
+import { LaneBadge, Pii } from '../components/values.tsx'
 import { useI18n } from '../i18n/I18n.tsx'
 import { LOCALES, type Locale } from '../i18n/locale.ts'
 import { usePrefs, type DensityPref, type Theme, type TimeDisplay } from '../prefs/prefs.tsx'
@@ -53,7 +53,8 @@ export default function Settings() {
                     { label: t('members.col.email'), value: p?.email ? <Pii kind="self-email">{p.email}</Pii> : '—' },
                     { label: t('members.col.role'), value: p ? t(`app.role.${p.role}`) : '—' },
                     { label: t('settings.myBudget'), value: p?.budget ? t('overview.budget.used', { spent: f.usd(p.budget.spentUsd), budget: f.usd(p.budget.monthlyUsd) }) : t('budget.none') },
-                    { label: t('access.title'), value: p?.tierLimit?.maxTier ? t(`enum.tier.${p.tierLimit.maxTier}`) : t('access.none') },
+                    // ADR 0004: a bound caller is served in its lane; tier limits do not apply there.
+                    p?.lane ? { label: t('lanes.col.lane'), value: <LaneBadge lane={p.lane.name} sealed /> } : { label: t('access.title'), value: p?.tierLimit?.maxTier ? t(`enum.tier.${p.tierLimit.maxTier}`) : t('access.none') },
                   ]} />
                 </Container>
                 <Container header={<Header variant="h2">{t('ext.settings.preferences')}</Header>}>

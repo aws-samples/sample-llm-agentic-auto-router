@@ -9,7 +9,12 @@ export type CustomRuleState = 'observe' | 'act'
 export interface CustomRule {
   /** `x-<slug>`: pack rule ids never start with `x-` (validatePack), so the two cannot collide. */
   id: string
-  tier: Tier
+  /**
+   * Exactly one of `tier` and `lane`. ADR 0004: a lane rule sends matching conversations into that lane (best effort:
+   * content judging is never a compliance boundary; bindings are). The router checks the lane against the policy.
+   */
+  tier?: Tier
+  lane?: string
   /** Single line, 1–600 chars after trim (same bound as a pack rule's instruction). */
   instruction: string
   state: CustomRuleState
@@ -19,15 +24,20 @@ export const CUSTOM_RULE_LIMITS = { idPattern: /^x-[a-z0-9-]{1,38}$/, maxRules: 
 
 const CUSTOM_TIERS: readonly string[] = ['fast', 'standard', 'frontier']
 const STATES: readonly string[] = ['observe', 'act']
-const KEYS: readonly string[] = ['id', 'tier', 'instruction', 'state']
+const KEYS: readonly string[] = ['id', 'tier', 'lane', 'instruction', 'state']
+/** A lane name (copy of core's LANE_NAME_RE and reserved names: this file imports no values; custom.test.ts compares them). */
+export const CUSTOM_LANE_RE = /^[a-z][a-z0-9-]{0,23}$/
+const RESERVED_LANES: readonly string[] = ['fast', 'standard', 'frontier', 'default']
+const isLane = (v: unknown): v is string => typeof v === 'string' && CUSTOM_LANE_RE.test(v) && !RESERVED_LANES.includes(v)
 
 export type CustomRulesResult = { ok: true; value: CustomRule[] } | { ok: false; issues: string[] }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 /**
- * Validates a `customRules` list: an array of at most CUSTOM_RULE_LIMITS.maxRules entries with exactly the keys id, tier,
- * instruction and state, distinct ids matching the pattern, a single-line instruction. Returns trimmed copies in order.
+ * Validates a `customRules` list: an array of at most CUSTOM_RULE_LIMITS.maxRules entries with the keys id, tier or lane
+ * (exactly one), instruction and state, distinct ids matching the pattern, a single-line instruction. Returns trimmed
+ * copies in order.
  */
 export function validateCustomRules(raw: unknown): CustomRulesResult {
   const { idPattern, maxRules, instructionChars } = CUSTOM_RULE_LIMITS
@@ -43,14 +53,17 @@ export function validateCustomRules(raw: unknown): CustomRulesResult {
     if (typeof r.id !== 'string' || !idPattern.test(r.id)) issues.push(`${at}.id: must match ${String(idPattern)}`)
     else if (ids.has(r.id)) issues.push(`${at}.id: duplicate ${r.id}`)
     else ids.add(r.id)
-    if (typeof r.tier !== 'string' || !CUSTOM_TIERS.includes(r.tier)) issues.push(`${at}.tier: one of ${CUSTOM_TIERS.join('|')}`)
+    if (r.lane !== undefined) {
+      if (r.tier !== undefined) issues.push(`${at}: either tier or lane, not both`)
+      else if (!isLane(r.lane)) issues.push(`${at}.lane: a lane name (${CUSTOM_LANE_RE.source}) required`)
+    } else if (typeof r.tier !== 'string' || !CUSTOM_TIERS.includes(r.tier)) issues.push(`${at}.tier: one of ${CUSTOM_TIERS.join('|')}`)
     if (typeof r.state !== 'string' || !STATES.includes(r.state)) issues.push(`${at}.state: one of ${STATES.join('|')}`)
     const ins = typeof r.instruction === 'string' ? r.instruction.trim() : ''
     if (ins === '' || ins.length > instructionChars) issues.push(`${at}.instruction: 1-${instructionChars} chars after trim`)
     else if (/[\r\n\u2028\u2029]/.test(ins)) issues.push(`${at}.instruction: single line required`)
     // the instruction goes into the system prompt verbatim
     else if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(ins)) issues.push(`${at}.instruction: control characters not allowed`)
-    value.push({ id: String(r.id), tier: r.tier as Tier, instruction: ins, state: r.state as CustomRuleState })
+    value.push({ id: String(r.id), ...(r.lane !== undefined ? { lane: r.lane as string } : { tier: r.tier as Tier }), instruction: ins, state: r.state as CustomRuleState })
   })
   return issues.length > 0 ? { ok: false, issues } : { ok: true, value }
 }

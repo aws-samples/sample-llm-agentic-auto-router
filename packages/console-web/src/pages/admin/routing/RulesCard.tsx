@@ -15,7 +15,7 @@ import SpaceBetween from '@cloudscape-design/components/space-between'
 import Textarea from '@cloudscape-design/components/textarea'
 import Toggle from '@cloudscape-design/components/toggle'
 import Link from '@cloudscape-design/components/link'
-import { MAX_CUSTOM_RULES, type ConfigDocument, type PolicyRuleView, type Tier, type TranslatedAssessorRule, type TranslateRulesResponse } from '@auto-router/console-contract'
+import { MAX_CUSTOM_RULES, type ConfigDocument, type PolicyRuleView, type TranslatedAssessorRule, type TranslateRulesResponse } from '@auto-router/console-contract'
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { ApiError } from '../../../api/client.ts'
@@ -24,8 +24,13 @@ import { useMutationErrorText } from '../../../components/states.tsx'
 import { useI18n } from '../../../i18n/I18n.tsx'
 import { Rich } from './ModeCard.tsx'
 import { addTranslated, removeRule, rulesOfBlock } from '../assessor/admin-rules.ts'
-import { addRules, deleteRule, freeRuleId, moveRule, policyOf, readMode, readRules, replaceRule, ROWS, shadowedBy, TOKEN_KEYS, WHEN_TOKEN_RE, type RoutingCtx } from './model.ts'
-import { modelsFor, render, ruleSentence } from './sentences.ts'
+import { addRules, deleteRule, freeRuleId, moveRule, policyOf, readMode, readRules, replaceRule, ROWS, shadowedBy, type RoutingCtx } from './model.ts'
+import { buildRule, isTokenKind, ruleTarget, type Cond, type CondError, type Kind } from './rule-build.ts'
+import { laneModelsFor, modelsFor, render, ruleSentence } from './sentences.ts'
+import { LaneTargetNote } from './LanesCard.tsx'
+import type { Translate } from '../../../i18n/messages.ts'
+
+export { buildRule }
 
 const MAX_TEXT = 500
 
@@ -62,6 +67,7 @@ export function RulesCard({ doc, ctx, translator, onChange, onEnableAssessor }: 
                     <Button variant="icon" iconName="remove" ariaLabel={`${t('policy.rules.delete')} ${r.id}`} onClick={() => onChange(deleteRule(doc, i))} />
                   </SpaceBetween>
                   {sh !== undefined && <Box variant="small" color="text-status-warning">{t('policy.rule.shadowed', { n: sh + 1 })}</Box>}
+                  <LaneTargetNote doc={doc} lane={r.lane} />
                 </li>
               )
             })}
@@ -85,38 +91,18 @@ export function RulesCard({ doc, ctx, translator, onChange, onEnableAssessor }: 
 
 // ---------------------------------------------------------------------------------------------- structured editor
 
-type Kind = keyof PolicyRuleView['when']
 const KINDS: Kind[] = ['lineageKind', 'minPromptTokens', 'maxPromptTokens', 'requestedModel', 'agentId', 'permissionMode', 'effort']
-const isTokenKind = (k: Kind): k is (typeof TOKEN_KEYS)[number] => (TOKEN_KEYS as readonly string[]).includes(k)
-interface Cond { kind: Kind; text: string }
 
 const toConds = (w: PolicyRuleView['when']): Cond[] => (Object.entries(w ?? {}) as Array<[Kind, unknown]>).map(([kind, v]) => ({ kind, text: Array.isArray(v) ? v.join(', ') : String(v) }))
-const list = (s: string) => s.split(/[\s,]+/).filter(Boolean)
 
-/** The rule the editor holds, and the error per condition row (message key) when it has one. */
-type CondError = 'number' | 'minMax' | 'list' | 'token'
-export function buildRule(id: string, tier: Tier, conds: Cond[]): { rule: PolicyRuleView; errors: Array<CondError | undefined> } {
-  const when: PolicyRuleView['when'] = {}
-  const errors = conds.map((c): CondError | undefined => {
-    if (c.kind === 'lineageKind') { when.lineageKind = c.text === 'root' ? 'root' : 'subagent'; return undefined }
-    if (c.kind === 'minPromptTokens' || c.kind === 'maxPromptTokens') {
-      const n = Number(c.text)
-      if (c.text.trim() === '' || !Number.isInteger(n) || n < 0) return 'number'
-      when[c.kind] = n
-      return undefined
-    }
-    const v = list(c.text)
-    if (v.length === 0) return 'list'
-    if (isTokenKind(c.kind) && !v.every((x) => WHEN_TOKEN_RE.test(x))) return 'token'
-    when[c.kind] = v
-    return undefined
-  })
-  const out: Array<CondError | undefined> = errors
-  if (when.minPromptTokens !== undefined && when.maxPromptTokens !== undefined && when.minPromptTokens > when.maxPromptTokens) {
-    const i = conds.findIndex((c) => c.kind === 'maxPromptTokens')
-    out[i] = 'minMax'
-  }
-  return { rule: { id, when, tier }, errors: out }
+/** Difficulty options (with their models) and the draft's lanes (with theirs). */
+function targetOptions(t: Translate, doc: ConfigDocument, ctx: RoutingCtx) {
+  return [
+    ...ROWS.map((x) => ({ value: x as string, label: t(`policy.tier.${x}`), description: render(t, modelsFor(doc, ctx, x)) })),
+    ...Object.entries(policyOf(doc).lanes ?? {}).map(([n, l]) => ({
+      value: `lane:${n}`, label: t('lanes.rule.option.lane', { name: n }), description: render(t, laneModelsFor(doc, n)), tags: [t(l.sealed ? 'lanes.badge.sealed' : 'lanes.badge.open')],
+    })),
+  ]
 }
 
 function RuleModal({ doc, ctx, rule, takenIds, onClose, onSave }: {
@@ -124,19 +110,19 @@ function RuleModal({ doc, ctx, rule, takenIds, onClose, onSave }: {
 }) {
   const { t } = useI18n()
   const [id, setId] = useState(rule.id)
-  const [tier, setTier] = useState<Tier>(rule.tier)
+  const [target, setTarget] = useState<string>(ruleTarget(rule))
   const [conds, setConds] = useState<Cond[]>(toConds(rule.when))
   const [advanced, setAdvanced] = useState(rule.when?.templateFamily !== undefined)
   const kinds = advanced ? [...KINDS, 'templateFamily' as const] : KINDS
   const free = kinds.filter((k) => !conds.some((c) => c.kind === k))
-  const built = buildRule(id.trim(), tier, conds)
+  const built = buildRule(id.trim(), target, conds)
   const idClash = takenIds.includes(id.trim()) || id.trim() === ''
   const ok = !idClash && built.errors.every((e) => e === undefined)
   const kindLabel = (k: Kind) => (isTokenKind(k) ? t(`ext.policy.rule.edit.kind.${k}`) : t(`policy.rule.edit.kind.${k}`))
   const help = (k: Kind) => (isTokenKind(k) ? t(`ext.policy.rule.edit.help.${k}`) : k === 'requestedModel' || k === 'agentId' || k === 'templateFamily' ? t('policy.rule.edit.listHelp') : undefined)
   const errText = (e: CondError) => (e === 'token' ? t('ext.policy.rule.edit.error.token') : t(`policy.rule.edit.error.${e}`))
   const setCond = (i: number, c: Partial<Cond>) => setConds(conds.map((x, k) => (k === i ? { ...x, ...c } : x)))
-  const tierOpts = ROWS.map((x) => ({ value: x, label: t(`policy.tier.${x}`), description: render(t, modelsFor(doc, ctx, x)) }))
+  const targetOpts = targetOptions(t, doc, ctx)
   return (
     <Modal visible size="large" onDismiss={onClose} header={t('policy.rule.edit.title')} footer={
       <Box float="right"><SpaceBetween direction="horizontal" size="xs">
@@ -169,8 +155,11 @@ function RuleModal({ doc, ctx, rule, takenIds, onClose, onSave }: {
             <Toggle checked={advanced} onChange={(e) => setAdvanced(e.detail.checked)}>{t('policy.rule.edit.advanced')}</Toggle>
           </SpaceBetween>
         </FormField>
-        <FormField label={t('policy.rule.edit.tier')}>
-          <Select ariaLabel={t('policy.rule.edit.tier')} selectedOption={tierOpts.find((o) => o.value === tier) ?? null} options={tierOpts} onChange={(e) => setTier(e.detail.selectedOption.value as Tier)} />
+        <FormField label={targetOpts.length > ROWS.length ? t('lanes.rule.edit.target') : t('policy.rule.edit.tier')}>
+          <SpaceBetween size="xxs">
+            <Select ariaLabel={t('policy.rule.edit.tier')} selectedOption={targetOpts.find((o) => o.value === target) ?? { value: target, label: target }} options={targetOpts} onChange={(e) => setTarget(e.detail.selectedOption.value as string)} />
+            <LaneTargetNote doc={doc} lane={built.rule.lane} />
+          </SpaceBetween>
         </FormField>
         {advanced && (
           <FormField label={t('policy.rule.edit.id')} errorText={idClash ? t('policy.rule.edit.error.id') : undefined}>
@@ -201,9 +190,10 @@ function AdminRulesList({ doc, onChange }: { doc: ConfigDocument; onChange: (d: 
         {rules.map((r) => (
           <li key={r.id}>
             <SpaceBetween direction="horizontal" size="xs" alignItems="center">
-              <span>{t('ext.policy.adminRules.item', { id: r.id, tier: t(`policy.tier.${r.tier}`), state: t(`ext.adminRules.state.${r.state}`) })} <span lang="en">“{r.instruction}”</span></span>
+              <span>{t('ext.policy.adminRules.item', { id: r.id, tier: r.lane !== undefined ? t('lanes.badge', { name: r.lane }) : t(`policy.tier.${r.tier ?? 'standard'}`), state: t(`ext.adminRules.state.${r.state}`) })} <span lang="en">“{r.instruction}”</span></span>
               <Button variant="icon" iconName="remove" ariaLabel={t('ext.adminRules.delete', { id: r.id })} onClick={() => onChange({ ...doc, assessor: removeRule(a, r.id) })} />
             </SpaceBetween>
+            <LaneTargetNote doc={doc} lane={r.lane} />
           </li>
         ))}
       </ul>
@@ -250,6 +240,7 @@ function TranslateBox({ doc, ctx, translator, onAdd, onEnableAssessor }: {
       {result && !tr.isPending && (
         <Container data-testid="nl-result" header={<Header variant="h3" description={t('policy.nl.meta', { model: result.model, cost: f.usdPrecise(result.costUsd), latency: f.ms(result.latencyMs) })}>{t('policy.nl.result')}</Header>}>
           <SpaceBetween size="s">
+            {result.sealedLaneRule && <Alert type="warning" data-testid="nl-sealed-lane-rule">{t('lanes.translate.sealedLaneRule')}</Alert>}
             {result.rules.length === 0 && proposedA.length === 0 ? <Box>{t('policy.nl.none')}</Box> : result.rules.map((r, i) => (
               <Checkbox key={i} checked={picked[i] ?? false} onChange={(e) => setPicked(picked.map((x, k) => (k === i ? e.detail.checked : x)))}>
                 <Rich text={render(t, ruleSentence(r, doc, ctx))} />
@@ -260,7 +251,7 @@ function TranslateBox({ doc, ctx, translator, onAdd, onEnableAssessor }: {
                 <Box variant="h4">{t('ext.policy.nl.assessorRules')}</Box>
                 {proposedA.map((r, i) => (
                   <Checkbox key={i} disabled={!canTakeAdmin} checked={canTakeAdmin && (pickedA[i] ?? false)} onChange={(e) => setPickedA(pickedA.map((x, k) => (k === i ? e.detail.checked : x)))}>
-                    {t('ext.policy.nl.assessorRule', { tier: t(`policy.tier.${r.tier}`) })} <span lang="en">“{r.instruction}”</span>
+                    {t('ext.policy.nl.assessorRule', { tier: r.lane !== undefined ? t('lanes.badge', { name: r.lane }) : t(`policy.tier.${r.tier ?? 'standard'}`) })} <span lang="en">“{r.instruction}”</span>
                   </Checkbox>
                 ))}
                 <Box variant="small" color={canTakeAdmin && block?.mode !== 'off' ? 'text-body-secondary' : 'text-status-warning'}>

@@ -104,6 +104,8 @@ export interface MockDb {
   secretPrefix?: string
   /** Secrets Manager `<prefix>/providers/<id>`: held here, never returned by any route. */
   providerKeys: Map<string, { value: string; updatedAt: string }>
+  /** ADR 0004: every running router task reports the 'lanes' feature (a lane binding needs it). */
+  laneSupport: boolean
 }
 
 /** Models of the live v11 document (src/pages/admin/routing/fixtures.ts). */
@@ -467,7 +469,7 @@ export function buildDb(now: number = Date.now(), effectiveMode: EffectiveMode =
     configDelivery: { state: 'delivered', at: iso(v2At + 2_000) }, identityDelivery: { state: 'delivered', at: iso(now - 3600_000) }, identityKeys: KEY_STATES.loaded,
     baked, bakedReadable: effectiveMode !== 'unknown', reportedMismatch: false,
     router: { status: 'active', reportedVersion: versions.at(-1)!.version, since: iso(v2At + 25_000) },
-    universe, boundary: DEMO_BOUNDARY, secretPrefix: PREFIX, providerKeys: new Map(), rulesTranslator: { model: 'global.openai.gpt-6.1-sol' }, packs, audit, settings: { retentionDays: 90, defaultBaseline: DEFAULT_BASELINE }, defaultBudget: { monthlyUsd: 200, alertAt: 0.8, hardStop: false }, gateway,
+    universe, boundary: DEMO_BOUNDARY, secretPrefix: PREFIX, providerKeys: new Map(), laneSupport: true, rulesTranslator: { model: 'global.openai.gpt-6.1-sol' }, packs, audit, settings: { retentionDays: 90, defaultBaseline: DEFAULT_BASELINE }, defaultBudget: { monthlyUsd: 200, alertAt: 0.8, hardStop: false }, gateway,
   }
 }
 
@@ -484,4 +486,72 @@ export function warmAdj(u: NormalizedUsage, w: number): NormalizedUsage {
   const fromUncached = Math.min(u.uncachedInputTokens, k)
   k -= fromUncached
   return { ...u, cacheWriteTokens: writes, uncachedInputTokens: u.uncachedInputTokens - fromUncached, cacheReadTokens: u.cacheReadTokens + (total - k) }
+}
+
+/** The lanes demo's lane models (ADR 0004): HR work on one Claude model only; research on its own models, not sealed. */
+export const DEMO_LANES = {
+  hr: { sealed: true, models: { 'anthropic-messages': [{ model: 'global.anthropic.claude-sonnet-5-5' }] } },
+  research: { sealed: false, models: { 'anthropic-messages': [{ model: 'global.anthropic.claude-opus-5-5' }], 'openai-responses': [{ model: 'global.openai.gpt-6.1-sol' }] } },
+}
+
+/**
+ * Lanes demo (MOCK_LANES=1, ADR 0004): a config version with a sealed lane `hr` and an open lane `research`, a policy
+ * rule and an admin rule into them, identity require, Mia bound to `hr`, and records served in the lanes (a refusal
+ * and a lane fallback included). Its own seeded draws, so the default data stays as it is.
+ */
+export function addLaneDemo(db: MockDb): void {
+  const prev = db.versions.at(-1)!
+  const at = db.now - 2 * DAY_MS
+  const n = prev.n + 1
+  const version = configVersion(n, at)
+  const doc = structuredClone(prev.document)
+  const policy = doc.policy as Record<string, unknown>
+  policy.version = `policy-${version}`
+  policy.lanes = structuredClone(DEMO_LANES)
+  policy.rules = [...((policy.rules as unknown[] | undefined) ?? []), { id: 'rule-research', when: { agentId: ['research'] }, lane: 'research' }]
+  doc.identity = { mode: 'require' }
+  const a = doc.assessor as ActiveAssessorSettings
+  a.customRules = [...(a.customRules ?? []), { id: 'x-hr-work', lane: 'hr', instruction: 'The task handles HR work: personnel records, compensation, hiring or performance reviews.', state: 'observe' }]
+  doc.version = version
+  db.versions.push({ version, n, author: 'Ada Admin', createdAt: new Date(at).toISOString(), comment: 'Lanes: hr (sealed) and research.', changed: ['policy', 'assessor', 'identity'], document: doc })
+  db.router = { status: 'active', reportedVersion: version, since: new Date(at + 25_000).toISOString() }
+  const mia = db.members.find((m) => m.id === 'u-mia')
+  if (mia) mia.lane = 'hr'
+
+  const r = rng(4004)
+  const sonnet = findModel(db.catalog, 'global.anthropic.claude-sonnet-5-5')!
+  const caller = db.principals.get('user:u-mia')!.caller
+  const add: StoredRecord[] = []
+  for (let day = -1; day <= 0; day++) {
+    const session = hex16(`lane-session:${day}`)
+    let t = Math.floor(db.now / DAY_MS) * DAY_MS + day * DAY_MS + 8 * 3600_000
+    if (t > db.now - 3600_000) t = db.now - 3600_000
+    for (let i = 0; i < 6; i++) {
+      t += 60_000 + Math.floor(r() * 120_000)
+      const prompt = 8_000 + i * 2_500 + Math.floor(r() * 2_000)
+      const read = i === 0 ? 0 : Math.round(prompt * 0.85)
+      const uncached = Math.min(prompt - read, 600)
+      const usage: NormalizedUsage = { uncachedInputTokens: uncached, cacheReadTokens: read, cacheWriteTokens: { '5m': prompt - read - uncached }, outputTokens: 400 + Math.floor(r() * 900), promptTokens: prompt }
+      const cost = costOf(usage, sonnet)
+      const action = i === 0 ? 'initialize' as const : 'retain' as const
+      const point = i === 0 ? 'session-start' as const : 'hard-lock-tool-loop' as const
+      const code = i === 0 ? 'lane-enter' : 'hard-lock'
+      add.push({ p: 'user:u-mia', detail: {
+        ts: new Date(t).toISOString(), reqId: `r-lane-${day + 1}${i}-${hex16(`${session}:${i}`).slice(0, 8)}`, kind: 'model', status: 200, session, lineage: hex16(`lineage:${session}`),
+        dialect: 'anthropic-messages', requested: 'auto', mode: 'auto', flags: {}, identity: 'verified', caller, stream: true, bodyBytes: 40_000 + i * 9_000,
+        configVersion: version, catalogVersion: db.catalog.version, action, point, servedModel: sonnet.modelId, lane: 'hr',
+        decision: { action, point, mode: 'auto', model: sonnet.modelId, policyVersion: `policy-${version}`, code, source: 'default', reasonFlags: [],
+          reason: `${code}: ${i === 0 ? `bound to lane hr → ${sonnet.modelId}` : 'tool loop'}; family=claude est=${prompt}; lane:hr` },
+        usage, cost, costUsd: cost.total, promptTokens: prompt, outputTokens: usage.outputTokens, hitRate: read / prompt, bar: { read, write: prompt - read - uncached, uncached },
+      } })
+    }
+  }
+  // A pin outside the lane: refused (403), never served elsewhere.
+  add.push({ p: 'user:u-mia', detail: {
+    ts: new Date(db.now - 1800_000).toISOString(), reqId: `r-lane-refused-${hex16('refused').slice(0, 8)}`, kind: 'rejected', status: 403, dialect: 'anthropic-messages',
+    requested: 'global.anthropic.claude-opus-5-5', mode: 'auto', flags: {}, identity: 'verified', caller, configVersion: version, catalogVersion: db.catalog.version,
+    errorCode: 'lane-pin-outside', lane: 'hr',
+  } })
+  db.records.push(...add)
+  db.records.sort((x, y) => x.detail.ts.localeCompare(y.detail.ts))
 }

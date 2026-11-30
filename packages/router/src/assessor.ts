@@ -67,6 +67,11 @@ export interface AssessorTrace {
   customMissing?: string[]
   shadowTier?: Tier
   lineageKind?: 'root' | 'subagent'
+  // ADR 0004, admin lane rules: lane names and a rule id only.
+  lane?: string
+  laneRule?: string
+  shadowLane?: string
+  shadowLaneRule?: string
 }
 
 export interface RouterAssessor {
@@ -97,6 +102,7 @@ const CODE = /^[a-z0-9][a-z0-9:+_.-]{0,59}$/
 const code = (v: string): string => (CODE.test(v) ? v : 'other')
 const HEX8 = /^[0-9a-f]{8}$/
 const HEX12 = /^[0-9a-f]{12}$/
+const LANE = /^[a-z][a-z0-9-]{0,23}$/
 const reasonCode = (reason: string): string => code(reason.split(':', 1)[0]?.trim() ?? '')
 
 /** The audit's task facts as log fields: only the schema's enum values, a boolean and a bounded count; else nothing. */
@@ -128,7 +134,7 @@ export function settingsFingerprint(packVersion: string, s: Pick<AssessorSetting
   // Admin rules (task 11-18), state included: an edit or an observe ↔ act flip changes the opinion's meaning. Without
   // them the input is exactly the one before admin rules existed, so the id does not change.
   const custom = s.customRules !== undefined && s.customRules.length > 0
-    ? `|${createHash('sha256').update(JSON.stringify(s.customRules.map((r) => [r.id, r.tier, r.instruction, r.state]))).digest('hex').slice(0, 8)}`
+    ? `|${createHash('sha256').update(JSON.stringify(s.customRules.map((r) => [r.id, r.lane !== undefined ? `lane:${r.lane}` : r.tier, r.instruction, r.state]))).digest('hex').slice(0, 8)}`
     : ''
   return createHash('sha256').update(`${packVersion}|${s.model}|${s.threshold}|${s.autoRules}${custom}`).digest('hex').slice(0, 8)
 }
@@ -185,6 +191,10 @@ export function createRouterAssessor(s: AssessorSettings, deps: { transport: Tra
         }
         if (Array.isArray(a.customMissing)) t.customMissing = a.customMissing.filter((m): m is string => typeof m === 'string').slice(0, 8).map(code)
         if (isTier(a.shadowTier)) t.shadowTier = a.shadowTier
+        if (typeof a.lane === 'string' && LANE.test(a.lane)) t.lane = a.lane
+        if (typeof a.laneRule === 'string') t.laneRule = code(a.laneRule)
+        if (typeof a.shadowLane === 'string' && LANE.test(a.shadowLane)) t.shadowLane = a.shadowLane
+        if (typeof a.shadowLaneRule === 'string') t.shadowLaneRule = code(a.shadowLaneRule)
       }
       return r
     },
@@ -266,6 +276,10 @@ export function assessorLog(decision: Decision, trace: AssessorTrace,
     if (trace.custom) out.custom = trace.custom
     if (trace.customMissing && trace.customMissing.length > 0) out.customMissing = trace.customMissing
     if (trace.shadowTier) out.shadowTier = trace.shadowTier
+    if (trace.lane) out.lane = trace.lane
+    if (trace.laneRule) out.laneRule = trace.laneRule
+    if (trace.shadowLane) out.shadowLane = trace.shadowLane
+    if (trace.shadowLaneRule) out.shadowLaneRule = trace.shadowLaneRule
     if (trace.lineageKind) out.lineageKind = trace.lineageKind
     const p = a.prev
     if (p && isTier(p.tier)) out.prev = { tier: p.tier, ...(Array.isArray(p.mark) ? { mark: p.mark.filter((m): m is string => typeof m === 'string').slice(0, 8).map(code) } : {}) }

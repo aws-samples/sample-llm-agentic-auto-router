@@ -21,7 +21,8 @@ import { useConfigVersion, usePack, useRecord } from '../api/hooks.ts'
 import { Captions } from '../components/blocks.tsx'
 import { codeLabel, ruleTitle, toneStatus } from '../components/codes.ts'
 import { NotFound, QueryView } from '../components/states.tsx'
-import { Caller, Mono, Pct, TierBadge, Time } from '../components/values.tsx'
+import { Caller, LaneBadge, Mono, Pct, TierBadge, Time } from '../components/values.tsx'
+import { parseReason } from '@auto-router/core/policy'
 import { useI18n } from '../i18n/I18n.tsx'
 import { actionLabel, timelineHref } from './decisions-common.tsx'
 import { serviceTierText } from './admin/models/catalog-model.ts'
@@ -48,6 +49,8 @@ function Detail({ r, admin }: { r: RecordDetail; admin: boolean }) {
   const d = r.decision
   const reason = d?.code ? codeLabel('decision.reason', d.code, locale) : undefined
   const err = r.errorCode ? codeLabel('request.reason', r.errorCode, locale) : undefined
+  // ADR 0004: `; lane-fallback:<name>` = a lane that is not sealed could not serve it, so the pool did.
+  const laneFallback = d?.reason ? parseReason(d.reason).laneFallback : undefined
   const identity = r.identity?.startsWith('invalid:') ? t('enum.identityStatus.invalid', { code: r.identity.slice(8) }) : r.identity ? t(`enum.identityStatus.${r.identity as 'verified' | 'missing'}`) : undefined
   const u = r.usage
   return (
@@ -107,6 +110,8 @@ function Detail({ r, admin }: { r: RecordDetail; admin: boolean }) {
           <KeyValuePairs columns={3} items={kv([
             { label: t('decisions.col.servedModel'), value: <Mono>{r.servedModel}</Mono> },
             { label: t('decisions.col.tier'), value: <TierBadge tier={r.tier} /> },
+            r.lane && { label: t('lanes.decision.lane'), value: <LaneBadge lane={r.lane} /> },
+            laneFallback && { label: t('lanes.decision.fallback'), value: t('lanes.decision.fallback.value', { name: laneFallback }) },
             r.switchedFrom && { label: t('timeline.marker.switch', { from: shortModel(r.switchedFrom.model), to: shortModel(r.servedModel) }), value: t('decision.switchedFrom', { model: shortModel(r.switchedFrom.model), tokens: f.compact(r.switchedFrom.warmTokens) }) },
             r.failoverDetail && { label: t('term.failover'), value: t('decision.failover', { from: shortModel(r.failoverDetail.from), to: shortModel(r.failoverDetail.to), status: String(r.failoverDetail.status) }) },
             r.servedDiffers && { label: t('decision.servedDiffers'), value: t('common.yes') },
@@ -253,7 +258,7 @@ function AdminRuleItem({ id, adm }: { id: string; adm: AdminRulesText }) {
   return (
     <Box>
       <SpaceBetween size="xxs">
-        <span><Box variant="strong">{t('ext.decision.assessor.adminRule', { id })}</Box> · {t(`ext.adminRules.state.${rule.state}`)} <TierBadge tier={rule.tier} /></span>
+        <span><Box variant="strong">{t('ext.decision.assessor.adminRule', { id })}</Box> · {t(`ext.adminRules.state.${rule.state}`)} <TierBadge tier={rule.tier} /><LaneBadge lane={rule.lane} /></span>
         <Box variant="small" fontSize="body-s"><span lang="en">“{rule.instruction}”</span> {adm.version && <Box variant="small" display="inline" color="text-body-secondary">{t('ext.decision.assessor.adminRuleText', { version: adm.version })}</Box>}</Box>
       </SpaceBetween>
     </Box>

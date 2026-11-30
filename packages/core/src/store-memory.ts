@@ -1,4 +1,4 @@
-import type { SessionState, StateStore } from './types.ts'
+import type { RootLane, SessionState, StateStore } from './types.ts'
 
 /**
  * Process-local StateStore. Values are cloned on the way in and out so callers can never mutate stored
@@ -12,6 +12,7 @@ import type { SessionState, StateStore } from './types.ts'
 export class InMemoryStateStore implements StateStore {
   private readonly map = new Map<string, SessionState>()
   private readonly roots = new Map<string, { first: string; others: Set<string> }>()
+  private readonly rootLanes = new Map<string, RootLane>()
   private readonly maxEntries: number
   private readonly maxLineagesPerRoot: number
 
@@ -73,6 +74,23 @@ export class InMemoryStateStore implements StateStore {
   /** First lineage noted under `root` (read-only: no registration, no recency refresh). */
   async rootLineage(root: string): Promise<string | undefined> {
     return this.roots.get(root)?.first
+  }
+
+  async rootLane(root: string): Promise<RootLane | undefined> {
+    const l = this.rootLanes.get(root)
+    return l === undefined ? undefined : { ...l }
+  }
+
+  /** Keeps the root's first lane (set-if-absent); bounded by maxEntries like the other maps (LRU by write). */
+  async noteRootLane(root: string, lane: RootLane): Promise<RootLane> {
+    const known = this.rootLanes.get(root) ?? { name: lane.name, sealed: lane.sealed }
+    this.rootLanes.delete(root)
+    this.rootLanes.set(root, known)
+    if (this.rootLanes.size > this.maxEntries) {
+      const oldest = this.rootLanes.keys().next().value
+      if (oldest !== undefined) this.rootLanes.delete(oldest)
+    }
+    return { ...known }
   }
 
   get size(): number {

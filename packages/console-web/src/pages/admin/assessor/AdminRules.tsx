@@ -26,11 +26,12 @@ import { useNavigate } from 'react-router'
 import { useCustomRuleEvidence } from '../../../api/hooks.ts'
 import { useFlash } from '../../../app/flash.tsx'
 import { QueryView } from '../../../components/states.tsx'
-import { Caller, Mono, TierBadge } from '../../../components/values.tsx'
+import { Caller, LaneBadge, Mono, TierBadge } from '../../../components/values.tsx'
 import { useI18n } from '../../../i18n/I18n.tsx'
 import type { Translate } from '../../../i18n/messages.ts'
 import { recordHref } from '../../decisions-common.tsx'
-import { addPresets, canAdd, freeId, missingPresets, putRule, removeRule, ruleIssue, rulesEffect, rulesOfBlock, setState, slugId, type RuleIssue } from './admin-rules.ts'
+import { addPresets, canAdd, freeId, missingPresets, putRule, removeRule, ruleIssue, rulesEffect, rulesOfBlock, setState, slugId, targetFields, targetOf, type RuleIssue } from './admin-rules.ts'
+import { LaneTargetNote } from '../routing/LanesCard.tsx'
 
 const TIERS: Tier[] = ['fast', 'standard', 'frontier']
 
@@ -48,6 +49,8 @@ export function AdminRulesCard({ block, doc, onChange }: { block: AssessorSettin
   const [editing, setEditing] = useState<{ index: number; rule: CustomRuleView } | undefined>()
   const ids = rules.map((r) => r.id)
   const presets = missingPresets(block)
+  // ADR 0004: an admin rule may send matching conversations into a lane of the document (best effort).
+  const lanes = Object.entries((doc.policy as { lanes?: Record<string, { sealed: boolean }> }).lanes ?? {})
   return (
     <Container data-testid="admin-rules" header={<Header variant="h2" description={t('ext.adminRules.description')} counter={`(${rules.length}/${MAX_CUSTOM_RULES})`} actions={
       <SpaceBetween direction="horizontal" size="xs">
@@ -64,7 +67,9 @@ export function AdminRulesCard({ block, doc, onChange }: { block: AssessorSettin
           empty={<Box color="text-body-secondary">{t('ext.adminRules.empty')}</Box>}
           columnDefinitions={[
             { id: 'id', header: t('ext.adminRules.col.id'), isRowHeader: true, cell: (r) => <Mono>{r.id}</Mono> },
-            { id: 'tier', header: t('ext.adminRules.col.tier'), cell: (r) => <TierBadge tier={r.tier} /> },
+            { id: 'tier', header: lanes.length ? t('lanes.adminRules.col.target') : t('ext.adminRules.col.tier'), cell: (r) => (r.lane !== undefined
+              ? <SpaceBetween size="xxxs"><LaneBadge lane={r.lane} sealed={lanes.find(([n]) => n === r.lane)?.[1].sealed} /><LaneTargetNote doc={doc} lane={r.lane} /></SpaceBetween>
+              : <TierBadge tier={r.tier} />) },
             { id: 'instruction', header: t('ext.adminRules.col.instruction'), cell: (r) => <span lang="en">{r.instruction}</span> },
             { id: 'state', header: t('ext.adminRules.col.state'), cell: (r) => (
               <Toggle checked={r.state === 'act'} ariaLabel={t('ext.adminRules.toggle', { id: r.id })} onChange={(e) => onChange(setState(block, r.id, e.detail.checked ? 'act' : 'observe'))}>
@@ -82,7 +87,7 @@ export function AdminRulesCard({ block, doc, onChange }: { block: AssessorSettin
         <Box variant="small" color="text-body-secondary">{t('ext.adminRules.cost')}</Box>
       </SpaceBetween>
       {editing && (
-        <RuleModal rule={editing.rule} takenIds={ids.filter((_, i) => i !== editing.index)} onClose={() => setEditing(undefined)}
+        <RuleModal rule={editing.rule} doc={doc} lanes={lanes} takenIds={ids.filter((_, i) => i !== editing.index)} onClose={() => setEditing(undefined)}
           onSave={(r) => { onChange(putRule(block, editing.index, r)); setEditing(undefined) }} />
       )}
     </Container>
@@ -93,18 +98,22 @@ function issueText(t: Translate, i: RuleIssue): string {
   return i === 'instructionLong' ? t('ext.adminRules.error.instructionLong', { max: CUSTOM_RULE_INSTRUCTION_CHARS }) : t(`ext.adminRules.error.${i}`)
 }
 
-function RuleModal({ rule, takenIds, onClose, onSave }: { rule: CustomRuleView; takenIds: string[]; onClose: () => void; onSave: (r: CustomRuleView) => void }) {
+function RuleModal({ rule, doc, lanes, takenIds, onClose, onSave }: {
+  rule: CustomRuleView; doc: ConfigDocument; lanes: Array<[string, { sealed: boolean }]>; takenIds: string[]; onClose: () => void; onSave: (r: CustomRuleView) => void
+}) {
   const { t } = useI18n()
   const [id, setId] = useState(rule.id)
   const [idTouched, setIdTouched] = useState(rule.instruction !== '')
-  const [tier, setTier] = useState<Tier>(rule.tier)
+  // A tier or `lane:<name>` (ADR 0004).
+  const [target, setTarget] = useState<string>(targetOf(rule))
   const [instruction, setInstruction] = useState(rule.instruction)
   const [state, setStateV] = useState<CustomRuleState>(rule.state)
-  const next: CustomRuleView = { id: id.trim(), tier, instruction: instruction.trim(), state }
+  const next: CustomRuleView = { id: id.trim(), ...targetFields(target), instruction: instruction.trim(), state }
   const issue = ruleIssue(next, takenIds)
   const idIssue = issue === 'id' || issue === 'idTaken' ? issue : undefined
   const insIssue = issue && !idIssue && (instruction !== '' || issue !== 'instruction') ? issue : undefined
-  const tierOpts = TIERS.map((x) => ({ value: x, label: t(`enum.tier.${x}`) }))
+  const tierOpts = [...TIERS.map((x) => ({ value: x as string, label: t(`enum.tier.${x}`) })),
+    ...lanes.map(([n, l]) => ({ value: `lane:${n}`, label: t('lanes.rule.option.lane', { name: n }), tags: [t(l.sealed ? 'lanes.badge.sealed' : 'lanes.badge.open')] }))]
   const stateOpts = (['observe', 'act'] as const).map((x) => ({ value: x, label: t(`ext.adminRules.state.${x}`) }))
   return (
     <Modal visible size="large" onDismiss={onClose} header={t('ext.adminRules.modal.title')} footer={
@@ -119,8 +128,11 @@ function RuleModal({ rule, takenIds, onClose, onSave }: { rule: CustomRuleView; 
           <Textarea ariaLabel={t('ext.adminRules.field.instruction')} rows={3} value={instruction} spellcheck
             onChange={(e) => { setInstruction(e.detail.value); if (!idTouched) setId(freeId(slugId(e.detail.value), takenIds)) }} />
         </FormField>
-        <FormField label={t('ext.adminRules.field.tier')}>
-          <Select ariaLabel={t('ext.adminRules.field.tier')} selectedOption={tierOpts.find((o) => o.value === tier) ?? null} options={tierOpts} onChange={(e) => setTier(e.detail.selectedOption.value as Tier)} />
+        <FormField label={lanes.length ? t('lanes.adminRules.field.target') : t('ext.adminRules.field.tier')}>
+          <SpaceBetween size="xxs">
+            <Select ariaLabel={t('ext.adminRules.field.tier')} selectedOption={tierOpts.find((o) => o.value === target) ?? { value: target, label: target }} options={tierOpts} onChange={(e) => setTarget(e.detail.selectedOption.value as string)} />
+            <LaneTargetNote doc={doc} lane={next.lane} />
+          </SpaceBetween>
         </FormField>
         <FormField label={t('ext.adminRules.field.state')}>
           <Select ariaLabel={t('ext.adminRules.field.state')} selectedOption={stateOpts.find((o) => o.value === state) ?? null} options={stateOpts} onChange={(e) => setStateV(e.detail.selectedOption.value as CustomRuleState)} />

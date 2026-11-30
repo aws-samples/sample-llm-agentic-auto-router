@@ -3,7 +3,7 @@ import type { AssessorSettingsDoc, ConfigDocument, CustomRuleView, CustomRulesEv
 import { PRESET_CUSTOM_RULES, validateCustomRules } from '@auto-router/assessor/custom'
 import { describe, expect, it } from 'vitest'
 import {
-  addPresets, addTranslated, adminRulesComment, canAdd, freeId, missingPresets, joinComments, putRule, removeRule, ruleIssue, rulesEffect, rulesOfBlock, setState, slugId, withRules,
+  addPresets, addTranslated, adminRulesComment, canAdd, freeId, missingPresets, joinComments, putRule, removeRule, ruleIssue, rulesEffect, rulesOfBlock, setState, slugId, targetFields, targetOf, withRules,
 } from './admin-rules.ts'
 
 const BLOCK: AssessorSettingsDoc = { mode: 'observe', pack: 'v2.5', model: 'global.openai.gpt-6-luna', threshold: 0.8, timeoutMs: 5000, autoRules: 'pack' }
@@ -102,5 +102,26 @@ describe('admin rule helpers', () => {
     expect(adminRulesComment(next, withRules(BLOCK, [VISUAL]))).toContain('turn off x-visual')
     expect(joinComments('a', '', 'b')).toBe('a · b')
     expect(joinComments('x'.repeat(400), 'y'.repeat(400))).toHaveLength(500)
+  })
+})
+
+describe('admin rules that target a lane (ADR 0004)', () => {
+  const HR: CustomRuleView = { id: 'x-hr', lane: 'hr', instruction: 'The task handles HR work.', state: 'observe' }
+  it('lane rules are kept (exactly one of tier and lane, a lane name), and the router validator agrees', () => {
+    expect(rulesOfBlock({ ...BLOCK, customRules: [HR, VISUAL] })).toEqual([HR, VISUAL])
+    expect(rulesOfBlock({ ...BLOCK, customRules: [{ ...HR, tier: 'fast' }, { ...HR, lane: 'Fast' }, { ...HR, lane: 'default' }] as never })).toEqual([])
+    expect(validateCustomRules([HR]).ok).toBe(true)
+  })
+  it('target codes: a tier, or lane:<name>', () => {
+    expect(targetOf(HR)).toBe('lane:hr')
+    expect(targetOf(VISUAL)).toBe('frontier')
+    expect(targetFields('lane:hr')).toEqual({ lane: 'hr' })
+    expect(targetFields('fast')).toEqual({ tier: 'fast' })
+  })
+  it('translated lane rules come in with their lane; the activation comment names the lane', () => {
+    const r = addTranslated(doc(BLOCK), [{ source: 'HR work stays in hr', lane: 'hr', instruction: 'The task handles HR work.' }])
+    expect(rulesOfBlock(r.doc.assessor)).toEqual([{ id: 'x-handles-hr', lane: 'hr', instruction: 'The task handles HR work.', state: 'observe' }])
+    expect(adminRulesComment(BLOCK, { ...BLOCK, customRules: [HR] })).toBe('Admin assessor rules: add x-hr (lane:hr, observe)')
+    expect(adminRulesComment({ ...BLOCK, customRules: [HR] }, { ...BLOCK, customRules: [{ ...HR, lane: 'legal' }] })).toBe('Admin assessor rules: edit x-hr (lane:legal, observe; evidence restarts)')
   })
 })

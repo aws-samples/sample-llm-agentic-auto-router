@@ -177,6 +177,13 @@ const grantedIn = (ids: ReadonlySet<string>, catalog: PriceCatalog): ReadonlySet
 }
 
 /** Creates the holder with `boot` as generation 0. Throws when the boot document cannot be built (exit 1). */
+/**
+ * What this router image supports, on every config line (codes). The console reads it from the task state reports
+ * before it allows what an older image would ignore: 'lanes' (ADR 0004: an image without it drops lane bindings, so
+ * bound callers would be served outside their lane after a rollback).
+ */
+export const ROUTER_FEATURES: readonly string[] = ['lanes']
+
 export function createRuntime(boot: ConfigDocument, opts: RuntimeOptions): RuntimeRef {
   const now = opts.now ?? Date.now
   const region = opts.catalog.region
@@ -235,6 +242,16 @@ export function createRuntime(boot: ConfigDocument, opts: RuntimeOptions): Runti
   /** The last document rejected by validation (retried, when it then validates, after a catalog change). */
   let pendingDocument: unknown
 
+  /**
+   * ADR 0004 (R6): a lane binding holds only under identity 'require' (otherwise a request without a token is served
+   * unbound). Whatever lowered the mode (a document, or a redeploy with another identityMode), it is logged on every
+   * config and principals line while bindings exist.
+   */
+  const bindingWarnings = (g: Generation): string[] => {
+    const mode: IdentityMode = g.document.identity?.mode ?? boot.identity?.mode ?? 'off'
+    return mode !== 'require' && [...g.principals.values()].some((e) => e.lane !== undefined) ? [`lane-binding-unenforced:${mode}`] : []
+  }
+
   const line = (g: Generation, source: string, outcome: string, extra: Record<string, unknown> = {}): void => {
     const fields: Record<string, unknown> = {}
     for (const f of opts.lineFields ?? []) Object.assign(fields, f(g))
@@ -242,7 +259,7 @@ export function createRuntime(boot: ConfigDocument, opts: RuntimeOptions): Runti
     const identityMode: IdentityMode = g.document.identity?.mode ?? boot.identity?.mode ?? 'off'
     const effective = { identityMode, assessorMode: g.assessor?.settings.mode ?? 'off', policyVersion: g.policy.version, mode: g.policy.mode }
     opts.sink(JSON.stringify({
-      ts: new Date(now()).toISOString(), kind: 'config', source, outcome,
+      ts: new Date(now()).toISOString(), kind: 'config', source, outcome, features: [...ROUTER_FEATURES],
       configVersion: g.configVersion, principalsVersion: g.principalsVersion, policyVersion: g.policy.version, mode: g.policy.mode,
       catalogVersion: g.catalog.version, catalogSource: g.catalogSource, universeVersion: g.universeVersion,
       effective, sources: g.sources,
@@ -300,8 +317,8 @@ export function createRuntime(boot: ConfigDocument, opts: RuntimeOptions): Runti
     if (gen.providers && gen.providers !== before) void opts.providerSets?.activate(gen.providers)
     // 11-10 C1: another model in a failover list is refused by the console but only warned about here, so a document
     // activated before that check keeps working. Code and position only (dialect/index).
-    const otherModel = failoverOtherModel(gen.policy).map((f) => `failover-other-model:${f.dialect}/${f.index}`)
-    const warnings = clip([...(checked.warnings ?? []), ...(b.warnings ?? []), ...unknownGroups(gen).map((g) => `unknown-group:${g}`), ...otherModel])
+    const otherModel = failoverOtherModel(gen.policy).map((f) => `failover-other-model:${f.lane !== undefined ? `lane:${f.lane}/` : ''}${f.dialect}/${f.index}`)
+    const warnings = clip([...(checked.warnings ?? []), ...(b.warnings ?? []), ...unknownGroups(gen).map((g) => `unknown-group:${g}`), ...otherModel, ...bindingWarnings(gen)])
     line(gen, 'config', 'applied', { from, ...(warnings ? { warnings } : {}) })
     // A catalog the previous document blocked: retried now (applied, or rejected again, each logged).
     if (pendingCatalog) { const c = pendingCatalog; pendingCatalog = undefined; applyCatalogValue(c.catalog, c.source) }
@@ -354,7 +371,7 @@ export function createRuntime(boot: ConfigDocument, opts: RuntimeOptions): Runti
       const unknown = unknownGroups(gen)
       // Skipped entries: code and count only (the details name principal ids; the console shows them on its side).
       const skipped = checked.warnings?.length ?? 0
-      const codes = [...(skipped ? ['entry-invalid'] : []), ...unknown.map((g) => `unknown-group:${g}`)]
+      const codes = [...(skipped ? ['entry-invalid'] : []), ...unknown.map((g) => `unknown-group:${g}`), ...bindingWarnings(gen)]
       line(gen, 'principals', 'applied', { principals: checked.value.size, ...(skipped ? { skipped } : {}), ...(codes.length ? { issues: codes } : {}) })
       return { outcome: 'applied' }
     },

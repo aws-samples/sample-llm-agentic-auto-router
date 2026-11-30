@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
 import { I18nRoot, loadLocale } from '../i18n/I18n.tsx'
 import type { Locale } from '../i18n/locale.ts'
-import { Caller, callerLabel, Usd } from './values.tsx'
+import { Caller, callerLabel, LaneBadge, TierBadge, Usd } from './values.tsx'
 
 async function show(node: ReactNode, locale: Locale = 'en') {
   return render(<I18nRoot initial={await loadLocale(locale)}>{node}</I18nRoot>).container
@@ -36,5 +36,22 @@ describe('Usd', () => {
     expect(big.textContent).toBe('+$1.50')
     expect(big.querySelector('[title]')).toBeNull()
     expect((await show(<Usd v={0.0036} precise />)).textContent).toBe('$0.0036')
+  })
+})
+
+describe('LaneBadge', () => {
+  it('names the lane in grey (lanes are not tiers: never a tier colour), sealed when known; nothing outside lanes', async () => {
+    const c = await show(<LaneBadge lane="hr" sealed />)
+    expect(c.textContent).toBe('lane hr · Sealed')
+    const z = await show(<LaneBadge lane="hr" />, 'zh-CN')
+    expect(z.textContent).toBe('通道 hr')
+    const tierClasses = new Set<string>()
+    for (const tier of ['fast', 'standard', 'frontier'] as const) for (const cl of (await show(<TierBadge tier={tier} />)).querySelector('span')?.className.split(/\s+/) ?? []) tierClasses.add(cl)
+    const laneBadge = c.querySelector('[data-testid="lane-badge"] span')
+    const colour = (laneBadge?.className.split(/\s+/) ?? []).filter((cl) => /badge-color/.test(cl))
+    expect(colour.length).toBe(1)
+    expect(colour[0]).toMatch(/grey/)
+    expect(tierClasses.has(colour[0] as string)).toBe(false)
+    expect((await show(<LaneBadge lane={undefined} />)).textContent).toBe('')
   })
 })

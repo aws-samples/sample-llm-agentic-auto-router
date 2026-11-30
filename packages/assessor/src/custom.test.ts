@@ -6,7 +6,7 @@ import { output, RULE_IDS, responsesBody, summaryOf } from './__fixtures__/fixtu
 import { createAssessor, DEFAULT_MAX_OUTPUT_TOKENS } from './assessor.ts'
 import { buildCard, type TaskCard } from './card.ts'
 import type { AssessorResult } from './contract.ts'
-import { CUSTOM_RULE_LIMITS, PRESET_CUSTOM_RULES, validateCustomRules, type CustomRule } from './custom.ts'
+import { CUSTOM_LANE_RE, CUSTOM_RULE_LIMITS, PRESET_CUSTOM_RULES, validateCustomRules, type CustomRule } from './custom.ts'
 import { adminSection, loadPack, PackError, packDirs, renderPrompt, renderSystem, ruleHash, rulesVersionOf, validatePack } from './pack.ts'
 import { outputSchema } from './schema.ts'
 import { fakeTransport } from './transport.ts'
@@ -277,5 +277,50 @@ describe('PRESET_CUSTOM_RULES', () => {
     const r = ok(await assessor.assess(rootCard, signal()))
     expect(r.tier).toBeUndefined()
     expect(r.audit).toMatchObject({ proposedTier: 'standard', shadowTier: 'frontier' })
+  })
+})
+
+describe('admin lane rules (ADR 0004)', () => {
+  const hr: CustomRule = { id: 'x-hr', lane: 'hr', instruction: 'The task is about employees: pay, reviews, hiring or leave.', state: 'act' }
+  const legal: CustomRule = { id: 'x-legal', lane: 'legal', instruction: 'The task is about contracts or litigation.', state: 'act' }
+
+  it('validates a lane target: exactly one of tier and lane, a lane name; the name rule matches core', async () => {
+    expect(validateCustomRules([hr])).toEqual({ ok: true, value: [hr] })
+    const bad = (r: Record<string, unknown>) => { const v = validateCustomRules([r]); return v.ok ? [] : v.issues }
+    expect(bad({ ...hr, tier: 'fast' })).toEqual(['customRules[0]: either tier or lane, not both'])
+    expect(bad({ ...hr, lane: 'HR' })[0]).toMatch(/^customRules\[0\]\.lane: a lane name/)
+    expect(bad({ ...hr, lane: 'frontier' })[0]).toMatch(/^customRules\[0\]\.lane: a lane name/)
+    const core = await import('@auto-router/core/policy')
+    expect(CUSTOM_LANE_RE.source).toBe(core.LANE_NAME_RE.source)
+  })
+
+  it('renders as [route] without the lane name; hashes the lane; tier-only prompts are unchanged', () => {
+    const section = adminSection([visual, hr])
+    expect(section).toContain('- x-hr [route]: The task is about employees')
+    expect(section).not.toContain('[hr]')
+    expect(section).not.toContain('lane')
+    expect(ruleHash(hr)).toBe(sha(`x-hr|lane:hr|${hr.instruction}`).slice(0, 8))
+    expect(ruleHash(visual)).toBe(sha(`x-visual-creative|frontier|${visual.instruction}`).slice(0, 8))
+  })
+
+  it('a matched act lane rule names the lane (below the threshold too) and never enters the tier mapping', async () => {
+    const out = { ...withCustom(boundedOut, { 'x-hr': true }), confidence: 0.3 }
+    const r = ok(await make(out, [hr]).assessor.assess(rootCard, signal()))
+    expect(r.lane).toBe('hr')
+    expect(r.audit).toMatchObject({ lane: 'hr', laneRule: 'x-hr' })
+    expect((r.audit.basis as string[])).not.toContain('x-hr')
+    expect(r.mark).toBeUndefined()
+  })
+
+  it('the first matched lane rule in admin order wins; observe rules only shadow; sub-agents never get a lane', async () => {
+    const both = withCustom(boundedOut, { 'x-hr': true, 'x-legal': true })
+    expect(ok(await make(both, [legal, hr]).assessor.assess(rootCard, signal())).lane).toBe('legal')
+    const hrOnly = withCustom(boundedOut, { 'x-hr': true })
+    const shadowOnly = ok(await make(hrOnly, [{ ...hr, state: 'observe' }]).assessor.assess(rootCard, signal()))
+    expect(shadowOnly.lane).toBeUndefined()
+    expect(shadowOnly.audit.shadowLane).toBe('hr')
+    const sub = ok(await make(hrOnly, [hr]).assessor.assess(subCard, signal()))
+    expect(sub.lane).toBeUndefined()
+    expect(sub.audit).not.toHaveProperty('shadowLane')
   })
 })

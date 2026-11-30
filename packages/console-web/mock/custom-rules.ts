@@ -53,7 +53,7 @@ export function customRuleEvidence(db: MockDb, sp: URLSearchParams): CustomRules
         judged, judgedSub: Math.round(judged * 0.2), matched, matchedSub: Math.round(matched * 0.2), missing: i === 0 && judged ? 1 : 0,
         applied: act ? Math.round(matched * 0.8) : 0, followed, dropped, errors: judged ? 1 : 0, failovers: 0,
       },
-      wouldChange: { fast: 0, standard: 0, frontier: 0, [rule.tier]: sh },
+      wouldChange: { fast: 0, standard: 0, frontier: 0, ...(rule.tier !== undefined ? { [rule.tier]: sh } : {}) },
       servedTiers: { fast: 0, standard: act ? Math.round(matched * 0.2) : Math.round(matched * 0.8), frontier: act ? Math.round(matched * 0.6) : 0 },
       ...(rate(matched, judged) ? { matchRate: rate(matched, judged) } : {}),
       ...(rate(dropped, followed) ? { dropRate: rate(dropped, followed) } : {}),

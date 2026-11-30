@@ -144,3 +144,20 @@ describe('record detail: decision.projectedAssessed', () => {
     expect(older).not.toHaveProperty('facts')
   })
 })
+
+describe('lanes (ADR 0004) in usage and savings', () => {
+  const pool = item({ req: 2, spend: 40, n_st: 2, b_st: 40, r_st: 0, s_st: 0 })
+  const lane = item({ req: 3, spend: 90, ex_lane: 3, laneSpend: 90 }, { servedModel: 'hrco/hr-large', baseTier: '-', lane: 'hr' })
+  it('the lane dimension groups by lane ("-" outside lanes); in the tier view a lane row stands apart', () => {
+    const byLane = usageReport([pool, lane], { from: '2026-11-08', to: '2026-11-08', groupBy: 'lane', stackBy: 'lane', catalog })
+    expect(byLane.rows.map((r) => [r.key, r.requests])).toEqual([['hr', 3], ['-', 2]])
+    const byTier = usageReport([pool, lane], { from: '2026-11-08', to: '2026-11-08', groupBy: 'tier', stackBy: 'tier', catalog })
+    expect(byTier.rows.map((r) => r.key)).toEqual(['lane:hr', 'standard'])
+  })
+  it('savings leave lane rows out and report their requests and spend apart', () => {
+    const r = report([pool, lane], 'auto')
+    expect(r.lanes).toEqual({ requests: 3, spendUsd: 90e-9 })
+    expect(r.matrix.every((m) => m.to !== ('lane:hr' as never))).toBe(true)
+    expect(report([pool], 'auto')).not.toHaveProperty('lanes')
+  })
+})

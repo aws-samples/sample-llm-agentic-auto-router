@@ -300,7 +300,7 @@ export function memberFrom(k: string, o: Record<string, unknown>): MemberSetting
     key: k, group: (o.role === 'admin' || o.role === 'service' ? o.role : 'member') as MemberSettings['group'],
     ...(budget ? { budget } : {}), ...(o.cap && typeof o.cap === 'object' ? { cap: o.cap as MemberSettings['cap'] } : {}),
     ...(typeof o.name === 'string' ? { name: o.name } : {}), ...(typeof o.description === 'string' ? { description: o.description } : {}),
-    ...(o.status === 'disabled' ? { disabled: true } : {}),
+    ...(o.status === 'disabled' ? { disabled: true } : {}), ...(typeof o.lane === 'string' ? { lane: o.lane } : {}),
     createdAt: typeof o.createdAt === 'string' ? o.createdAt : '', updatedAt: typeof o.updatedAt === 'string' ? o.updatedAt : '',
   }
 }
@@ -310,6 +310,7 @@ export function memberTo(m: MemberSettings): Record<string, unknown> {
     status: m.disabled ? 'disabled' : 'active', role: m.group, budgetMonthlyUsd: m.budget ? m.budget.monthlyUsd : null,
     ...(m.budget ? { budgetAlertAt: m.budget.alertAt, budgetHardStop: m.budget.hardStop } : {}), ...(m.cap ? { cap: m.cap } : {}),
     ...(m.name !== undefined ? { name: m.name } : {}), ...(m.description !== undefined ? { description: m.description } : {}),
+    ...(m.lane !== undefined ? { lane: m.lane } : {}),
     createdAt: m.createdAt, updatedAt: m.updatedAt,
   }
 }
@@ -439,10 +440,11 @@ export class DynamoUsageStore implements UsageStore {
         const parts = String(o.sk).split('#')
         const [dd, ...rest] = parts
         const principal = k ?? rest.shift() ?? 'none'
-        const [dialect = '-', servedModel = '-', baseTier = '-'] = rest
+        const [dialect = '-', servedModel = '-', baseTier = '-', lane] = rest
         const counters: Record<string, number> = {}
         for (const [name, v] of Object.entries(o)) if (!ROLLUP_KEYS.has(name) && typeof v === 'number') counters[name] = v
-        out.push({ day: `${m}-${dd}`, principal, dialect, servedModel, baseTier, counters, ...(typeof o.servedTier === 'string' ? { servedTier: o.servedTier } : {}) })
+        out.push({ day: `${m}-${dd}`, principal, dialect, servedModel, baseTier, counters, ...(typeof o.servedTier === 'string' ? { servedTier: o.servedTier } : {}),
+          ...(lane ? { lane } : {}) })
       }
     }
     return out
@@ -526,6 +528,7 @@ export class DynamoUsageStore implements UsageStore {
         ...(jsonObj(o.effective) ? { effective: jsonObj(o.effective) } : {}), ...(jsonObj(o.sources) ? { sources: jsonObj(o.sources) } : {}),
         ...(keys ? { identityKeys: { ...(typeof keys.configured === 'boolean' ? { configured: keys.configured } : {}), ...(typeof keys.loaded === 'boolean' ? { loaded: keys.loaded } : {}),
           ...(typeof keys.kids === 'number' ? { kids: keys.kids } : {}) } } : {}),
+        ...(Array.isArray(o.features) ? { features: (o.features as unknown[]).filter((f): f is string => typeof f === 'string').slice(0, 20) } : {}),
       }
     })
   }

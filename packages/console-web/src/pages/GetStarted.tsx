@@ -14,7 +14,7 @@ import SpaceBetween from '@cloudscape-design/components/space-between'
 import StatusIndicator from '@cloudscape-design/components/status-indicator'
 import Table from '@cloudscape-design/components/table'
 import Tabs from '@cloudscape-design/components/tabs'
-import type { SetupInfo, Tier } from '@auto-router/console-contract'
+import type { Dialect, LaneBinding, SetupInfo, Tier } from '@auto-router/console-contract'
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { useLatest, useSetup } from '../api/hooks.ts'
@@ -120,9 +120,9 @@ function Content({ s }: { s: SetupInfo }) {
             : <StatusIndicator type="warning">{t('getStarted.step4.notFound')}</StatusIndicator>)}
           {latest.error && <StatusIndicator type="error">{t('state.error.title')}</StatusIndicator>}
         </>)}
-        <ExpandableSection variant="container" headerText={t('getStarted.models.title')} defaultExpanded>
+        <ExpandableSection variant="container" headerText={s.lane ? t('lanes.me.title') : t('getStarted.models.title')} defaultExpanded>
           <SpaceBetween size="s">
-            <Box>{s.mode === 'observe' ? t('getStarted.models.observe', { observeDefaults: Object.values(s.observeDefaults).map(shortModel).join(', ') || '—' }) : s.mode === 'auto' ? t('getStarted.models.auto') : t('ext.getStarted.models.unknown')}</Box>
+            {s.lane ? <LaneModels lane={s.lane} /> : <Box>{s.mode === 'observe' ? t('getStarted.models.observe', { observeDefaults: Object.values(s.observeDefaults).map(shortModel).join(', ') || '—' }) : s.mode === 'auto' ? t('getStarted.models.auto') : t('ext.getStarted.models.unknown')}</Box>}
             {s.tierLimit?.maxTier && <Box>{t('decision.cap', { maxTier: t(`enum.tier.${s.tierLimit.maxTier}`) })}</Box>}
             {s.pools.map((p) => (
               <Table key={p.dialect} variant="embedded" header={<Header variant="h3">{t('policy.pool.dialect', { dialect: t(`enum.dialect.${p.dialect}`) })}</Header>}
@@ -164,3 +164,19 @@ function Content({ s }: { s: SetupInfo }) {
   )
 }
 
+const DIALECTS: Dialect[] = ['anthropic-messages', 'openai-responses', 'openai-chat']
+
+/** ADR 0004: a caller bound to a lane is served by its models only, whatever it asks for (no pools, no tier limit). */
+export function LaneModels({ lane }: { lane: LaneBinding }) {
+  const { t } = useI18n()
+  return (
+    <SpaceBetween size="s">
+      <Alert type="info" data-testid="lane-binding">{t('lanes.me.bound', { name: lane.name })}</Alert>
+      <Table variant="embedded" ariaLabels={{ tableLabel: t('lanes.me.title') }} items={DIALECTS.map((d) => ({ d, models: lane.models[d] ?? [] }))} trackBy="d"
+        columnDefinitions={[
+          { id: 'api', header: t('lanes.me.col.api'), cell: (r) => t(`enum.dialect.${r.d}`), isRowHeader: true },
+          { id: 'models', header: t('lanes.me.col.models'), cell: (r) => (r.models.length ? r.models.map(shortModel).join(', ') : <Box color="text-status-warning">{t('lanes.me.noModel')}</Box>) },
+        ]} />
+    </SpaceBetween>
+  )
+}

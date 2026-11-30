@@ -21,6 +21,8 @@ export interface MemberSettings {
   group: PrincipalGroup
   budget?: Budget
   cap?: Cap
+  /** ADR 0004: the sealed lane the principal is bound to (principals.json `lane`). */
+  lane?: string
   /** Service clients: display name and description (members' names live in Cognito). */
   name?: string
   description?: string
@@ -90,6 +92,8 @@ export interface RollupItem {
    * before 17 stored one: readers fall back to the catalog tier.
    */
   servedTier?: string
+  /** ADR 0004: the lane the cell's lines were served in (the rollup sk's 4th segment); absent outside lanes. */
+  lane?: string
 }
 
 /**
@@ -132,6 +136,8 @@ export interface ConfigReport {
 /** A router `source: "state"` line (periodic, every 5 min and on every change). */
 export interface StateReport extends ConfigReport {
   identityKeys?: { configured?: boolean; loaded?: boolean; kids?: number; versions?: Record<string, unknown> }
+  /** The router image's features (config line `features`, codes), e.g. 'lanes'; absent from images before them. */
+  features?: string[]
 }
 
 export interface UsageStore {

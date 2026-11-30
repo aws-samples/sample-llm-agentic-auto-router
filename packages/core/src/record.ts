@@ -6,6 +6,7 @@ import type {
 } from './types.ts'
 import { turnKeyOf } from './assess.ts'
 import { serial, sharedOf, type Carried, type DeferredField, type Late, type LateRegistry } from './deferred.ts'
+import { laneRootOf } from './decide.ts'
 import { parseReason } from './reason.ts'
 import { blockSetOf, entryFrom, isRecordLive, recordsOf, recordTtlMs, TTL_MS, warmTokens, writeTtlFor } from './warmth.ts'
 
@@ -114,6 +115,13 @@ async function recordNow(
   if (lastBlock !== undefined) state.lastPrefixHash = lastBlock
   // Task 11-20: the items a served strip dropped stay dropped on every later request of the lineage.
   if (decision.strip !== undefined && decision.strip.keys.length > 0) state.stripKeys = unionKeys(state.stripKeys, decision.strip.keys)
+  // ADR 0004: the lane this lineage was served in (kept when a later decision is outside it: the lineage was in it).
+  const entered = decision.lane !== undefined && (state.lane?.name !== decision.lane.name || state.lane.sealed !== decision.lane.sealed)
+  if (entered && decision.lane !== undefined) {
+    state.lane = { name: decision.lane.name, sealed: decision.lane.sealed, atMs: nowMs }
+    // The session root follows its first lane (sub-agents, side calls and later lineages of the root are held in it).
+    await store.noteRootLane?.(laneRootOf(s.session), { name: decision.lane.name, sealed: decision.lane.sealed })
+  }
   delete state.lastFailure
   if (state.failures) {
     const rest = { ...state.failures }
@@ -233,6 +241,7 @@ function applyAssessed(state: SessionState, d: Decision, turnKey: string): void 
   state.assessed = { turnKey, assessorId: a.assessorId, status: a.status, latencyMs: a.latencyMs }
   if (a.tier !== undefined) state.assessed.tier = a.tier
   if (a.confidence !== undefined) state.assessed.confidence = a.confidence
+  if (a.lane !== undefined) state.assessed.lane = a.lane
   if (a.opinion !== undefined && a.opinion.held !== true) {
     state.heldOpinion = { tier: a.opinion.tier, confidence: a.opinion.confidence, assessorId: a.assessorId }
     // Task 11-18: the opaque mark travels with the opinion (and with the turn's record, so a reuse keeps it).
@@ -340,12 +349,19 @@ function unionKeys(stored: string[] | undefined, keys: readonly string[]): strin
   return [...out]
 }
 
-/** Profiles (models + failover ids) in the dialect pool: the bound on SessionState.failures. */
+/** Profiles (models + failover ids) in the dialect pool and lanes: the bound on SessionState.failures. */
 function poolProfileCount(policy: Policy, dialect: Dialect): number {
   const ids = new Set<string>()
   for (const e of policy.pools[dialect]?.models ?? []) {
     ids.add(e.model)
     for (const f of e.failover ?? []) ids.add(f)
+  }
+  // Lane models fail over among themselves (ADR 0004): their failures need room in the same map.
+  for (const lane of Object.values(policy.lanes ?? {})) {
+    for (const e of lane.models[dialect] ?? []) {
+      ids.add(e.model)
+      for (const f of e.failover ?? []) ids.add(f)
+    }
   }
   return ids.size
 }

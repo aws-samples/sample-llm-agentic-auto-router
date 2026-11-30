@@ -648,6 +648,28 @@
             "zh-CN": "调用方的档位上限移除了更高档位的模型；这不计为路由节省。"
           },
           "tone": "notice"
+        },
+        "lane-enter": {
+          "label": {
+            "en": "Entered the lane",
+            "zh-CN": "进入通道"
+          },
+          "desc": {
+            "en": "The request moved into a lane (binding, rule, alias or assessor rule) and is served by a model of the lane.",
+            "zh-CN": "请求进入通道（绑定、规则、别名或评估规则），由通道中的模型服务。"
+          },
+          "tone": "neutral"
+        },
+        "lane-gate": {
+          "label": {
+            "en": "Other lane model",
+            "zh-CN": "换用通道内其他模型"
+          },
+          "desc": {
+            "en": "The lane model in use no longer fits the request, so another model of the same lane serves it.",
+            "zh-CN": "正在使用的通道模型已不适合此请求，改由同一通道的另一个模型服务。"
+          },
+          "tone": "notice"
         }
       }
     },
@@ -1990,6 +2012,83 @@
             "zh-CN": "401：router 没有可用的密钥集（jwks.json 缺失或过期）；会触发告警。"
           },
           "tone": "error"
+        },
+        "lane-unavailable": {
+          "label": {
+            "en": "Lane not available",
+            "zh-CN": "通道不可用"
+          },
+          "desc": {
+            "en": "403: the caller is bound to a lane that is not a sealed lane of the active policy, so the request is refused rather than served outside it.",
+            "zh-CN": "403：调用方绑定的通道不是生效策略中的封闭通道，因此请求被拒绝，而不是在通道外服务。"
+          },
+          "tone": "error"
+        },
+        "lane-pin-outside": {
+          "label": {
+            "en": "Model outside the lane",
+            "zh-CN": "模型在通道外"
+          },
+          "desc": {
+            "en": "403: the request named a model outside the lane its caller is bound to (or the sealed lane its session is in).",
+            "zh-CN": "403：请求指定了调用方所绑定通道（或其会话所在的封闭通道）之外的模型。"
+          },
+          "tone": "notice"
+        },
+        "lane-no-model": {
+          "label": {
+            "en": "No lane model for this API",
+            "zh-CN": "通道没有此接口的模型"
+          },
+          "desc": {
+            "en": "400: the sealed lane has no model that speaks this API. Add one to the lane, or use another client.",
+            "zh-CN": "400：封闭通道中没有支持此接口的模型。请为通道添加模型，或改用其他客户端。"
+          },
+          "tone": "notice"
+        },
+        "lane-context": {
+          "label": {
+            "en": "Too long for the lane",
+            "zh-CN": "超出通道模型的上下文"
+          },
+          "desc": {
+            "en": "400: no model of the sealed lane fits this request's context.",
+            "zh-CN": "400：封闭通道中没有模型能容纳此请求的上下文。"
+          },
+          "tone": "notice"
+        },
+        "lane-not-portable": {
+          "label": {
+            "en": "Cannot move into the lane",
+            "zh-CN": "无法移入通道"
+          },
+          "desc": {
+            "en": "400: the conversation carries state (for example encrypted reasoning) that cannot move to the lane's models. Start a new session.",
+            "zh-CN": "400：对话带有无法转到通道模型的状态（例如加密推理）。请开始新会话。"
+          },
+          "tone": "notice"
+        },
+        "lane-conflict": {
+          "label": {
+            "en": "Session in another lane",
+            "zh-CN": "会话在其他通道中"
+          },
+          "desc": {
+            "en": "409: the session is in another sealed lane than the one the caller is bound to. Start a new session.",
+            "zh-CN": "409：会话所在的封闭通道与调用方绑定的通道不同。请开始新会话。"
+          },
+          "tone": "notice"
+        },
+        "lane-retired": {
+          "label": {
+            "en": "Lane removed",
+            "zh-CN": "通道已移除"
+          },
+          "desc": {
+            "en": "409: the sealed lane this session was in was removed or unsealed, so the session cannot continue. Start a new session.",
+            "zh-CN": "409：此会话所在的封闭通道已被删除或取消封闭，会话无法继续。请开始新会话。"
+          },
+          "tone": "notice"
         }
       }
     },

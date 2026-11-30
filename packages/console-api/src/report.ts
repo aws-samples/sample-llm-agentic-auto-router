@@ -55,7 +55,9 @@ export interface ReportFilter { callers?: string[]; models?: string[]; tiers?: s
 function keyOf(dim: UsageDimension, it: RollupItem, catalog: PriceCatalog): string {
   switch (dim) {
     case 'model': return it.servedModel
-    case 'tier': return itemTier(it, catalog)
+    // Lanes are not tiers (ADR 0004): a lane row stands apart in the tier view.
+    case 'tier': return it.lane !== undefined ? `lane:${it.lane}` : itemTier(it, catalog)
+    case 'lane': return it.lane ?? '-'
     case 'dialect': return it.dialect
     case 'day': return it.day
     case 'caller': return it.principal
@@ -148,6 +150,8 @@ export function savingsReport(items: RollupItem[], o: {
     promptCacheSaving: usd(c(total, 'cnet')), otherColdCost: usd(c(total, 'cold')),
     // A of the capped requests: 17's cap_a when present, else A* (= B − R of the cap row).
     capped: { requests: c(total, 'cap_n'), A: usd(total.cap_a ?? capB - capR), B: usd(capB) },
+    // ADR 0004: served in lanes, outside every savings figure (no tier baseline prices a lane).
+    ...(c(total, 'ex_lane') > 0 ? { lanes: { requests: c(total, 'ex_lane'), spendUsd: usd(c(total, 'laneSpend')) } } : {}),
     unmetered: unmetered(total), ...(o.callers ? { callers: [...o.callers.values()] } : {}),
   }
   // A tier baseline the pool cannot honour in some dialect is shown, never silently priced on another tier.

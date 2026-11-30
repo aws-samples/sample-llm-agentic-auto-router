@@ -2,7 +2,7 @@
 import type { SwapEffect } from '@auto-router/console-contract'
 import { describe, expect, it } from 'vitest'
 import { MemoryInvoker } from './memory.ts'
-import { ADMIN, BAKED, baseDocument, call, ev, LUNA, setup, v22, type Setup , keysLoaded } from './test-fixtures.ts'
+import { ADMIN, BAKED, baseDocument, call, ev, LUNA, MEMBER_SUB, setup, v22, type Setup , keysLoaded } from './test-fixtures.ts'
 
 const BASE = BAKED
 const activate = (s: Setup, body: Record<string, unknown>) => call(s.handler, ev('POST', '/api/admin/config/activate', { body }))
@@ -130,6 +130,15 @@ describe('activate', () => {
     expect((await validate(s, auto)).body.effects).toEqual([expect.objectContaining({ effect: 'assessor-mode', severity: 'info' })])
     expect((await activate(s, { document: auto, comment: 'auto', baseVersion: BASE })).status).toBe(201)
     expect((await validate(s, baseDocument())).body.effects).toEqual([expect.objectContaining({ effect: 'assessor-mode', severity: 'warn' })])
+  })
+
+  it('identity below require is refused while callers are bound to lanes (ADR 0004, 422 lane-binding-identity)', async () => {
+    const s = setup()
+    s.console.members.get(`user:${MEMBER_SUB}`)!.lane = 'hr'
+    const r = await activate(s, { document: { ...baseDocument(), identity: { mode: 'observe' } }, comment: 'c', baseVersion: BASE, confirmDisruptive: true })
+    expect(r).toMatchObject({ status: 422, body: { error: { code: 'lane-binding-identity', issues: [{ path: '/identity/mode', rule: 'lane-binding-identity' }] } } })
+    delete s.console.members.get(`user:${MEMBER_SUB}`)!.lane
+    expect((await activate(s, { document: { ...baseDocument(), identity: { mode: 'observe' } }, comment: 'c', baseVersion: BASE, confirmDisruptive: true })).status).toBe(201)
   })
 
   it('identity require needs every running task to report its signing keys (0d §7)', async () => {

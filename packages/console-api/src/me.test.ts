@@ -249,3 +249,20 @@ describe('packs, gateway, health, audit', () => {
     expect(s.logs.at(-1)).toEqual({ kind: 'console-api', requestId: 'req-1', method: 'GET', route: 'me.profile', status: 200, ms: 0, principal: me })
   })
 })
+
+describe('a member bound to a lane (ADR 0004)', () => {
+  it('profile and setup show the lane and its models; no pools and no tier limit', async () => {
+    const s = setup()
+    const d = baseDocument() as ReturnType<typeof baseDocument> & { policy: { pools: Record<string, { models: Array<{ model: string }> }>; lanes?: unknown } }
+    const model = d.policy.pools['anthropic-messages']!.models[0]!.model
+    d.policy.lanes = { hr: { sealed: true, models: { 'anthropic-messages': [{ model }] } } }
+    s.objects.objects.set('config/baked.json', JSON.stringify(d))
+    s.console.members.get(`user:${MEMBER_SUB}`)!.lane = 'hr'
+    const prof = await call(s.handler, ev('GET', '/api/me/profile', { as: MEMBER }))
+    expect(prof.body.lane).toEqual({ name: 'hr', models: { 'anthropic-messages': [model] } })
+    expect(prof.body).not.toHaveProperty('tierLimit')
+    const st = await call(s.handler, ev('GET', '/api/me/setup', { as: MEMBER }))
+    expect(st.body).toMatchObject({ pools: [], lane: { name: 'hr' } })
+    expect(st.body.aliases['auto:hr']).toBeUndefined() // the raw document has no aliases block: the router adds auto:<lane>
+  })
+})

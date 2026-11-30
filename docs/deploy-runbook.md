@@ -171,6 +171,7 @@ They take effect within about 30 seconds without a deploy.
 | Console version | `<ConsoleUrl>/build.json` | the commit you deployed (console deploys only) |
 | Usage ingest | Lambda `$P-usage-ingest` `Errors` metric since the deploy; `$P-usage-ingest-dlq` depth | 0 and 0 |
 | Router logs | `/<prefix>/router`: lines with `kind = "error"` since the deploy | none new |
+| Lane support (only when callers are bound to lanes) | `/<prefix>/router`: `kind = "config"` lines of every new task | `features` contains `lanes` (section 9) |
 
 If the DLQ is not empty after a fix, replay it as described in
 [packages/usage-ingest/README.md](../packages/usage-ingest/README.md#failures-and-replay).
@@ -258,6 +259,31 @@ below the limits and watch `AWS/Bedrock-AgentCore` `Throttles` for methods your 
 | A deploy succeeded but the new version misbehaves | Prepare a clean tree at the previous good commit (section 3) and deploy it with the same `CTX`. Diff first: a rollback must not drop resources that later deploys added on purpose (for example the state table). |
 | A configuration version misbehaves | In the console, open Routing policy, Versions, and activate the previous version. No deploy needed. |
 | Usage records failed to ingest | Fix, then replay the DLQ (see section 6). |
+
+**Lane bindings and router image rollbacks.** When any member or service client is bound to a lane (console: member
+or service client detail, lane binding), never roll the router image back to a version without lane support. Such an
+image ignores `policy.lanes` and silently drops every caller-list entry that has a `lane`, so bound callers are
+served by the ordinary pool, outside their lane, with no error (a document with lane aliases or lane rule targets it
+rejects, and runs on another configuration). A configuration rollback in the console is safe by contrast: activating a
+version without the bound lane refuses those callers (403 `lane-unavailable`) instead of serving them elsewhere.
+
+- **Check before a rollback** that the target image supports lanes: every router config line, including the periodic
+  state lines, carries `features: ["lanes"]`. In CloudWatch Logs Insights on `/<prefix>/router`:
+  ```
+  fields @timestamp, @logStream, source, features
+  | filter kind = "config"
+  | sort @timestamp desc
+  ```
+  Every running task (log stream) must show recent lines with `lanes` in `features`. The console refuses a new binding
+  until every running task reports it, but it cannot stop a rollback of bindings that already exist.
+- **If you must roll back to an image without lanes**, first stop the bound callers' traffic by disabling those
+  members and service clients (blocks work on every image). Removing a binding instead would send their requests to
+  the pool.
+- **Identity must stay `require`** while bindings exist: in `observe`, a request without a token is served unbound.
+  The console refuses to activate a lower identity mode while any caller is bound; do not deploy with a lower
+  `-c identityMode` either, since the router uses it when the active configuration document sets no identity mode.
+  Whichever way the mode drops, every router config and principals line then carries
+  `lane-binding-unenforced:<mode>` while bindings exist: alarm on it if you rely on bindings.
 
 ## 10. Teardown
 

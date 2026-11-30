@@ -31,7 +31,9 @@ export interface RequestLog {
    * `session` is already its label (or, with x-router-parent-session, the parent's). A log property only.
    */
   clientSession?: string
-  decision?: Pick<Decision, 'action' | 'point' | 'mode' | 'model' | 'reason' | 'policyVersion'> & Partial<Pick<Decision, 'wouldChoose' | 'estimate' | 'projected' | 'projectedAssessed'>>
+  decision?: Pick<Decision, 'action' | 'point' | 'mode' | 'model' | 'reason' | 'policyVersion'> & Partial<Pick<Decision, 'wouldChoose' | 'estimate' | 'projected' | 'projectedAssessed' | 'lane'>>
+  /** ADR 0004: the lane the caller is bound to (a code), on every line of a bound caller, refusals included. */
+  lane?: string
   servedModel?: string
   /**
    * The provider of the request's model (11-28 external providers): 'bedrock' or a registry provider id (a code). An
@@ -210,6 +212,12 @@ export interface AssessorLog {
   customMissing?: string[]
   /** The tier with every admin rule acting (observe ones as if on), when it differs from `proposedTier`. */
   shadowTier?: Tier
+  /** ADR 0004: the lane an act admin lane rule named (served when `applied`), and the rule. Codes only. */
+  lane?: string
+  laneRule?: string
+  /** ADR 0004: the lane with every admin rule acting (observe ones as if on), when it differs from `lane`. */
+  shadowLane?: string
+  shadowLaneRule?: string
   /** The card's lineage kind; admin rules never change a sub-agent's tier. */
   lineageKind?: 'root' | 'subagent'
   /** The lineage's held opinion before this turn (same assessor id): its tier and the admin rule ids it acted on. */

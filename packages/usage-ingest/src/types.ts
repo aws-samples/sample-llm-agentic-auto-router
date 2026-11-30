@@ -23,6 +23,8 @@ export interface DecisionLine {
   projected?: { model: string; switch: boolean }
   /** Observe mode: the model auto would serve with the assessor's proposal applied (parent 11-09 contract). */
   projectedAssessed?: { model: string; switch: boolean }
+  /** ADR 0004 (router ≥ lanes): the decision was made inside this lane. */
+  lane?: { name: string; sealed: boolean; source: string }
 }
 
 export interface AssessorLine {
@@ -63,6 +65,11 @@ export interface AssessorLine {
   custom?: Record<string, string>
   customMissing?: string[]
   shadowTier?: Tier
+  /** ADR 0004: the lane an act admin lane rule named, the rule, and the shadow lane (codes). */
+  lane?: string
+  laneRule?: string
+  shadowLane?: string
+  shadowLaneRule?: string
   prev?: { tier: Tier; mark?: string[] }
   /** Router ≥ custom assessor rules: the card's lineage kind on fresh consultations with admin rules. */
   lineageKind?: 'root' | 'subagent'
@@ -121,6 +128,8 @@ export interface RouterLine {
   compactionRequest?: true
   /** A client's one-off side call (router ≥ 2026-11-22): 'thread-title' = the Codex TUI's title request. */
   sideCall?: 'thread-title'
+  /** ADR 0004 (router ≥ lanes): the lane the caller is bound to, on every line of a bound caller (refusals included). */
+  lane?: string
 }
 
 /**

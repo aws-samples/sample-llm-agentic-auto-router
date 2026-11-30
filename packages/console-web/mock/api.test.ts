@@ -678,3 +678,126 @@ describe('admin assessor rules (task 11-18): validation, evidence route, transla
     } finally { await s.close() }
   })
 })
+
+describe('lanes (ADR 0004, MOCK_LANES=1): bindings, records, usage, savings, effects', () => {
+  const { from, to, iso } = range()
+  const asAdmin = (s: MockStack) => ({ authorization: `Bearer ${s.mint({})}`, 'content-type': 'application/json' })
+  const asMia = (s: MockStack) => ({ authorization: `Bearer ${s.mint({ sub: 'u-mia', 'cognito:groups': ['member'] })}` })
+  const patch = (s: MockStack, path: string, body: unknown) => fetch(s.apiUrl + path, { method: 'PATCH', headers: asAdmin(s), body: JSON.stringify(body) })
+  const errorOf = async (r: Response) => ((await r.json()) as { error: { code: string; message: string; issues?: Array<{ rule?: string }> } }).error
+
+  it('the demo version validates; Mia is bound to hr and sees the lane instead of pools and her tier limit', async () => {
+    const s = await startMock({ apiPort: 0, idpPort: 0, appOrigins: [APP], lanes: true })
+    try {
+      const st = (await (await fetch(s.apiUrl + '/api/admin/config', { headers: asAdmin(s) })).json()) as ConfigState
+      expect(Object.keys((st.active.document.policy as { lanes: object }).lanes)).toEqual(['hr', 'research'])
+      expect(st.effective?.identityMode.value).toBe('require')
+      const v = (await (await fetch(s.apiUrl + '/api/admin/config/validate', { method: 'POST', headers: asAdmin(s), body: JSON.stringify({ document: st.active.document }) })).json()) as { ok: boolean; issues: unknown[] }
+      expect(v.issues).toEqual([])
+      const members = (await (await fetch(s.apiUrl + '/api/admin/members', { headers: asAdmin(s) })).json()) as { items: Array<{ id: string; lane?: string }> }
+      expect(members.items.find((m) => m.id === 'u-mia')?.lane).toBe('hr')
+      const setup = (await (await fetch(s.apiUrl + '/api/me/setup', { headers: asMia(s) })).json()) as { lane?: unknown; pools: unknown[]; tierLimit?: unknown }
+      expect(setup.lane).toEqual({ name: 'hr', models: { 'anthropic-messages': ['global.anthropic.claude-sonnet-5-5'] } })
+      expect(setup.pools).toEqual([])
+      expect(setup.tierLimit).toBeUndefined()
+      const profile = (await (await fetch(s.apiUrl + '/api/me/profile', { headers: asMia(s) })).json()) as Profile
+      expect(profile.lane?.name).toBe('hr')
+      expect(profile.tierLimit).toBeUndefined()
+    } finally { await s.close() }
+  })
+
+  it('binding: sealed lanes of the effective policy only, under identity require, with lane support; null unbinds', async () => {
+    const s = await startMock({ apiPort: 0, idpPort: 0, appOrigins: [APP], lanes: true })
+    try {
+      const noah = '/api/admin/members/u-noah'
+      for (const [lane, text] of [['research', 'not sealed'], ['nope', 'no lane nope'], ['Bad Name', 'lane name']] as const) {
+        const r = await patch(s, noah, { lane })
+        expect(r.status, lane).toBe(422)
+        const e = await errorOf(r)
+        expect(e.code).toBe('lane-binding-invalid')
+        expect(e.message).toContain(text)
+        expect(e.issues?.[0]?.rule).toBe('lane-binding-invalid')
+      }
+      const ok = await patch(s, noah, { lane: 'hr' })
+      expect(ok.status).toBe(200)
+      expect(((await ok.json()) as { lane?: string }).lane).toBe('hr')
+      // An unrelated change leaves the binding alone; null unbinds.
+      expect(((await (await patch(s, noah, { budget: null })).json()) as { lane?: string }).lane).toBe('hr')
+      expect(((await (await patch(s, noah, { lane: null })).json()) as { lane?: string }).lane).toBeUndefined()
+      // Service clients: the same rules on create and patch.
+      const c = await fetch(s.apiUrl + '/api/admin/service-clients', { method: 'POST', headers: asAdmin(s), body: JSON.stringify({ name: 'hr-bot', lane: 'hr' }) })
+      expect(c.status).toBe(201)
+      expect(((await c.json()) as { client: { lane?: string } }).client.lane).toBe('hr')
+      expect((await patch(s, '/api/admin/service-clients/c-ci', { lane: 'research' })).status).toBe(422)
+    } finally { await s.close() }
+
+    // Below require (the default demo is identity observe) and without router support, every binding is refused.
+    const plain = await startMock({ apiPort: 0, idpPort: 0, appOrigins: [APP] })
+    try {
+      const st = (await (await fetch(plain.apiUrl + '/api/admin/config', { headers: asAdmin(plain) })).json()) as ConfigState
+      const doc = { ...st.active.document, policy: { ...st.active.document.policy, lanes: { hr: { sealed: true, models: { 'anthropic-messages': [{ model: 'global.anthropic.claude-sonnet-5-5' }] } } } } }
+      expect((await fetch(plain.apiUrl + '/api/admin/config/activate', { method: 'POST', headers: asAdmin(plain), body: JSON.stringify({ document: doc, comment: 'lane', baseVersion: st.active.version }) })).status).toBe(200)
+      const r = await patch(plain, '/api/admin/members/u-noah', { lane: 'hr' })
+      expect(r.status).toBe(422)
+      expect((await errorOf(r)).message).toContain("identity mode 'require'")
+    } finally { await plain.close() }
+    const old = await startMock({ apiPort: 0, idpPort: 0, appOrigins: [APP], lanes: true, noLaneSupport: true })
+    try {
+      const r = await patch(old, '/api/admin/members/u-noah', { lane: 'hr' })
+      expect(r.status).toBe(422)
+      expect((await errorOf(r)).message).toContain('lane support')
+    } finally { await old.close() }
+  })
+
+  it('activation refuses identity below require while callers are bound (422 lane-binding-identity)', async () => {
+    const s = await startMock({ apiPort: 0, idpPort: 0, appOrigins: [APP], lanes: true })
+    try {
+      const st = (await (await fetch(s.apiUrl + '/api/admin/config', { headers: asAdmin(s) })).json()) as ConfigState
+      const r = await fetch(s.apiUrl + '/api/admin/config/activate', { method: 'POST', headers: asAdmin(s), body: JSON.stringify({ document: { ...st.active.document, identity: { mode: 'observe' } }, comment: 'observe', baseVersion: st.active.version, confirmDisruptive: true }) })
+      expect(r.status).toBe(422)
+      expect((await errorOf(r)).code).toBe('lane-binding-identity')
+    } finally { await s.close() }
+  })
+
+  it('records carry the lane and filter by it; usage has a lane dimension and lane rows in the tier view; savings report lanes apart', async () => {
+    const s = await startMock({ apiPort: 0, idpPort: 0, appOrigins: [APP], lanes: true })
+    try {
+      const recs = (await (await fetch(`${s.apiUrl}/api/admin/records?from=${iso.from}&to=${iso.to}&lane=hr&limit=200`, { headers: asAdmin(s) })).json()) as Page<RecordSummary>
+      expect(recs.items.length).toBeGreaterThan(5)
+      expect(recs.items.every((r) => r.lane === 'hr')).toBe(true)
+      expect(recs.items.some((r) => r.errorCode === 'lane-pin-outside' && r.status === 403)).toBe(true)
+      const byLane = (await (await fetch(`${s.apiUrl}/api/me/usage?from=${from}&to=${to}&groupBy=lane`, { headers: asMia(s) })).json()) as UsageReport
+      expect(byLane.rows.map((r) => r.key).sort()).toEqual(['-', 'hr'])
+      const byTier = (await (await fetch(`${s.apiUrl}/api/admin/usage?from=${from}&to=${to}&groupBy=tier`, { headers: asAdmin(s) })).json()) as UsageReport
+      expect(byTier.rows.map((r) => r.key)).toContain('lane:hr')
+      const sv = (await (await fetch(`${s.apiUrl}/api/admin/usage?view=savings&from=${from}&to=${to}`, { headers: asAdmin(s) })).json()) as SavingsReport
+      expect(sv.lanes?.requests).toBe(12)
+      expect(sv.lanes?.spendUsd).toBeGreaterThan(0)
+      // The default demo has no lane traffic: no lanes block.
+      const plain = (await (await fetch(`${stack.apiUrl}/api/admin/usage?view=savings&from=${from}&to=${to}`, { headers: { authorization: `Bearer ${stack.mint({})}` } })).json()) as SavingsReport
+      expect(plain.lanes).toBeUndefined()
+    } finally { await s.close() }
+  })
+
+  it('swap effects: unsealing or removing a sealed lane is disruptive; a rule into a missing lane is invalid; the HR sentence proposes a sealed-lane rule', async () => {
+    const s = await startMock({ apiPort: 0, idpPort: 0, appOrigins: [APP], lanes: true })
+    try {
+      const st = (await (await fetch(s.apiUrl + '/api/admin/config', { headers: asAdmin(s) })).json()) as ConfigState
+      const validate = async (doc: unknown) => (await (await fetch(s.apiUrl + '/api/admin/config/validate', { method: 'POST', headers: asAdmin(s), body: JSON.stringify({ document: doc }) })).json()) as { ok: boolean; issues: Array<{ rule?: string }>; effects: Array<{ effect: string; severity: string; lane?: string }> }
+      const doc = structuredClone(st.active.document) as unknown as { policy: { lanes: Record<string, { sealed: boolean }> } }
+      doc.policy.lanes.hr!.sealed = false
+      expect((await validate(doc)).effects).toContainEqual(expect.objectContaining({ effect: 'lane-unsealed', severity: 'disruptive', lane: 'hr' }))
+      const gone = structuredClone(st.active.document) as unknown as { policy: { lanes: Record<string, unknown>; rules: Array<{ lane?: string }> }; assessor: { customRules: Array<{ lane?: string }> } }
+      delete gone.policy.lanes.hr
+      gone.assessor.customRules = gone.assessor.customRules.filter((r) => r.lane !== 'hr')
+      expect((await validate(gone)).effects).toContainEqual(expect.objectContaining({ effect: 'lane-removed', severity: 'disruptive', lane: 'hr' }))
+      const dangling = structuredClone(gone) as typeof gone
+      dangling.assessor.customRules.push({ id: 'x-hr', lane: 'hr', instruction: 'HR work.', state: 'observe' } as never)
+      expect((await validate(dangling)).issues.map((i) => i.rule)).toContain('lane-unknown')
+      const tr = (await (await fetch(s.apiUrl + '/api/admin/config/rules/translate', { method: 'POST', headers: asAdmin(s), body: JSON.stringify({ text: 'HR work goes only to the hr lane', locale: 'en' }) })).json()) as { rules: Array<{ lane?: string }>; assessorRules: Array<{ lane?: string }>; sealedLaneRule?: true }
+      expect(tr.sealedLaneRule).toBe(true)
+      expect(tr.rules[0]?.lane).toBe('hr')
+      expect(tr.assessorRules[0]?.lane).toBe('hr')
+    } finally { await s.close() }
+  })
+})

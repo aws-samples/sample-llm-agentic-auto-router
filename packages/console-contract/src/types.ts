@@ -80,6 +80,8 @@ export type ErrorCode =
   | 'snapshot-unavailable'    // 503: admin.models.add: no capture snapshot yet, the published catalog's snapshot is missing or invalid, or the published catalog cannot be read (run a refresh)
   | 'rollback-unavailable'    // 409: admin.catalog.rollback: no older version in the pointer history, or the target is not in it
   | 'invoke-failed'           // 502: the refresh or grant function could not be invoked; the models.json change (if any) is kept
+  | 'lane-binding-invalid'    // 422 (ADR 0004): a member or client binding names no sealed lane of the effective policy, or identity is not 'require'
+  | 'lane-binding-identity'   // 422 (ADR 0004): config.activate would leave identity below 'require' while callers are bound to lanes
   | 'model-in-policy'         // 409: admin.models.unconfirm of a model the active or deploy-time configuration uses (pool model, failover, observe default, assessor model)
   | 'catalog-held'            // 409: admin.models.confirm while the catalog is held after a rollback (resume with admin.catalog.refresh resumeAfterRollback first)
   | 'rollback-invalid'        // 409: admin.catalog.rollback: the configuration in force does not validate against the target version (issues[])
@@ -219,6 +221,9 @@ export interface DeploymentInfo {
   dataAsOf?: string
 }
 
+/** ADR 0004: a caller's lane binding as the caller sees it: the lane and its models per dialect. */
+export interface LaneBinding { name: string; models: Partial<Record<Dialect, string[]>> }
+
 export interface Profile {
   principal: PrincipalKey
   username: string
@@ -229,6 +234,8 @@ export interface Profile {
   groups: string[]
   budget?: BudgetStatus
   tierLimit?: Cap
+  /** ADR 0004: the caller is bound to this sealed lane: every request is served by its models only. */
+  lane?: LaneBinding
   /** First request ever attributed to this caller; absent → first sign-in lands on Get started. */
   firstRequestAt?: string
   deployment: DeploymentInfo
@@ -236,7 +243,8 @@ export interface Profile {
 
 // ---------------------------------------------------------------------------------------------------- usage
 
-export type UsageDimension = 'model' | 'tier' | 'dialect' | 'day' | 'caller'
+/** 'lane' (ADR 0004): the lane a request was served in, '-' outside lanes; in 'tier', a lane row is `lane:<name>`. */
+export type UsageDimension = 'model' | 'tier' | 'dialect' | 'day' | 'caller' | 'lane'
 
 /** Query of GET /api/me/usage and /api/admin/usage. 'caller' dimension and filter: admin only (else 400). */
 export interface UsageQuery extends DayRange {
@@ -333,6 +341,8 @@ export interface SavingsReport extends SavingsBlock {
   otherColdCost: number
   /** Requests a tier limit forced down (design 0.16): not a routing saving. */
   capped: { requests: number; A: number; B: number }
+  /** ADR 0004: requests served in lanes and their spend; outside every savings figure. Absent when none. */
+  lanes?: { requests: number; spendUsd: number }
   unmetered: Unmetered
   /**
    * Tier baselines ('standard', 'frontier') only: dialects in the range whose pool in force has no model of that
@@ -374,6 +384,8 @@ export interface RecordQuery {
   point?: DecisionPoint[]
   model?: string[]
   tier?: Tier[]
+  /** ADR 0004: records of these lanes only. */
+  lane?: string[]
   status?: StatusClass[]
   mode?: RouterMode
   assessor?: boolean
@@ -411,6 +423,8 @@ export interface RecordSummary {
   errorCode?: string
   /** A client's one-off side call (router ≥ 2026-11-22): 'thread-title' = the Codex TUI's title request. */
   sideCall?: 'thread-title'
+  /** ADR 0004: the lane the request was served in, else the caller's binding (e.g. on a refusal). */
+  lane?: string
   flags: {
     failover?: true
     miss?: MissReason
@@ -601,10 +615,13 @@ export interface SetupInfo {
   /** Always set by console-api (optional until the mock API fills it). */
   effective?: EffectiveSettings
   observeDefaults: Partial<Record<Dialect, string>>
-  aliases: Record<string, Tier | 'default'>
+  /** `lane:<name>` targets: lanes (ADR 0004; every lane has `auto:<lane>`). */
+  aliases: Record<string, Tier | 'default' | `lane:${string}`>
   /** Filtered to the caller's tier limit. */
   pools: PoolView[]
   tierLimit?: Cap
+  /** ADR 0004: the caller's lane binding (then `pools` is empty: the lane's models serve every request). */
+  lane?: LaneBinding
   budget?: BudgetStatus
   refreshDays: number
   /** Request headers the gateway forwards (README "Endpoints and headers", incl. x-api-key). */
@@ -630,6 +647,8 @@ export interface Member {
   costThisMonthUsd: number
   budget?: Budget
   tierLimit?: Cap
+  /** ADR 0004: the sealed lane every request of the member is served in. */
+  lane?: string
   /** A change (disable, enable, role, limit) waits for the router's next poll. */
   applying?: true
 }
@@ -643,8 +662,9 @@ export interface MemberDetail extends Member {
   budgetStatus?: BudgetStatus
 }
 
-export interface InviteRequest { email: string; name: string; role: Role; budget?: Budget; tierLimit?: Cap }
-export interface MemberPatch { role?: Role; budget?: Budget | null; tierLimit?: Cap | null }
+export interface InviteRequest { email: string; name: string; role: Role; budget?: Budget; tierLimit?: Cap; lane?: string }
+/** `lane`: a sealed lane of the effective policy, under identity require (422 lane-binding-invalid otherwise); null unbinds. */
+export interface MemberPatch { role?: Role; budget?: Budget | null; tierLimit?: Cap | null; lane?: string | null }
 /** No reset-mfa: the user pool has MFA off (user decision 2026-11-08). */
 export type MemberAction = 'resend-invite' | 'disable' | 'enable' | 'sign-out'
 export interface ActionRequest<A extends string> { action: A }
@@ -662,14 +682,16 @@ export interface ServiceClient {
   scope: string
   budget?: Budget
   tierLimit?: Cap
+  /** ADR 0004: the sealed lane every request of the client is served in. */
+  lane?: string
 }
 
-export interface CreateClientRequest { name: string; description?: string; budget?: Budget; tierLimit?: Cap }
+export interface CreateClientRequest { name: string; description?: string; budget?: Budget; tierLimit?: Cap; lane?: string }
 export interface ClientsResponse { items: ServiceClient[]; identity: Delivery }
 
 /** The secret is returned once, on create and on rotate, and never stored by the console. */
 export interface ClientSecretResponse { client: ServiceClient; secret: string; tokenEndpoint: string; scope: string }
-export interface ClientPatch { name?: string; description?: string; budget?: Budget | null; tierLimit?: Cap | null }
+export interface ClientPatch { name?: string; description?: string; budget?: Budget | null; tierLimit?: Cap | null; lane?: string | null }
 export type ClientAction = 'rotate-secret' | 'disable' | 'enable'
 
 // ---------------------------------------------------------------------------------------------------- config
@@ -687,7 +709,9 @@ export type CustomRuleState = 'observe' | 'act'
  */
 export interface CustomRuleView {
   id: string
-  tier: Tier
+  /** Exactly one of tier and lane (ADR 0004: a lane rule sends matching conversations into a lane, best effort). */
+  tier?: Tier
+  lane?: string
   instruction: string
   state: CustomRuleState
 }
@@ -924,7 +948,9 @@ export interface PolicyRuleView {
      */
     effort?: string[]
   }
-  tier: Tier
+  /** Exactly one of tier and lane (ADR 0004: a rule may send matching requests into a lane). */
+  tier?: Tier
+  lane?: string
 }
 
 export interface TranslateRulesRequest {
@@ -948,7 +974,9 @@ export type UnsupportedReason =
 export interface TranslatedAssessorRule {
   /** The words of the sentence it comes from, in the request's language. */
   source: string
-  tier: Tier
+  /** Exactly one of tier and lane (ADR 0004). */
+  tier?: Tier
+  lane?: string
   /** 1–600 characters, one line. */
   instruction: string
 }
@@ -957,6 +985,8 @@ export interface TranslateRulesResponse {
   rules: PolicyRuleView[]
   /** Admin assessor rules for the parts about task content (≤ 3; absent from older console-api versions). */
   assessorRules?: TranslatedAssessorRule[]
+  /** ADR 0004: a proposed rule targets a sealed lane: rules are best effort; only a member binding keeps a caller inside it. */
+  sealedLaneRule?: true
   /** Parts of the sentence that became no rule; `text` quotes the part, in the request's language. */
   unsupported: Array<{ text: string; reason: UnsupportedReason }>
   model: string
@@ -986,10 +1016,14 @@ export interface SwapEffect {
     | 'identity-strengthened'
     /** console-api: the effective assessor mode changes (warn when leaving auto, info otherwise). */
     | 'assessor-mode'
+    /** core (ADR 0004): lane changes; removing or unsealing a sealed lane, or a model of one, is disruptive. */
+    | 'lane-added' | 'lane-removed' | 'lane-sealed' | 'lane-unsealed' | 'lane-model-added' | 'lane-model-removed'
     | (string & {})
   severity: SwapSeverity
   dialect?: Dialect
   model?: string
+  /** The lane a lane-* effect is about. */
+  lane?: string
   /** English detail; the console renders its own copy from `effect` when it has one. */
   detail: string
   /** Console-side count of affected sessions or requests, when known. */

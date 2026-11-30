@@ -188,3 +188,17 @@ describe('transaction bound with admin rules', () => {
     expect(rKeys(store).length).toBe(200)
   })
 })
+
+describe('R# admin lane rules (ADR 0004)', () => {
+  it('a lane rule acts when the line was served in its lane through the assessor; shadow lanes count for the rule that names them', async () => {
+    const store = new FakeStore()
+    const inLane = (d: NonNullable<RouterLine['decision']>) => ({ ...d, lane: { name: 'hr', sealed: true, source: 'assessor' } })
+    const l1 = line(1, { matched: [VIS], basis: [], laneRule: VIS, lane: 'hr' }, served('fx.frontier'))
+    l1.decision = inLane(l1.decision as NonNullable<RouterLine['decision']>)
+    const l2 = line(2, { matched: [OTH], basis: [], shadowLane: 'hr', shadowLaneRule: OTH }, served('fx.standard'))
+    await ingest(payload([l1, l2]), deps(store))
+    expect(store.counters.get(kVis)).toMatchObject({ j: 2, m: 1, ap: 1, usl: 1 })
+    expect(store.counters.get(kOth)).toMatchObject({ j: 2, m: 1, shl: 1 })
+    expect(store.counters.get(kOth)).not.toHaveProperty('ap')
+  })
+})

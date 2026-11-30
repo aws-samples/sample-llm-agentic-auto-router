@@ -6,7 +6,7 @@
 //
 // Image-dependent inputs (the packs the image bundles, the assessor adapter check) are passed in by the caller:
 // router = what its image bundles; console = the manifest of the image ECS reports as running.
-import { checkPolicyAgainstCatalog, PolicyError, validateCap, validatePolicy, type Cap, type Policy } from '@auto-router/core/policy'
+import { checkPolicyAgainstCatalog, isLaneName, PolicyError, validateCap, validatePolicy, type Cap, type Policy } from '@auto-router/core/policy'
 import { findModel, mergeRegistry, providersIssues, REGISTRY_VERSION_PATTERN, type EgressBoundary, type ModelPrice, type PriceCatalog, type ProviderRegistry, type ProvidersSection } from '@auto-router/pricing'
 import { CUSTOM_RULE_LIMITS, PRESET_CUSTOM_RULES, validateCustomRules, type CustomRule } from '@auto-router/assessor/custom'
 
@@ -349,6 +349,16 @@ export function validateConfigDocument(raw: unknown, bedrockOrEffective: PriceCa
       }
     }
   }
+  // ADR 0004: an admin rule's lane must be one of the policy's (the two sections change together in a document).
+  const ruleLanes = Array.isArray(assessor?.customRules) ? (assessor.customRules as Array<{ id?: unknown; lane?: unknown }>) : []
+  ruleLanes.forEach((r, i) => {
+    if (typeof r.lane === 'string' && policy?.lanes?.[r.lane] === undefined) issues.push(`assessor.customRules[${i}].lane: lane-unknown: the policy has no lane '${r.lane}'`)
+  })
+  // ADR 0004: a binding holds only for verified callers; outside 'require' an unauthenticated request is served unbound.
+  // A warning here (the router never sees principals.json with the document); the console refuses the combination.
+  if (policy && Object.values(policy.lanes ?? {}).some((l) => l.sealed) && identity !== undefined && identity.mode !== 'require') {
+    warnings.push(`identity.mode: lane-binding-unenforced: sealed lanes bind callers only under 'require' (got '${identity.mode}')`)
+  }
   if (issues.length > 0 || !policy || seq === undefined) return { ok: false, issues }
   const doc: ConfigDocument = { schemaVersion: 1, version: raw.version as string, seq, policy, access }
   if (assessor) doc.assessor = assessor
@@ -461,15 +471,26 @@ export type Section = (typeof SECTIONS)[number]
 
 // ---------------------------------------------------------------- principals (identity/principals.json)
 
-export interface PrincipalEntry { group?: GroupName; cap?: Cap }
+export interface PrincipalEntry {
+  group?: GroupName
+  cap?: Cap
+  /**
+   * ADR 0004: the sealed lane the principal is bound to. INVALID_LANE when the entry names a lane in a malformed way:
+   * a binding is never dropped (that would serve the caller outside its lane), it is refused (resolveLane).
+   */
+  lane?: string
+}
+/** PrincipalEntry.lane of an entry whose `lane` is not a valid lane name. */
+export const INVALID_LANE = '!invalid'
 /** Principal key "<kind>:<id>", kind user | client (the verified principal of C2). */
 export type Principals = ReadonlyMap<string, PrincipalEntry>
 // Cognito client ids are ClientIdType `[\w+]+` (1-128): '+' must be accepted, or a valid client could never be listed.
 const PRINCIPAL_KEY = /^(user|client):[A-Za-z0-9._+-]{1,128}$/
 
 /**
- * `{ "<kind>:<id>": { group?, cap? } }`. Only a non-object rejects the file; an invalid entry is skipped (counted in
- * `warnings`). A group missing from the active document's access.groups is not an error here (the document may
+ * `{ "<kind>:<id>": { group?, cap?, lane? } }`. Only a non-object rejects the file; an invalid entry is skipped (counted
+ * in `warnings`), except one that has a `lane` key (ADR 0004: fail closed): it is kept with its lane (INVALID_LANE when
+ * malformed) and without the fields that are invalid, so the caller is refused rather than served outside its lane. A group missing from the active document's access.groups is not an error here (the document may
  * change independently): resolveCap reports it.
  */
 export function validatePrincipals(raw: unknown): Checked<Principals> {
@@ -484,8 +505,13 @@ export function validatePrincipals(raw: unknown): Checked<Principals> {
     if (!PRINCIPAL_KEY.test(key)) issues.push(`${at}: key "<user|client>:<id>" required`)
     else if (!isObj(v)) issues.push(`${at}: object required`)
     else {
-      for (const k of Object.keys(v)) if (k !== 'group' && k !== 'cap') issues.push(`${at}.${k}: unknown field (group | cap)`)
+      for (const k of Object.keys(v)) if (k !== 'group' && k !== 'cap' && k !== 'lane') issues.push(`${at}.${k}: unknown field (group | cap | lane)`)
       const e: PrincipalEntry = {}
+      const bound = Object.hasOwn(v, 'lane')
+      if (bound) {
+        if (isLaneName(v.lane)) e.lane = v.lane
+        else { e.lane = INVALID_LANE; issues.push(`${at}.lane: a lane name required`) }
+      }
       if (v.group !== undefined) {
         if ((GROUPS as readonly unknown[]).includes(v.group)) e.group = v.group as GroupName
         else issues.push(`${at}.group: one of ${GROUPS.join('|')}`)
@@ -494,11 +520,25 @@ export function validatePrincipals(raw: unknown): Checked<Principals> {
         const c = validateCap(v.cap, `${at}.cap`, issues)
         if (c) e.cap = c
       }
-      if (issues.length === 0) out.set(key, e)
+      if (issues.length === 0 || bound) out.set(key, e)
     }
     if (issues.length > 0) warnings.push(issues.join('; '))
   }
   return { ok: true, value: out, ...(warnings.length ? { warnings } : {}) }
+}
+
+/**
+ * ADR 0004: the lane a principal is bound to. `{}`: not bound (no principal, no entry, no lane). `{ lane }`: a sealed
+ * lane of the policy. `{ refuse }`: bound, but the lane is malformed, missing from the policy or not sealed: the caller
+ * is refused (403 lane-unavailable), never served outside it.
+ */
+export type ResolvedLane = { lane?: undefined; refuse?: undefined } | { lane: string; refuse?: undefined } | { lane?: undefined; refuse: 'lane-unavailable'; named: string }
+export function resolveLane(policy: Pick<Policy, 'lanes'>, principals: Principals, principal: string | undefined): ResolvedLane {
+  if (principal === undefined) return {}
+  const name = principals.get(principal)?.lane
+  if (name === undefined) return {}
+  const lane = name === INVALID_LANE ? undefined : policy.lanes?.[name]
+  return lane?.sealed === true ? { lane: name } : { refuse: 'lane-unavailable', named: name }
 }
 
 export interface ResolvedCap { cap?: Cap; source: 'principal' | 'group' | 'none'; issue?: 'unknown-group' }

@@ -159,7 +159,8 @@ export function validateConfigDocument(raw: unknown, ctx: DocContext): DocResult
     // 11-10 C1: failover holds other entry points of the same model; another model there is refused here (the router
     // only warns, so documents activated before this check keep working).
     for (const f of failoverOtherModel(policy)) {
-      issues.push({ path: pointer('policy', 'pools', f.dialect, 'models', String(f.index), 'failover', String(f.failoverIndex)),
+      const at = f.lane !== undefined ? ['lanes', f.lane, 'models', f.dialect, String(f.index)] : ['pools', f.dialect, 'models', String(f.index)]
+      issues.push({ path: pointer('policy', ...at, 'failover', String(f.failoverIndex)),
         message: `${f.failover} is another model, not another entry point of ${f.model}: leave failover empty, or put a second model in the same tier`,
         code: 'schema', rule: 'failover-other-model' })
     }

@@ -4,7 +4,7 @@
 
 import type { ConfigDocument, Dialect, PolicyRuleView, Tier } from '@auto-router/console-contract'
 import type { MessageKey, Translate } from '../../../i18n/messages.ts'
-import { aliasesOf, DIALECTS, modelForTier, packAutoCount, policyOf, readMode, readRules, type RoutingCtx } from './model.ts'
+import { aliasesOf, DIALECTS, laneOfAlias, modelForTier, packAutoCount, policyOf, readMode, readRules, type RoutingCtx } from './model.ts'
 import { modelName } from './names.ts'
 
 export interface Sentence { key: MessageKey; values?: Record<string, Val> }
@@ -33,6 +33,9 @@ export const tierLabel = (t: Tier): Sentence => S(`policy.tier.${t}`)
 export const tierInSentence = (t: Tier): Sentence => S('policy.tier.inSentence', { label: tierLabel(t) })
 
 const code = (s: string) => `\`${s}\``
+
+/** "lane `hr`" (ADR 0004: lanes are not tiers, so never a difficulty word). */
+export const laneInSentence = (name: string): Sentence => S('lanes.inSentence', { name: code(name) })
 
 /** The conditions of a rule (§5.2), or "Every request". */
 export function conditions(r: PolicyRuleView): Val {
@@ -70,8 +73,21 @@ export function modelsFor(doc: ConfigDocument, ctx: Pick<RoutingCtx, 'catalog'>,
   return { join: 'dot', items }
 }
 
+/** "Claude: Sonnet 5.5, Haiku 5.5 · OpenAI Responses: GPT-6 Luna": the models a lane lists per client type ("no model" when none). */
+export function laneModelsFor(doc: ConfigDocument, name: string): Val {
+  const lane = policyOf(doc).lanes?.[name]
+  const items: Val[] = []
+  for (const d of DIALECTS) {
+    const ms = (lane?.models[d] ?? []).map((e) => modelName(e.model))
+    if (ms.length) items.push(S('policy.rule.models.part', { client: S(`policy.client.short.${d}`), model: { join: 'list', items: ms } }))
+  }
+  return items.length ? { join: 'dot', items } : S('lanes.noModels')
+}
+
 export const ruleSentence = (r: PolicyRuleView, doc: ConfigDocument, ctx: Pick<RoutingCtx, 'catalog'>): Sentence =>
-  S('policy.rule.sentence', { conditions: conditions(r), tier: tierInSentence(r.tier), models: modelsFor(doc, ctx, r.tier) })
+  r.lane !== undefined
+    ? S('policy.rule.sentence', { conditions: conditions(r), tier: laneInSentence(r.lane), models: laneModelsFor(doc, r.lane) })
+    : S('policy.rule.sentence', { conditions: conditions(r), tier: tierInSentence(r.tier ?? 'standard'), models: modelsFor(doc, ctx, r.tier ?? 'standard') })
 
 /** The one sentence a Custom routing mode shows (§3.3), else undefined. */
 export function customModeSentence(doc: ConfigDocument, ctx: RoutingCtx): Sentence | undefined {
@@ -96,14 +112,20 @@ export function summary(doc: ConfigDocument, ctx: RoutingCtx): Summary {
     if (!pool) continue
     const name = (t: Tier) => { const m = modelForTier(p, ctx, d, t); return m ? modelName(m) : '—' }
     const auto: Sentence[] = [S('policy.summary.default', { model: name(pool.defaultTier), tier: tierInSentence(pool.defaultTier) })]
-    for (const r of rules) auto.push(S('policy.summary.rule', { conditions: conditions(r), model: name(r.tier), tier: tierInSentence(r.tier) }))
+    const laneModel = (l: string) => { const ms = (p.lanes?.[l]?.models[d] ?? []).map((e) => modelName(e.model)); return ms.length ? ms.join(', ') : '—' }
+    for (const r of rules) {
+      auto.push(r.lane !== undefined
+        ? S('policy.summary.rule', { conditions: conditions(r), model: laneModel(r.lane), tier: laneInSentence(r.lane) })
+        : S('policy.summary.rule', { conditions: conditions(r), model: name(r.tier ?? 'standard'), tier: tierInSentence(r.tier ?? 'standard') }))
+    }
     if (p.sessionTier === 'root') auto.push(S('policy.summary.sessionTier'))
     if (a?.mode === 'auto') {
       const custom = a.autoRules === 'all' ? undefined : customModeSentence({ ...doc, policy: { ...p, mode: 'auto' } }, ctx)
       auto.push(custom ?? S('policy.summary.assessor.auto', { easy: name('fast'), hard: name('frontier'), normal: name(pool.defaultTier) }))
     }
     const fixed = Object.entries(aliases).filter(([, v]) => v !== 'default')
-    if (fixed.length) auto.push(S('policy.summary.aliases', { list: { join: 'list', items: fixed.map(([n, v]) => S('policy.summary.alias', { name: n, model: name(v as Tier) })) } }))
+    const aliasModel = (v: string): Val => { const l = laneOfAlias(v as never); return l !== undefined ? S('lanes.aliasTarget', { lane: laneInSentence(l), models: laneModel(l) }) : name(v as Tier) }
+    if (fixed.length) auto.push(S('policy.summary.aliases', { list: { join: 'list', items: fixed.map(([n, v]) => S('policy.summary.alias', { name: n, model: aliasModel(v) })) } }))
     for (const [n] of Object.entries(aliases).filter(([n, v]) => v === 'default' && n !== 'auto')) auto.push(S('policy.summary.aliasDefault', { name: n }))
     auto.push(S('policy.summary.pins'))
 
@@ -120,6 +142,8 @@ export function summary(doc: ConfigDocument, ctx: RoutingCtx): Summary {
   }
   const shared: Sentence[] = []
   if (perDialect.length === 0) shared.push(S('policy.summary.noPools'))
+  // Lanes (ADR 0004): each has `auto:<lane>`; a sealed one refuses what it cannot serve, an open one hands it back.
+  for (const [n, l] of Object.entries(p.lanes ?? {})) shared.push(S(l.sealed ? 'lanes.summary.sealed' : 'lanes.summary.open', { lane: laneInSentence(n), alias: code(`auto:${n}`), models: laneModelsFor(doc, n) }))
   if (a?.mode === 'observe') shared.push(S('policy.summary.assessor.observe'))
   // Admin assessor rules (task 11-18): how many only record and how many act (with the assessor off they are kept, not judged).
   const custom = (a as { customRules?: Array<{ state?: unknown }> } | undefined)?.customRules

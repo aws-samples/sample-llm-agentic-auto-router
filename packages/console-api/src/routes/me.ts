@@ -1,7 +1,7 @@
 // Self routes: the caller's own data. The principal always comes from the verified token (ctx.caller), never from
 // a parameter, and another principal's record or session is 404 (ids cannot be probed).
 import type {
-  Budget, BudgetStatus, Cap, ConfigureJson, LatestResponse, PoolView, Profile, SetupInfo, Tier,
+  Budget, BudgetStatus, Cap, ConfigureJson, LaneBinding, LatestResponse, PoolView, Profile, SetupInfo, Tier,
 } from '@auto-router/console-contract'
 import { DEFAULT_BASELINE } from '@auto-router/console-contract'
 import { HttpError } from '../http.ts'
@@ -53,8 +53,18 @@ export function configureJson(env: Deps['env']): { json?: ConfigureJson; missing
   }
 }
 
-type PolicyView = { mode?: 'observe' | 'auto'; aliases?: Record<string, Tier | 'default'>; observeDefaults?: Record<string, string>
-  pools?: Record<string, { defaultTier?: Tier; models?: Array<{ model: string; tier?: Tier }> }> }
+type PolicyView = { mode?: 'observe' | 'auto'; aliases?: Record<string, Tier | 'default' | `lane:${string}`>; observeDefaults?: Record<string, string>
+  pools?: Record<string, { defaultTier?: Tier; models?: Array<{ model: string; tier?: Tier }> }>
+  lanes?: Record<string, { sealed?: boolean; models?: Record<string, Array<{ model: string }>> }> }
+
+/** ADR 0004: the caller's binding with the lane's models (undefined when not bound, or the lane is gone). */
+export function laneBindingOf(policy: PolicyView, m: MemberSettings | undefined): LaneBinding | undefined {
+  const lane = m?.lane !== undefined ? policy.lanes?.[m.lane] : undefined
+  if (!lane || !m?.lane) return undefined
+  const models: LaneBinding['models'] = {}
+  for (const [d, list] of Object.entries(lane.models ?? {})) models[d as keyof LaneBinding['models']] = list.map((e) => e.model)
+  return { name: m.lane, models }
+}
 
 /** Pools as tiers → models, filtered to the caller's tier limit (pins listed in allowPins stay visible). */
 export function poolViews(deps: Deps, policy: PolicyView, cap: Cap | undefined): PoolView[] {
@@ -79,9 +89,11 @@ const profile: Handler = async ({ caller, deps }) => {
   const u = await deps.directory.userBySub(caller.sub)
   const settings = await deps.console.getSettings()
   const budget = await budgetStatus(deps, caller.key, access.budget)
+  const lane = laneBindingOf((eff.values.policy ?? {}) as PolicyView, m)
   const body: Profile = {
     principal: caller.key, username: caller.username, ...(u?.name ? { name: u.name } : {}), ...(u?.email ? { email: u.email } : {}),
-    role: m?.group === 'admin' ? 'admin' : 'member', groups: caller.groups, ...(budget ? { budget } : {}), ...(access.cap ? { tierLimit: access.cap } : {}),
+    role: m?.group === 'admin' ? 'admin' : 'member', groups: caller.groups, ...(budget ? { budget } : {}), ...(access.cap && !lane ? { tierLimit: access.cap } : {}),
+    ...(lane ? { lane } : {}),
     deployment: {
       // Effective values (0d-effective-config): document ?? baked, else 'unknown'; never a guessed default.
       prefix: deps.env.prefix, region: deps.env.region, mode: eff.settings.routerMode.value ?? 'unknown', identityMode: eff.settings.identityMode.value ?? 'unknown',
@@ -97,8 +109,11 @@ const setup: Handler = async (ctx) => {
   const { deps } = ctx
   const env = deps.env
   const eff = await effectiveConfig(deps)
-  const access = await effectiveAccess(deps, await deps.console.getMember(ctx.caller.key), eff.values.access)
+  const member = await deps.console.getMember(ctx.caller.key)
+  const access = await effectiveAccess(deps, member, eff.values.access)
   const policy = (eff.values.policy ?? {}) as PolicyView
+  // A bound caller (ADR 0004) is served by its lane only: no pools, no tier limit (it does not apply in a lane).
+  const lane = laneBindingOf(policy, member)
   const cj = configureJson(env)
   const budget = await budgetStatus(deps, ctx.caller.key, access.budget)
   const body: SetupInfo = {
@@ -108,7 +123,8 @@ const setup: Handler = async (ctx) => {
     ...(env.invokeScope ? { scope: env.invokeScope } : {}), ...(env.callbackPorts ? { redirectPorts: [...env.callbackPorts] } : {}),
     ...(env.codexOauthPort ? { codexOauthPort: env.codexOauthPort } : {}), ...(cj.json ? { configureJson: cj.json } : {}),
     mode: eff.settings.routerMode.value ?? 'unknown', identityMode: eff.settings.identityMode.value ?? 'unknown', effective: eff.settings, observeDefaults: { ...(policy.observeDefaults ?? {}) },
-    aliases: { ...(policy.aliases ?? {}) }, pools: poolViews(deps, policy, access.cap), ...(access.cap ? { tierLimit: access.cap } : {}),
+    aliases: { ...(policy.aliases ?? {}) }, pools: lane ? [] : poolViews(deps, policy, access.cap), ...(access.cap && !lane ? { tierLimit: access.cap } : {}),
+    ...(lane ? { lane } : {}),
     ...(budget ? { budget } : {}), refreshDays: env.refreshDays,
     // Members learn only that something is missing; admins see the names (4f §4.6).
     ...(cj.missing.length ? { missing: ctx.caller.role === 'admin' ? cj.missing : ['deployment'] } : {}),

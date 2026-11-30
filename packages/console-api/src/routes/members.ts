@@ -11,6 +11,8 @@ import type { Deps, DirectoryUser, MemberSettings } from '../ports.ts'
 import type { Ctx, Handler } from '../app.ts'
 import { applyOptional, audit, budgetOf, capOf, iso, monthOf, nanoToUsd, onlyKeys, stringField, SUB } from './common.ts'
 import { budgetStatus } from './me.ts'
+import { effectiveConfig, routerSupports } from '../effective.ts'
+import { isLaneName } from '@auto-router/core/policy'
 
 export const PRINCIPALS_KEY = 'identity/principals.json'
 export const BLOCKS_KEY = 'identity/blocks.json'
@@ -21,11 +23,29 @@ const ROLES: readonly Role[] = ['admin', 'member']
 
 // ---------------------------------------------------------------- identity objects
 
-/** `{ "<kind>:<id>": { group, cap? } }` from every MEMBER item (design §2.1). */
-export function principalsDocument(members: readonly MemberSettings[]): Record<string, { group: string; cap?: MemberSettings['cap'] }> {
-  const out: Record<string, { group: string; cap?: MemberSettings['cap'] }> = {}
-  for (const m of [...members].sort((a, b) => (a.key < b.key ? -1 : 1))) out[m.key] = { group: m.group, ...(m.cap ? { cap: m.cap } : {}) }
+/** `{ "<kind>:<id>": { group, cap?, lane? } }` from every MEMBER item (design §2.1; lane: ADR 0004). */
+export function principalsDocument(members: readonly MemberSettings[]): Record<string, { group: string; cap?: MemberSettings['cap']; lane?: string }> {
+  const out: Record<string, { group: string; cap?: MemberSettings['cap']; lane?: string }> = {}
+  for (const m of [...members].sort((a, b) => (a.key < b.key ? -1 : 1))) out[m.key] = { group: m.group, ...(m.cap ? { cap: m.cap } : {}), ...(m.lane ? { lane: m.lane } : {}) }
   return out
+}
+
+/**
+ * ADR 0004: a binding names a sealed lane of the effective policy, and holds only under identity require (otherwise an
+ * unauthenticated request is served unbound). undefined = no change, null = unbind. 422 lane-binding-invalid otherwise.
+ */
+async function laneOf(deps: Deps, v: unknown, at: string): Promise<string | null | undefined> {
+  if (v === undefined || v === null) return v
+  const bad = (message: string): never => { throw new HttpError(422, 'lane-binding-invalid', message, [{ path: at, message, code: 'access', rule: 'lane-binding-invalid' }]) }
+  if (typeof v !== 'string' || !isLaneName(v)) bad('a lane name is required')
+  const eff = await effectiveConfig(deps)
+  const lanes = (eff.values.policy as { lanes?: Record<string, { sealed?: unknown }> } | undefined)?.lanes
+  const lane = lanes?.[v as string]
+  if (!lane) bad(`the active policy has no lane ${v as string}`)
+  if (lane?.sealed !== true) bad(`lane ${v as string} is not sealed: only a sealed lane keeps a caller's requests inside it`)
+  if (eff.values.identity?.mode !== 'require') bad("a binding needs identity mode 'require': otherwise a request without a token is served outside the lane")
+  if (!(await routerSupports(deps, 'lanes'))) bad('not every running router task reports lane support: deploy a router image with lanes first')
+  return v as string
 }
 
 export function blocksDocument(members: readonly MemberSettings[], etag: string) {
@@ -96,7 +116,7 @@ function memberView(u: DirectoryUser, m: MemberSettings | undefined, spentNano: 
     id: u.sub, username: u.username, ...(u.name ? { name: u.name } : {}), email: u.email,
     role: m?.group === 'admin' ? 'admin' : m?.group === 'member' ? 'member' : u.groups.includes('admin') ? 'admin' : 'member',
     status: statusOf(u, m), mfa: u.mfa ? 'enrolled' : 'not-enrolled', createdAt: u.createdAt, costThisMonthUsd: nanoToUsd(spentNano),
-    ...(m?.budget ? { budget: m.budget } : {}), ...(m?.cap ? { tierLimit: m.cap } : {}),
+    ...(m?.budget ? { budget: m.budget } : {}), ...(m?.cap ? { tierLimit: m.cap } : {}), ...(m?.lane ? { lane: m.lane } : {}),
   }
 }
 
@@ -194,7 +214,7 @@ async function clientSettings(deps: Deps, id: string | undefined): Promise<Membe
 const clientView = (deps: Deps, m: MemberSettings, spentNano?: number): ServiceClient => ({
   id: m.key.slice('client:'.length), name: m.name ?? '', ...(m.description ? { description: m.description } : {}), status: m.disabled ? 'disabled' : 'active',
   createdAt: m.createdAt, costThisMonthUsd: nanoToUsd(spentNano), scope: deps.env.invokeScope ?? '',
-  ...(m.budget ? { budget: m.budget } : {}), ...(m.cap ? { tierLimit: m.cap } : {}),
+  ...(m.budget ? { budget: m.budget } : {}), ...(m.cap ? { tierLimit: m.cap } : {}), ...(m.lane ? { lane: m.lane } : {}),
 })
 const secretResponse = (deps: Deps, m: MemberSettings, secret: string): ClientSecretResponse => ({
   client: clientView(deps, m), secret, tokenEndpoint: deps.env.tokenEndpoint ?? '', scope: deps.env.invokeScope ?? '',
@@ -218,7 +238,7 @@ export const memberHandlers: Record<string, Handler> = {
   'admin.members.invite': async (ctx: Ctx) => {
     const { deps } = ctx
     const b = requireObject(jsonBody(ctx.event))
-    onlyKeys(b, ['email', 'name', 'role', 'budget', 'tierLimit'])
+    onlyKeys(b, ['email', 'name', 'role', 'budget', 'tierLimit', 'lane'])
     const email = (stringField(b, 'email', { max: 254 }) as string).toLowerCase()
     if (!EMAIL.test(email)) throw new HttpError(400, 'bad-request', 'email: an e-mail address is required')
     const name = stringField(b, 'name', { max: 100 }) as string
@@ -226,16 +246,17 @@ export const memberHandlers: Record<string, Handler> = {
     const role = b.role as Role
     const budget = budgetOf(b.budget, 'budget') ?? undefined
     const cap = capOf(b.tierLimit, '/tierLimit') ?? undefined
+    const lane = (await laneOf(deps, b.lane, '/lane')) ?? undefined
     let u: DirectoryUser | 'exists'
     try { u = await deps.directory.createUser({ email, name, role }) } catch (e) {
       throw new HttpError(502, 'invite-failed', `Cognito refused the invite (${e instanceof Error ? e.name : 'error'})`)
     }
     if (u === 'exists') throw new HttpError(409, 'email-exists', 'a user with this e-mail exists')
     const now = iso(deps.now())
-    const m: MemberSettings = { key: userKey(u), group: role, createdAt: now, updatedAt: now, ...(budget ? { budget } : {}), ...(cap ? { cap } : {}) }
+    const m: MemberSettings = { key: userKey(u), group: role, createdAt: now, updatedAt: now, ...(budget ? { budget } : {}), ...(cap ? { cap } : {}), ...(lane ? { lane } : {}) }
     await deps.console.putMember(m)
     // The e-mail is the member's identifier in the directory; the audit keeps the principal id only.
-    await publishAndAudit(ctx, { principals: true }, { action: 'member.invite', target: m.key, summary: `invited as ${role}`, after: { role, budget, tierLimit: cap } })
+    await publishAndAudit(ctx, { principals: true }, { action: 'member.invite', target: m.key, summary: `invited as ${role}`, after: { role, budget, tierLimit: cap, lane } })
     return { status: 201, body: memberView(u, m, 0) }
   },
   'admin.members.get': async ({ params, deps }: Ctx) => ({ body: await detail(deps, await userOf(deps, params.id)) }),
@@ -243,7 +264,7 @@ export const memberHandlers: Record<string, Handler> = {
     const { deps } = ctx
     const u = await userOf(deps, ctx.params.id)
     const b = requireObject(jsonBody(ctx.event))
-    onlyKeys(b, ['role', 'budget', 'tierLimit'])
+    onlyKeys(b, ['role', 'budget', 'tierLimit', 'lane'])
     const before = await settingsFor(deps, u)
     const m: MemberSettings = { ...before, updatedAt: iso(deps.now()) }
     let roleChanged = false
@@ -258,10 +279,11 @@ export const memberHandlers: Record<string, Handler> = {
     }
     applyOptional(m, 'budget', budgetOf(b.budget, 'budget'))
     applyOptional(m, 'cap', capOf(b.tierLimit, '/tierLimit'))
+    applyOptional(m, 'lane', await laneOf(deps, b.lane, '/lane'))
     await deps.console.putMember(m) // first: console authorization follows the item at once
     if (roleChanged) await deps.directory.setRole(u.username, m.group as Role) // the token claim follows at its next refresh
     await publishAndAudit(ctx, { principals: true }, { action: roleChanged ? 'member.role' : 'member.update', target: m.key, summary: `updated ${Object.keys(b).join(', ')}`,
-      before: { role: before.group, budget: before.budget, tierLimit: before.cap }, after: { role: m.group, budget: m.budget, tierLimit: m.cap } })
+      before: { role: before.group, budget: before.budget, tierLimit: before.cap, lane: before.lane }, after: { role: m.group, budget: m.budget, tierLimit: m.cap, lane: m.lane } })
     return { body: await detail(deps, (await deps.directory.getUser(u.username)) ?? u) }
   },
   'admin.members.action': memberAction,
@@ -285,25 +307,26 @@ export const memberHandlers: Record<string, Handler> = {
   'admin.clients.create': async (ctx: Ctx) => {
     const { deps } = ctx
     const b = requireObject(jsonBody(ctx.event))
-    onlyKeys(b, ['name', 'description', 'budget', 'tierLimit'])
+    onlyKeys(b, ['name', 'description', 'budget', 'tierLimit', 'lane'])
     const name = stringField(b, 'name', { max: 64 }) as string
     if (!/^[A-Za-z0-9 ._-]+$/.test(name)) throw new HttpError(400, 'bad-request', 'name: letters, digits, space, . _ -')
     const description = stringField(b, 'description', { max: 200, optional: true })
     const budget = budgetOf(b.budget, 'budget') ?? undefined
     const cap = capOf(b.tierLimit, '/tierLimit') ?? undefined
+    const lane = (await laneOf(deps, b.lane, '/lane')) ?? undefined
     const { clientId, secret } = await deps.clients.createClient(name)
     const now = iso(deps.now())
     const m: MemberSettings = { key: `client:${clientId}`, group: 'service', name, createdAt: now, updatedAt: now,
-      ...(description ? { description } : {}), ...(budget ? { budget } : {}), ...(cap ? { cap } : {}) }
+      ...(description ? { description } : {}), ...(budget ? { budget } : {}), ...(cap ? { cap } : {}), ...(lane ? { lane } : {}) }
     await deps.console.putMember(m)
-    await publishAndAudit(ctx, { principals: true }, { action: 'client.create', target: m.key, summary: `created ${name}`, after: { name, budget, tierLimit: cap } })
+    await publishAndAudit(ctx, { principals: true }, { action: 'client.create', target: m.key, summary: `created ${name}`, after: { name, budget, tierLimit: cap, lane } })
     return { status: 201, body: secretResponse(deps, m, secret) }
   },
   'admin.clients.patch': async (ctx: Ctx) => {
     const { deps } = ctx
     const before = await clientSettings(deps, ctx.params.id)
     const b = requireObject(jsonBody(ctx.event))
-    onlyKeys(b, ['name', 'description', 'budget', 'tierLimit'])
+    onlyKeys(b, ['name', 'description', 'budget', 'tierLimit', 'lane'])
     const m: MemberSettings = { ...before, updatedAt: iso(deps.now()) }
     const name = stringField(b, 'name', { max: 64, optional: true })
     if (name !== undefined) m.name = name
@@ -311,9 +334,10 @@ export const memberHandlers: Record<string, Handler> = {
     if (description !== undefined) m.description = description
     applyOptional(m, 'budget', budgetOf(b.budget, 'budget'))
     applyOptional(m, 'cap', capOf(b.tierLimit, '/tierLimit'))
+    applyOptional(m, 'lane', await laneOf(deps, b.lane, '/lane'))
     await deps.console.putMember(m)
     await publishAndAudit(ctx, { principals: true }, { action: 'client.update', target: m.key, summary: `updated ${Object.keys(b).join(', ')}`,
-      before: { name: before.name, budget: before.budget, tierLimit: before.cap }, after: { name: m.name, budget: m.budget, tierLimit: m.cap } })
+      before: { name: before.name, budget: before.budget, tierLimit: before.cap, lane: before.lane }, after: { name: m.name, budget: m.budget, tierLimit: m.cap, lane: m.lane } })
     return { body: clientView(deps, m) }
   },
   'admin.clients.action': async (ctx: Ctx) => {

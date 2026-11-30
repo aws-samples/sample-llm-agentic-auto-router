@@ -1,5 +1,6 @@
 // Members (4f §4.7): invite and manage the people who use the router. Every action is audited by the API.
 
+import Alert from '@cloudscape-design/components/alert'
 import Box from '@cloudscape-design/components/box'
 import Button from '@cloudscape-design/components/button'
 import ButtonDropdown from '@cloudscape-design/components/button-dropdown'
@@ -28,6 +29,8 @@ import { Pii, Time } from '../../components/values.tsx'
 import { useI18n } from '../../i18n/I18n.tsx'
 import type { MessageKey } from '../../i18n/messages.ts'
 import { budgetOf, capOf, draftOf, LimitsForm, type LimitsDraft } from './limits.tsx'
+import { lanePatch } from './lane-binding.tsx'
+import { LaneBadge } from '../../components/values.tsx'
 
 type Dialog =
   | { kind: 'invite' }
@@ -42,6 +45,8 @@ export function memberErrorKey(e: unknown): { key: MessageKey; values?: Record<s
     if (e.code === 'cannot-disable-self') return { key: 'members.error.self' }
     if (e.code === 'last-admin') return { key: 'members.error.lastAdmin' }
     if (e.code === 'identity-delivery-failed') return { key: 'error.identity-delivery-failed' }
+    // ADR 0004: console-api says why (no such sealed lane, identity below require, a router task without lanes).
+    if (e.code === 'lane-binding-invalid') return { key: 'lanes.error.binding', values: { message: e.message } }
   }
   return { key: 'state.error.title' }
 }
@@ -114,6 +119,7 @@ export default function Members() {
                 { id: 'cost', header: t('members.col.costMonth'), cell: (m) => f.usd(m.costThisMonthUsd) },
                 { id: 'budget', header: t('members.col.budget'), cell: (m) => (m.budget ? f.usd(m.budget.monthlyUsd) : t('budget.none')) },
                 { id: 'cap', header: t('members.col.cap'), cell: (m) => (m.tierLimit?.maxTier ? t(`enum.tier.${m.tierLimit.maxTier}`) : t('access.none')) },
+                { id: 'lane', header: t('lanes.col.lane'), cell: (m) => (m.lane ? <LaneBadge lane={m.lane} /> : '—') },
                 {
                   id: 'actions', header: t('common.details'), cell: (m) => (
                     <ButtonDropdown variant="inline-icon" expandToViewport ariaLabel={`${t('common.details')}: ${m.email}`} items={items(m)} onItemClick={(e) => {
@@ -175,7 +181,7 @@ function InviteModal({ onClose }: { onClose: () => void }) {
   const submit = () => {
     if (!emailOk || !name.trim() || budget === undefined) return
     const cap = capOf(limits)
-    invite.mutate({ email: email.trim(), name: name.trim(), role, ...(budget ? { budget } : {}), ...(cap ? { tierLimit: cap } : {}) }, {
+    invite.mutate({ email: email.trim(), name: name.trim(), role, ...(budget ? { budget } : {}), ...(cap ? { tierLimit: cap } : {}), ...(limits.lane ? { lane: limits.lane } : {}) }, {
       onSuccess: () => { flash.push({ type: 'success', content: t('members.invite.sent', { email }) }); onClose() },
       onError: (e) => { const k = memberErrorKey(e); setError(t(k.key, k.values)) },
     })
@@ -223,11 +229,13 @@ export function MemberLimitsModal({ m, onClose }: { m: Member; onClose: () => vo
   const { t } = useI18n()
   const flash = useFlash()
   const patch = usePatchMember()
-  const [d, setD] = useState<LimitsDraft>(draftOf(m.budget, m.tierLimit))
+  const [d, setD] = useState<LimitsDraft>(draftOf(m.budget, m.tierLimit, m.lane))
+  const [error, setError] = useState<string | undefined>()
   const budget = budgetOf(d)
+  const lane = lanePatch(d.lane, m.lane)
   return (
     <ConfirmModal title={`${t('budget.title')} / ${t('access.title')}: ${m.name ?? m.email}`} loading={patch.isPending} onClose={onClose}
-      onConfirm={() => { if (budget !== undefined) patch.mutate({ id: m.id, patch: { budget, tierLimit: capOf(d) } }, { onSuccess: () => { flash.push({ type: 'success', content: t('settings.saved') }); onClose() }, onError: () => flash.push({ type: 'error', content: t('state.error.title') }) }) }}
-      body={<SpaceBetween size="s"><Box color="text-body-secondary">{t('access.help')}</Box><LimitsForm d={d} onChange={setD} /></SpaceBetween>} />
+      onConfirm={() => { if (budget !== undefined) patch.mutate({ id: m.id, patch: { budget, tierLimit: capOf(d), ...(lane !== undefined ? { lane } : {}) } }, { onSuccess: () => { flash.push({ type: 'success', content: t('settings.saved') }); onClose() }, onError: (e) => { const k = memberErrorKey(e); setError(t(k.key, k.values)) } }) }}
+      body={<SpaceBetween size="s">{error && <Alert type="error" data-testid="limits-error">{error}</Alert>}<Box color="text-body-secondary">{t('access.help')}</Box><LimitsForm d={d} onChange={setD} boundTo={m.lane} /></SpaceBetween>} />
   )
 }
