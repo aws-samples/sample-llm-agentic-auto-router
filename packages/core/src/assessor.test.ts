@@ -730,7 +730,7 @@ describe('assessor: held opinion (task 11-16 D2)', () => {
     expect(start.decision).toMatchObject({ model: HAIKU, reason: expect.stringMatching(/^session-start: tier=fast via assessor\(0\.86\) → /) })
     expect(idle.decision).toMatchObject({ action: 'retain', model: HAIKU, point: 'idle-expired',
       assessment: { ...rec, held: true, opinion: { tier: 'fast', confidence: 0.86, held: true }, applied: true } })
-    expect(idle.decision.reason).toMatch(new RegExp(`^idle-expired: tier=fast via assessor:held\\(0\\.86\\) → ${HAIKU.replace(/\./g, '\\.')}; `))
+    expect(idle.decision.reason).toMatch(new RegExp(`^idle-expired: tier=fast via assessor:held\\(0\\.86\\) → ${HAIKU.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}; `))
     // a held use (and a consultation without an opinion) leaves the held opinion as it was
     expect((await hz.store.get(lineage))!.heldOpinion).toEqual({ tier: 'fast', confidence: 0.86, assessorId: 'fake/v1' })
   })

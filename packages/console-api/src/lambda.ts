@@ -30,6 +30,12 @@ export class EnvError extends Error {
 const REQUIRED = ['CONSOLE_TABLE', 'USAGE_TABLE', 'CONFIG_BUCKET', 'USER_POOL_ID', 'PREFIX', 'CONSOLE_SCOPE', 'INVOKE_SCOPE', 'GATEWAY_ID',
   'MODEL_UNIVERSE', 'ROUTER_CLUSTER', 'ROUTER_SERVICE', 'CLI_CLIENT_ID'] as const
 const list = (v: string | undefined) => (v ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+/** Drops trailing '/' in one pass (a `/\/+$/` replace backtracks quadratically on long runs of '/'). */
+function trimTrailingSlashes(v: string): string {
+  let end = v.length
+  while (end > 0 && v[end - 1] === '/') end--
+  return v.slice(0, end)
+}
 
 /**
  * The console-api dependencies from the Lambda environment (keys: a3's ConsoleStack). Optional: GATEWAY_URL,
@@ -83,7 +89,7 @@ export function depsFromEnv(env: NodeJS.ProcessEnv, clients: AwsClients): BaseDe
     if (!clients.lambda) missing.push('lambda client')
   }
   if (missing.length) throw new EnvError(missing)
-  const domain = env.COGNITO_DOMAIN?.replace(/\/+$/, '')
+  const domain = env.COGNITO_DOMAIN === undefined ? undefined : trimTrailingSlashes(env.COGNITO_DOMAIN)
   const console = new DynamoConsoleStore(clients.dynamodb, env.CONSOLE_TABLE as string)
   const usage = new DynamoUsageStore(clients.dynamodb, env.USAGE_TABLE as string, { retentionDays })
   const transport = () => bedrockTransport(new URL(`https://bedrock-runtime.${region}.amazonaws.com`), createSigV4Signer(region))

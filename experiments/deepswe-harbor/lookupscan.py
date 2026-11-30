@@ -59,7 +59,7 @@ MIN_LINE_OUTPUT, MIN_LINE_ACTION, MIN_LINES = 30, 40, 3
 # A download-shaped action (scanner v2): fetching from the network, as opposed to reading the container's own files.
 # curl/wget count only as a command (R1: not `command -v curl`, `apt-get install curl`).
 DOWNLOAD = re.compile(r'https?://|\bgit\s+(?:clone|fetch|pull|ls-remote)\b|\b(?:pip3?|uv\s+pip)\s+download\b'
-                      r'|(?:^|[\n;&|(`]|\$\()\s*(?:sudo\s+|timeout\s+\S+\s+|env\s+(?:\S+=\S*\s+)*)*(?:curl|wget|aria2c|http)\s'
+                      r'|(?:^|[\n;&|(`]|\$\()\s*(?:sudo\s+|timeout\s+\S+\s+|env\s+(?:[^\s=]+=\S*\s+)*)*(?:curl|wget|aria2c|http)\s'
                       r'|\b(?:huggingface-cli|hf)\s+download\b|snapshot_download|hf_hub_download|urlopen|requests\.(?:get|post)|httpx\.|\bfetch\(',
                       re.IGNORECASE)
 # The v2 base (before R1): any `curl`/`wget` word. Only for the descriptive `base` record (CC design-stats §15.7).

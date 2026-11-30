@@ -94,7 +94,7 @@ class _H(http.server.BaseHTTPRequestHandler):
         self.send_header('content-type', ctype)
         self.send_header('content-length', str(len(body)))
         for k, v in (extra or {}).items():
-            self.send_header(k, v)
+            self.send_header(k, v.replace('\r', '').replace('\n', ''))  # a pin= hint comes from the request
         self.end_headers()
         self.wfile.write(body)
 

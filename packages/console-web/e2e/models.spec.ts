@@ -35,7 +35,7 @@ test('models: edit a pending model, confirm it, see it added and granted; refres
   await expect(dlg.getByTestId('confirm-problems')).toContainText('It has no price')
   await dlg.getByRole('switch', { name: 'Use a model-card price' }).click()
   await dlg.getByRole('switch', { name: /Long-context price$/ }).click()
-  const fill = async (name: string, i: number, v: string) => dlg.getByRole('spinbutton', { name: new RegExp(`(^| )${name.replace(/[()]/g, '\\$&')}$`) }).nth(i).fill(v)
+  const fill = async (name: string, i: number, v: string) => dlg.getByRole('spinbutton', { name: new RegExp(`(^| )${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }).nth(i).fill(v)
   for (const [i, k] of [[0, 1], [1, 2]] as const) {
     await fill('Input', i, String(1.25 * k)); await fill('Output', i, String(10 * k)); await fill('Cache read', i, String(0.125 * k)); await fill('Cache write (30m)', i, String(1.25 * k))
   }

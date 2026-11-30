@@ -3,6 +3,7 @@ synthetic checkout with fake git/docker/registry. No network, no Docker."""
 import io
 import json
 import subprocess
+import urllib.parse
 
 import pytest
 
@@ -173,7 +174,7 @@ def test_registry_digest_picks_amd64_from_an_index():
     def opener(req, timeout):
         url = req if isinstance(req, str) else req.full_url
         asked.append(url)
-        if 'auth.docker.io' in url:
+        if urllib.parse.urlsplit(url).hostname == 'auth.docker.io':
             assert 'scope=repository:alexgshaw/x:pull' in url
             return Resp({'token': 't'})
         return Resp(index, 'sha256:' + DIG) if url.endswith(':20251031') or url.endswith('/20251031') else Resp(amd, 'sha256:' + '22' * 32)
