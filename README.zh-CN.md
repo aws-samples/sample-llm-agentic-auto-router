@@ -30,6 +30,7 @@
 - **升档优先于缓存：** 默认策略是 `userTurn: upgrade-only`，评估器、规则、alias 或 hint 要求更难的档时，在用户下一轮就升档，即使要重建缓存；用户新一轮上从不降档。`userTurn: retain` 则让一段对话在两个断点之间留在原模型上。
 - **降档要过成本检查（可选）：** 策略设为 `userTurn: cost-gated` 后，用户新一轮上也可以降档，条件是预计在后续调用上省下的钱，超过换到更便宜模型、从冷缓存重新开始的代价。
 - **可选的 LLM 档位评估器：** 默认以观察模式运行，判定只记录，不生效；管理员审核过的规则可以从观察转为生效。
+- **档位之外的 Lane（通道）：** 管理员可以定义 lane，由指定的模型服务，例如把人事相关的工作交给某个提供方的模型。sealed lane 里的对话不会到达 lane 外的模型。把成员或服务客户端绑定到 sealed lane，才能保证它的提示词不出 lane；alias（`auto:<lane>`）和规则把请求送进 lane 属于尽力而为。见 [管理员指南 §5](docs/console/admin-guide.zh-CN.md) 和 [ADR 0004](docs/adr/0004-lanes-compliance-by-binding.md)。
 
 > [!IMPORTANT]
 > **这是用于演示和学习的示例代码，不能直接用于生产。** 在自己的账号里部署之前，请对照自身要求评估它的安全性、成本以及 Bedrock / API Gateway 配额。部署产生的 AWS 费用由你承担。
