@@ -43,6 +43,13 @@ cache. The
 assessor classifies turns in observe mode by default: its verdicts are logged, not applied, unless an admin has
 reviewed a rule and switched it to act.
 
+Beside the tiers, admins can define **lanes**: named routes served by models they choose, for example one provider's
+model for HR work. A sealed lane never lets its conversations reach a model outside it. Binding a member or service
+client to a sealed lane guarantees that the caller's prompts stay in the lane; aliases (`auto:<lane>`) and rules that
+send matching requests into a lane are best effort. See the admin guide's lane chapter
+([docs/console/admin-guide.zh-CN.md §5](docs/console/admin-guide.zh-CN.md), Chinese) and
+[ADR 0004](docs/adr/0004-lanes-compliance-by-binding.md).
+
 > [!IMPORTANT]
 > **This is sample code for demonstration and education. It is not production-ready as is.** Review its
 > security, cost and Bedrock / API Gateway quotas against your own requirements before you deploy it in your
