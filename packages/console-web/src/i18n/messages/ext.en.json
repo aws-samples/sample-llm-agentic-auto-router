@@ -124,6 +124,7 @@
   "ext.decision.compactionRequest": "Client compaction call",
   "ext.decision.sideCall": "Side call",
   "ext.decision.sideCall.thread-title": "Thread title",
+  "ext.decision.sideCall.auto-review": "Auto-review",
   "ext.adminRules.title": "Admin rules",
   "ext.adminRules.description": "Your own rules for the assessor, judged in the same call as the pack's rules. A new rule only records whether it matched (observe); turn it on (act) when its evidence looks right. A match never raises the tier of a sub-agent.",
   "ext.adminRules.empty": "No admin rules. Add one here, or describe one in a sentence on the Routing policy page.",

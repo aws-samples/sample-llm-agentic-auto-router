@@ -129,6 +129,7 @@ describe('record detail: decision.projectedAssessed', () => {
     expect(detailOf(record({ reqId: REQ_A, principal: 'user:a' }))).not.toHaveProperty('sideCall')
     // The list shows it too (Decisions point column), so the summary carries it.
     expect(summaryOf(record({ reqId: REQ_A, principal: 'user:a', sideCall: 'thread-title' })).sideCall).toBe('thread-title')
+    expect(summaryOf(record({ reqId: REQ_A, principal: 'user:a', sideCall: 'auto-review' })).sideCall).toBe('auto-review')
     expect(summaryOf(record({ reqId: REQ_A, principal: 'user:a', sideCall: 'other' }))).not.toHaveProperty('sideCall')
     expect(summaryOf(record({ reqId: REQ_A, principal: 'user:a' }))).not.toHaveProperty('sideCall')
   })

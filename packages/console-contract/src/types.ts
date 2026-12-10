@@ -421,8 +421,11 @@ export interface RecordSummary {
   hitRate?: number
   /** Request-level error code ('identity-blocked', 'budget-exceeded', 'access-cap', 'pin-not-allowed', …). */
   errorCode?: string
-  /** A client's one-off side call (router ≥ 2026-11-22): 'thread-title' = the Codex TUI's title request. */
-  sideCall?: 'thread-title'
+  /**
+   * A client's side call: 'thread-title' = the Codex TUI's title request (router ≥ 2026-11-22), 'auto-review' = a Codex
+   * guardian review of an approval request (router ≥ 2026-12-10).
+   */
+  sideCall?: 'thread-title' | 'auto-review'
   /** ADR 0004: the lane the request was served in, else the caller's binding (e.g. on a refusal). */
   lane?: string
   flags: {

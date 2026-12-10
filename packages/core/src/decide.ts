@@ -933,9 +933,9 @@ function breakPoint(
 ): { point: DecisionPoint; code: string; note?: string } | undefined {
   const current = state?.current
   if (!current) {
-    // The Codex thread-title side call is a session start of its own (own root, task 11-22 D3), told apart by the
-    // reason code; first, so point and lineage kind ('root', record) agree whatever sub-agent hints it carries.
-    if (s.hints.sideCall === 'thread-title') return { point: 'session-start', code: 'thread-title' }
+    // A side call (Codex thread title, auto-review) is a session start of its own (own root, task 11-22 D3), told apart
+    // by the reason code; first, so point and lineage kind ('root', record) agree whatever sub-agent hints it carries.
+    if (s.hints.sideCall !== undefined) return { point: 'session-start', code: s.hints.sideCall }
     if (newUnderRoot) return { point: 'subagent-start', code: 'subagent-start', note: 'new lineage under seen root' }
     const sub = s.hints.boundary === 'subagent-start' || s.hints.parentSession !== undefined || s.hints.agentId !== undefined || s.hints.subagent === true || state?.kind === 'subagent'
     return sub ? { point: 'subagent-start', code: 'subagent-start' } : { point: 'session-start', code: 'session-start' }
@@ -981,9 +981,10 @@ function desiredTier(
   opinion?: Opinion,
   inherited?: Inherited,
 ): { tier: Tier; source: string } {
-  // A side call (task 11-22: Codex thread title) is served on the fast tier whatever the hint, alias, rules, session
-  // tier or assessor say: built in, no policy key. Not the pool default, so the assessor is not consulted.
-  if (s.hints.sideCall === 'thread-title') return { tier: 'fast', source: 'side-call:thread-title' }
+  // A side call (Codex thread title, task 11-22; auto-review, 2026-12-10) is served on the fast tier whatever the hint,
+  // alias, rules, session tier or assessor say: built in, no policy key. Not the pool default, so the assessor is not
+  // consulted.
+  if (s.hints.sideCall !== undefined) return { tier: 'fast', source: `side-call:${s.hints.sideCall}` }
   // summarize() only emits valid tiers, but replay may build summaries by hand.
   if (s.hints.tier && (TIERS as readonly string[]).includes(s.hints.tier)) return { tier: s.hints.tier as Tier, source: 'hint' }
   const alias = Object.hasOwn(policy.aliases, s.requestedModel) ? policy.aliases[s.requestedModel] : undefined

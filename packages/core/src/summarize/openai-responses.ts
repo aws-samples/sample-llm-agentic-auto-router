@@ -56,7 +56,7 @@ const CODEX_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
  * Codex (0.169) copies its `x-codex-turn-metadata` header into `client_metadata` as a JSON string; the gateway does not
  * forward the header, the body arrives intact. Only `agent_name` (the agent path, `/root` for the main agent),
  * `request_kind`, `thread_source` (0.171: `thread_title` on the TUI's one-off title request, `user` on a turn,
- * `subagent` on a spawned agent's) and the ids `session_id` / `thread_id` (0.171, UUIDs; task 11-23) are read, and only
+ * `subagent` on a spawned agent's; 0.175: `guardian_review` on an auto-review guardian's) and the ids `session_id` / `thread_id` (0.171, UUIDs; task 11-23) are read, and only
  * when they have the expected shape; everything else is ignored.
  */
 export function codexTurnOf(meta: unknown): CodexTurn | undefined {

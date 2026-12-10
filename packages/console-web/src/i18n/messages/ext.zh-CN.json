@@ -124,6 +124,7 @@
   "ext.decision.compactionRequest": "客户端压缩请求",
   "ext.decision.sideCall": "附带请求",
   "ext.decision.sideCall.thread-title": "线程标题",
+  "ext.decision.sideCall.auto-review": "自动审批",
   "ext.adminRules.title": "管理员规则",
   "ext.adminRules.description": "你为评估器写的规则，和提示词包的规则在同一次调用里判断。新规则只记录是否命中（观察）；证据看起来合理后再开启（生效）。命中不会提高子 agent 的档位。",
   "ext.adminRules.empty": "还没有管理员规则。可以在这里添加，或在“路由策略”页用一句话描述。",
