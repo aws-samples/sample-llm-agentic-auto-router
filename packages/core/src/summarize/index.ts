@@ -1,7 +1,7 @@
 // summarize(): request → RequestSummary (core design.md §3). Never throws on odd bodies.
 import { chain, h, templateFamily } from '../hash.ts'
 import type { Dialect } from '../pricing-types.ts'
-import type { RequestSummary, SessionKey } from '../types.ts'
+import type { RequestSummary, SessionKey, SideCall } from '../types.ts'
 import { extractAnthropic } from './anthropic.ts'
 import { isObj, type Extracted } from './extract.ts'
 import { extractOpenAiChat } from './openai-chat.ts'
@@ -10,6 +10,8 @@ import { WHEN_TOKEN_RE } from '../policy.ts'
 import { blockTokens, defaultEstimateTokens } from './tokens.ts'
 
 const TIER_HINTS = new Set(['fast', 'standard', 'frontier'])
+/** Codex turn-metadata `thread_source` values that mark a side call. */
+const CODEX_SIDE_CALLS: ReadonlyMap<string, SideCall> = new Map([['thread_title', 'thread-title'], ['guardian_review', 'auto-review']])
 const BOUNDARIES = new Set(['compaction', 'subagent-start', 'task-start'])
 
 /**
@@ -111,8 +113,10 @@ export function summarize(
 
   const hd = lowerCase(headers)
   const hints: RequestSummary['hints'] = {}
-  // Codex TUI thread-title request (task 11-22): a side call, routed on its own session (below).
-  if (ex.codex?.threadSource === 'thread_title') hints.sideCall = 'thread-title'
+  // Codex side calls, routed on their own session (below): the TUI's thread-title request (task 11-22) and a guardian
+  // review of an approval request (approvals_reviewer auto_review, fix 2026-12-10).
+  const side = ex.codex?.threadSource !== undefined ? CODEX_SIDE_CALLS.get(ex.codex.threadSource) : undefined
+  if (side !== undefined) hints.sideCall = side
   if (hd['x-router-pin']) hints.pin = hd['x-router-pin']
   const tier = hd['x-router-tier']?.toLowerCase()
   if (tier && TIER_HINTS.has(tier)) hints.tier = tier

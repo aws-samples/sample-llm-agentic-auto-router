@@ -231,7 +231,7 @@ sealed 的意思是：会话进入 lane 之后，它引起的每一次调用都�
 
 ### 5.5 会话粘性
 
-- lane 作用于整个会话（会话 root），不只是一个 lineage。会话从进入 lane 的那一轮起一直留在 lane 里，不会回到模型池：同一 root 下之后的子 agent、新的 lineage 和附带请求都跟着进入。Codex 的线程标题请求有自己的会话 id（主会话 id 加 `/side:thread-title`），router 把它算作主会话的一部分。
+- lane 作用于整个会话（会话 root），不只是一个 lineage。会话从进入 lane 的那一轮起一直留在 lane 里，不会回到模型池：同一 root 下之后的子 agent、新的 lineage 和附带请求都跟着进入。Codex 的线程标题请求和自动审批审查有自己的会话 id（主会话 id 加 `/side:thread-title` 或 `/side:auto-review`），router 把它们算作主会话的一部分。
 - router 在状态存储里给会话 root 记一个 lane 标记，只记第一次进入的 lane，之后不再改。
 - 解除绑定不会把已经在 lane 里的会话带出来：这些会话继续在 lane 里服务，新会话才按新设置走。
 - 非 sealed lane 的会话同样留在 lane 里，只是 lane 服务不了的单个请求交回模型池。

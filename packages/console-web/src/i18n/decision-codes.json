@@ -297,6 +297,17 @@
           },
           "tone": "neutral"
         },
+        "auto-review": {
+          "label": {
+            "en": "Auto-review",
+            "zh-CN": "自动审批"
+          },
+          "desc": {
+            "en": "The client's guardian review of an approval request (Codex auto_review), sent under its own session. It is served on the fast tier whatever model, hint, alias, rules or assessor say, and the assessor is not consulted.",
+            "zh-CN": "客户端（Codex auto_review）对一次审批请求的守护审查，使用独立会话发出。无论请求的模型、hint、别名、规则或评估器如何，都使用 fast 档，且不咨询评估器。"
+          },
+          "tone": "neutral"
+        },
         "thread-title": {
           "label": {
             "en": "Thread title",
@@ -776,6 +787,17 @@
       },
       "note": "The 'via <source>' part of break-point and forced-move reasons, and the <source> of 'upgrade:<source>'. First match wins in this order: side call, hint, alias, rule, session tier, assessor, default.",
       "codes": {
+        "side-call:auto-review": {
+          "label": {
+            "en": "Side call: auto-review",
+            "zh-CN": "附带请求：自动审批"
+          },
+          "desc": {
+            "en": "The request is the client's auto-review guardian call (Codex): always the fast tier.",
+            "zh-CN": "该请求是客户端（Codex）的自动审批守护请求：始终使用 fast 档。"
+          },
+          "tone": "neutral"
+        },
         "side-call:thread-title": {
           "label": {
             "en": "Side call: thread title",

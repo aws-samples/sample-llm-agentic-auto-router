@@ -62,7 +62,7 @@ export interface RequestLog {
   hints?: string[]
   /** The client marked this request as its own compaction call (Codex `request_kind: compaction`, core hints). */
   compactionRequest?: true
-  /** The request is a client's one-off side call (core hints): 'thread-title' = the Codex TUI's title request. */
+  /** The request is a client's side call (core hints): 'thread-title' = the Codex TUI's title request, 'auto-review' = a Codex guardian review. */
   sideCall?: SideCall
   /** A side call's body model was neither an alias nor an allowed model, so it was dropped, not refused (fast tier). */
   bodyModelIgnored?: true

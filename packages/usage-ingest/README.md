@@ -97,7 +97,7 @@ rounded per class, so their sum can differ from `spend` by a few nano-USD.
   `durationMs`.
 - **Errors:** `error`, `reason`, `clientAborted`.
 - **Client markers:** `compactionRequest` (true on the client's own compaction call) and `sideCall` (`thread-title`
-  on the Codex TUI's title request), each kept only in that form.
+  on the Codex TUI's title request, `auto-review` on a Codex guardian review), each kept only in that form.
 - **`decision`:** `{action, point, mode, model, reason, policyVersion, wouldChoose, estimate, projected,
   reasonParsed}`. `reasonParsed` is core's `parseReason`: `{code, prefix?, family?, est?, gate?, accessCap?}`.
 - **`assessor`:** `{id, autoRules, called, tier, proposedTier, confidence, basis, outcome, guard, applied,

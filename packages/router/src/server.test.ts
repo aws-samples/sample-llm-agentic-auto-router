@@ -159,6 +159,30 @@ describe('router pipeline against a fake bedrock-runtime', () => {
     expect(s).not.toHaveProperty('bodyModelIgnored')
   })
 
+  it('a Codex auto-review guardian request naming its built-in model is served on the fast tier, not refused (live 2026-12-10)', async () => {
+    const text = fixture('openai-responses/nonstream-read.json')
+    const { router } = await setup(() => ({ chunks: [text] }))
+    const label = (v: string) => createHash('sha256').update(v).digest('hex').slice(0, 16)
+    const sid = '01a2601a-bce8-7683-821c-6698d363d19c'
+    const meta = (source: string, thread: string) => JSON.stringify({ 'x-codex-turn-metadata': JSON.stringify({ agent_name: '/root', request_kind: 'turn', thread_source: source, session_id: sid, thread_id: thread, subagent_kind: source === 'guardian_review' ? 'guardian' : undefined }) })
+    const body = (source: string, model: string, thread: string) => `{"input":"approve touch x?","model":"${model}","store":false,"tools":[],"prompt_cache_key":"guardian:${sid}","client_metadata":${meta(source, thread)}}`
+    const review = await post(router.url, '/v1/responses', body('guardian_review', 'gpt-5.6-luna', '01a2601a-bd0c-7b03-9434-3580dc19e18d'))
+    expect(review.status).toBe(200)
+    expect(review.headers.get('x-router-model')).toBe(LUNA)
+    // The same model on a turn is still refused.
+    const turn = await post(router.url, '/v1/responses', body('user', 'gpt-5.6-luna', sid))
+    expect(turn.status).toBe(400)
+    expect(await turn.json()).toMatchObject({ code: 'pin-not-allowed' })
+    await waitForLogs(router, 2)
+    const [g, u] = router.logs as Array<Record<string, any>>
+    expect(g).toMatchObject({ status: 200, sideCall: 'auto-review', requested: 'other', bodyModelIgnored: true })
+    expect(g?.decision).toMatchObject({ action: 'initialize', point: 'session-start', model: LUNA })
+    expect(g?.decision.reason).toMatch(/^auto-review: tier=fast via side-call:auto-review → /)
+    expect(g?.session).toBe(label(`${sid}/side:auto-review`))
+    expect(u).toMatchObject({ status: 400, reason: 'pin-not-allowed' })
+    expect(u).not.toHaveProperty('sideCall')
+  })
+
   it('a thread-title request with the main session\'s x-router-session is logged under its own session and lineage labels', async () => {
     const text = fixture('openai-responses/nonstream-read.json')
     const { router } = await setup(() => ({ chunks: [text] }))

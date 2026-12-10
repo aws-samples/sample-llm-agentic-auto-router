@@ -34,11 +34,10 @@ export interface RequestSummary {
      */
     compactionRequest?: true
     /**
-     * A client's one-off side request, not a turn of the conversation. 'thread-title': the Codex TUI's title request at
-     * session start (turn metadata `thread_source: thread_title`): served on the pool's fast tier, ahead of hint tier,
-     * alias, rules, session tier and assessor (built in, no policy key); a session start with reason code `thread-title`.
-     * Its session id is `<session id>/side:thread-title` (root and lineage; parent headers ignored), so it never shares
-     * state with the conversation it belongs to (task 11-22 D3).
+     * A client's side request, not a turn of the conversation (SideCall): served on the pool's fast tier, ahead of hint
+     * tier, alias, rules, session tier and assessor (built in, no policy key); its first request is a session start with
+     * the side call as reason code. Its session id is `<session id>/side:<side call>` (root and lineage; parent headers
+     * ignored), so it never shares state with the conversation it belongs to (task 11-22 D3).
      */
     sideCall?: SideCall
     /** The client marked this request as a sub-agent's (Claude Code billing block `cc_is_subagent=true`; a Codex sub-agent thread, task 11-23). */
@@ -55,8 +54,14 @@ export interface RequestSummary {
   maxOutputTokens?: number
 }
 
-/** Side requests core recognizes (RequestSummary.hints.sideCall); the router logs the value as `sideCall`. */
-export type SideCall = 'thread-title'
+/**
+ * Side requests core recognizes (RequestSummary.hints.sideCall); the router logs the value as `sideCall`.
+ * - 'thread-title': the Codex TUI's one-off title request at session start (turn metadata `thread_source: thread_title`).
+ * - 'auto-review': a Codex guardian (`approvals_reviewer = "auto_review"`) review of an approval request (turn metadata
+ *   `thread_source: guardian_review`, Codex 0.175). Codex names a small model of its own for it (live 2026-12-10:
+ *   `gpt-5.6-luna`; with a custom catalog `codex-auto-review`, else the session's model); it may call read-only tools.
+ */
+export type SideCall = 'thread-title' | 'auto-review'
 
 /** One encrypted reasoning item of a Responses body (RequestSummary.reasoningItems). */
 export interface ReasoningItem { index: number; key: string }
@@ -162,8 +167,9 @@ export interface DecideExtras {
   deferAssessment?: boolean
   /**
    * Caller's check (fix 2026-11-29): a side call (hints.sideCall) whose body model the caller does not allow. Codex
-   * names a built-in small model on its thread-title request (live: a bare OpenAI id, not a pool id), and the side call
-   * is served on the fast tier whatever it names, so decide() reads the body model as not named instead of a pin.
+   * names a built-in small model on its thread-title and auto-review requests (live: bare OpenAI ids, not pool ids),
+   * and a side call is served on the fast tier whatever it names, so decide() reads the body model as not named
+   * instead of a pin.
    * An allowed concrete body model, and an x-router-pin, stay pins.
    */
   ignoreBodyModel?: true

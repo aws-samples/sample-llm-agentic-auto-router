@@ -250,7 +250,7 @@ function recordFields(line: RouterLine, f: LineFigures, resolved: ResolvedConfig
     error: line.error,
     upstreamError: typeof line.upstreamError === 'string' && /^[A-Za-z][A-Za-z0-9_.:-]{0,59}$/.test(line.upstreamError) ? line.upstreamError : undefined,
     reason: line.reason, clientAborted: line.clientAborted, compactionRequest: line.compactionRequest === true ? true : undefined,
-    sideCall: line.sideCall === 'thread-title' ? line.sideCall : undefined,
+    sideCall: line.sideCall === 'thread-title' || line.sideCall === 'auto-review' ? line.sideCall : undefined,
     // ADR 0004: the lane the request was served in (else the caller's binding, e.g. on a refusal); a code only.
     lane: laneOf(line),
     bodyReadMs: line.bodyReadMs, overheadMs: line.overheadMs, decideMs: line.decideMs, upstreamTtfbMs: line.upstreamTtfbMs,

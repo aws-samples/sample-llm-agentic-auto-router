@@ -200,11 +200,12 @@ describe('ingest over 0d fixtures', () => {
   it('keeps sideCall on the record only when it is a side call ingest knows', async () => {
     const store = new FakeStore()
     const base = F1[0]!
-    await ingest(payload([{ ...base, reqId: 's1', sideCall: 'thread-title' }, { ...base, reqId: 's2' }, { ...base, reqId: 's3', sideCall: 'other' as 'thread-title' }]), deps(store))
+    await ingest(payload([{ ...base, reqId: 's1', sideCall: 'thread-title' }, { ...base, reqId: 's2' }, { ...base, reqId: 's3', sideCall: 'other' as 'thread-title' }, { ...base, reqId: 's4', sideCall: 'auto-review' }]), deps(store))
     const recs = store.records()
     expect(recs.find((r) => r.reqId === 's1')?.sideCall).toBe('thread-title')
     expect(recs.find((r) => r.reqId === 's2')?.sideCall).toBeUndefined()
     expect(recs.find((r) => r.reqId === 's3')?.sideCall).toBeUndefined()
+    expect(recs.find((r) => r.reqId === 's4')?.sideCall).toBe('auto-review')
   })
 
   it('keeps config lines for the console, with the task from the log stream', async () => {

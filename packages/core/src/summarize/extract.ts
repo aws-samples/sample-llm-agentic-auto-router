@@ -28,7 +28,7 @@ export interface Extracted {
 
 /**
  * What core reads of Codex's turn metadata: `agent_name` (e.g. `/root`), `request_kind` (`turn` | `compaction` | …),
- * `thread_source` (`user` | `thread_title` | `subagent` | …), and Codex's own ids (UUIDs, lower-cased): `session_id`
+ * `thread_source` (`user` | `thread_title` | `subagent` | `guardian_review` | …), and Codex's own ids (UUIDs, lower-cased): `session_id`
  * (the root thread's id, shared by its sub-agents and kept on resume; a new one per `/new`) and `thread_id` (this
  * thread's id; differs from `session_id` on a sub-agent thread).
  */

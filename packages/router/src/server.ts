@@ -444,6 +444,7 @@ export function createRouter(deps: RouterDeps): Router {
       // Fix 2026-11-29: Codex names a built-in small model of its own on the thread-title side call (a bare OpenAI id,
       // not a pool id), which core serves on the fast tier anyway. Such a body model is dropped, not refused (the title
       // request failed with 400 while its turn went through); an allowed one stays a pin, an x-router-pin is checked.
+      // Fix 2026-12-10: the same for its auto-review guardian (live gpt-5.6-luna: each refusal rejected the action).
       const ignoreBodyModel = !bodyKnown && summary.hints.sideCall !== undefined
       if ((!bodyKnown && !ignoreBodyModel) || (pin !== undefined && !gen.pinAllowed.has(pin))) {
         log.reason = 'pin-not-allowed'

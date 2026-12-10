@@ -187,6 +187,12 @@ V9d 验证结果（hop 形态，router 位置为 echo stub，无 Bedrock 调用�
   按旧的 README 配置，标题请求和主会话带同一个 `x-router-session`，agent 名也都是 `/root`，原本会落进主会话的 lineage
   （被当成一次 compaction，并把主会话切到 fast 档）。所以 core 给它单独的会话：会话 id 加后缀 `/side:thread-title`，
   root 和 lineage 都由它派生，`x-router-parent-session` 对它无效，也不跟随 `resp:` 别名；它不读写主会话的状态。
+  `thread_source: guardian_review` 是 Codex 的自动审批（`approvals_reviewer = "auto_review"`）守护子 agent 审查一次审批请求
+  （Codex 0.175 抓包）：会话 id 与主会话相同，thread id 不同，可调用只读工具，请求体填的是 Codex 自选的小模型
+  （线上 2026-12-10 为 `gpt-5.6-luna`，用自定义模型目录时为 `codex-auto-review`）。core 把它记为另一种附带请求
+  （`hints.sideCall = 'auto-review'`），处理同上：fast 档（tier 来源 `side-call:auto-review`），首个请求是 `session-start`，
+  reason code 是 `auto-review`，会话 id 加后缀 `/side:auto-review`（不算子 agent），请求体里不允许的模型被忽略
+  （`bodyModelIgnored: true`）。修复前 router 对它回 400 `pin-not-allowed`，Codex 因审查失败而拒绝执行该操作。
 - **前缀哈希链**：tools → system → 关键参数（thinking、tool_choice 等，它们一变就让 messages 层缓存失效）→ 每条消息逐块链式哈希。哈希前去掉 `cache_control` 等断点标记，因为客户端每轮都会挪动它们。
 - **缓存状态**：按 (lineage, model) 记录最多 4 条前缀记录（LRU，避免 fork 冲掉父记录），用响应 usage 校准（闭环）。每条记录带自己的 TTL：新记录取这次响应实际写入的最短 TTL（即尾部），被读命中的记录按它自己的 TTL 刷新。Claude Code 在 tool loop 里写 1h、在用户 turn 尾部写 5m，所以 5m 尾部过期后，前面的 1h 前缀仍然算热。
 
@@ -479,7 +485,7 @@ npx cdk deploy -c region=<region> -c account=<account> -c tags='{"Owner":"team-x
 
 ## 11. 可观测性
 
-**每个请求一行 JSON 日志**：`reqId`、dialect、请求的模型（已知 id 或 alias，否则记 `other` 加长度）、决策（action、point、mode、model、wouldChoose、reason、policyVersion、estimate）、实际服务的模型、status、是否流式、归一化 usage、成本拆分、命中率、miss 归因、`overheadMs`、`upstreamTtfbMs`、`durationMs`、body 字节数、已应用的 hint、failover、`hopToken`、lineage 哈希前缀；加上身份识别后还有 `principal`（类型和 id）、`identity`（verified / missing / invalid:<code>）、`configVersion`、`catalogVersion`、切换行上的 `switchedFrom`、观察模式下的 `decision.projected`，以及断流时的 `usageMissing` 和 `costBoundUsd`。客户端标记的请求另有 `compactionRequest: true`（Codex 自己的压缩请求）或 `sideCall: "thread-title"`（Codex 的线程标题请求，§6.1）。在 lane 里服务的决策另有 `decision.lane`（name、sealed、source），被绑定调用方的每一行带顶层 `lane`。router 每次启用或拒绝配置都写一行 `kind: "config"`，其中 `features` 列出镜像支持的能力（目前是 `["lanes"]`）。每个 router 任务还每 5 分钟写一行状态，报告它的配置版本和签名密钥是否已加载；控制台据此判断能否切到 `require`（要求 15 分钟内的状态行）。保留 7 天；控制台的用量导入从这里读取（§9.2）。
+**每个请求一行 JSON 日志**：`reqId`、dialect、请求的模型（已知 id 或 alias，否则记 `other` 加长度）、决策（action、point、mode、model、wouldChoose、reason、policyVersion、estimate）、实际服务的模型、status、是否流式、归一化 usage、成本拆分、命中率、miss 归因、`overheadMs`、`upstreamTtfbMs`、`durationMs`、body 字节数、已应用的 hint、failover、`hopToken`、lineage 哈希前缀；加上身份识别后还有 `principal`（类型和 id）、`identity`（verified / missing / invalid:<code>）、`configVersion`、`catalogVersion`、切换行上的 `switchedFrom`、观察模式下的 `decision.projected`，以及断流时的 `usageMissing` 和 `costBoundUsd`。客户端标记的请求另有 `compactionRequest: true`（Codex 自己的压缩请求）或 `sideCall: "thread-title"` / `"auto-review"`（Codex 的线程标题请求 / 自动审批审查，§6.1）。在 lane 里服务的决策另有 `decision.lane`（name、sealed、source），被绑定调用方的每一行带顶层 `lane`。router 每次启用或拒绝配置都写一行 `kind: "config"`，其中 `features` 列出镜像支持的能力（目前是 `["lanes"]`）。每个 router 任务还每 5 分钟写一行状态，报告它的配置版本和签名密钥是否已加载；控制台据此判断能否切到 `require`（要求 15 分钟内的状态行）。保留 7 天；控制台的用量导入从这里读取（§9.2）。
 
 **EMF 指标**（namespace `LlmAutoRouter`，刻意保持低基数）：
 

@@ -61,6 +61,9 @@ function missReason(r: StoredRecord): MissReason | undefined {
   return r.miss === true ? 'unknown' : undefined
 }
 
+/** Side calls the console knows (router log `sideCall`); any other value is dropped. */
+const SIDE_CALLS: ReadonlyArray<NonNullable<RecordSummary['sideCall']>> = ['thread-title', 'auto-review']
+
 export function summaryOf(r: StoredRecord, caller?: CallerRef): RecordSummary {
   const d = obj(r.decision)
   const u = obj(r.usage)
@@ -86,7 +89,7 @@ export function summaryOf(r: StoredRecord, caller?: CallerRef): RecordSummary {
     servedModel: s(r.servedModel), tier: s(r.servedTier) as RecordSummary['tier'], wouldChoose: s(d?.wouldChoose),
     promptTokens: num(u?.promptTokens), outputTokens: num(u?.outputTokens), costUsd: usd(cost?.a), hitRate: num(r.hitRate),
     errorCode: failed ? s(r.reason) : undefined,
-    sideCall: r.sideCall === 'thread-title' ? ('thread-title' as const) : undefined,
+    sideCall: SIDE_CALLS.find((c) => c === r.sideCall),
     lane: typeof r.lane === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(r.lane) ? r.lane : undefined,
     flags,
     bar: u ? { read: num(u.cacheReadTokens) ?? 0, write: Object.values(writes ?? {}).reduce<number>((x, y) => x + (num(y) ?? 0), 0), uncached: num(u.uncachedInputTokens) ?? 0 } : undefined,
