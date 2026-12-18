@@ -77,7 +77,13 @@ slide('gate', '回本点', b('gate', 1) + fig('gate', 2, 450) + b('gate', 3, 5))
 slide('gate', '降档条件与 Codex', b('gate', 4) + b('gate', 6, 7))
 
 slide('assessor', '流程', fig('assessor', 1, 230) + b('assessor', 2) + b('assessor', 4))
-slide('assessor', 'task card 与判断结果', b('assessor', 3))
+_card, _out = re.findall(r'<div>\n(.*?)\n</div>', B['assessor'][3][2], re.S)
+def _flat(h):
+    """Slides only: put each innermost {...} of the highlighted JSON on one line."""
+    return re.sub(r'\{\n((?:[ ]+[^{}\n]*\n)+?)[ ]*\}', lambda m: '{ ' + ', '.join(x.strip().rstrip(',') for x in m.group(1).splitlines()) + ' }', h)
+_card, _out = _flat(_card), _flat(_out)
+slide('assessor', 'task card 示例', _card)
+slide('assessor', '判断结果', _out)
 slide('assessor', '输出校验', b('assessor', 6, 19))
 slide('assessor', '由代码映射 tier', b('assessor', 8, 9, 10))
 slide('assessor', '示例：fast 与 standard', b('assessor', 12) + rows(table('assessor', 13), range(0, 5)))

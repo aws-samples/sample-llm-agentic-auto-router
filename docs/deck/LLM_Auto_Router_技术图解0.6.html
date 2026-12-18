@@ -24,7 +24,8 @@ th,td{border:1px solid var(--line);padding:8px 11px;vertical-align:top;text-alig
 th{background:#eef2f6}td.k{font-weight:600;background:#fafbfc;white-space:nowrap}
 code{background:#eef1f5;border-radius:4px;padding:1px 5px;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 pre{background:#0f1b2a;color:#e3ecf6;border-radius:10px;padding:14px 16px;overflow-x:auto;font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin:12px 0}
-pre .c{color:#8fa6bf}pre .k{color:#9ecbff}pre .s{color:#b5e8a3}
+pre.jwrap{white-space:pre-wrap;overflow-wrap:anywhere}.grid2>div{min-width:0}
+pre .c{color:#8fa6bf}pre .k{color:#9ecbff}pre .s{color:#b5e8a3}pre .b{color:#f5c27a}
 .fig{margin:14px 0 6px;border:1px solid var(--line);border-radius:10px;padding:14px 12px;background:#fff;overflow-x:auto}
 .fig svg{display:block;width:100%;min-width:660px;height:auto}
 .fig.shot{padding:6px}.fig.shot img{display:block;width:100%;height:auto;border-radius:6px}
@@ -190,30 +191,76 @@ maxSwitchesPerLineage = 6</pre>
 <div class="grid2">
 <div>
 <h3>task card 示例</h3>
-<pre><span class="c">// 用户新一轮时发给小模型的内容（节选）</span>
-{ <span class="k">"v"</span>: <span class="s">"card/v2"</span>,
-  <span class="k">"latestUser"</span>: { <span class="k">"text"</span>: <span class="s">"还是不行，CI 上 test_retry 又超时了"</span> },
-  <span class="k">"firstUser"</span>:  { <span class="k">"text"</span>: <span class="s">"给 HTTP 客户端加指数退避重试"</span> },
-  <span class="k">"role"</span>:  { <span class="k">"label"</span>: <span class="s">"coding-agent"</span> },
-  <span class="k">"tools"</span>: { <span class="k">"names"</span>: [<span class="s">"Read"</span>, <span class="s">"Edit"</span>, <span class="s">"Bash"</span>], <span class="k">"total"</span>: 12 },
-  <span class="k">"stats"</span>: { <span class="k">"turnIndex"</span>: 4, <span class="k">"estPromptTokens"</span>: 86000,
-             <span class="k">"prevTurnToolErrors"</span>: 3 },
-  <span class="k">"current"</span>: { <span class="k">"tier"</span>: <span class="s">"standard"</span> } }</pre>
+<pre class="jwrap"><span class="c">// v2.5 examples.json 第 11 条：card</span>
+{
+  <span class="k">"v"</span>: <span class="s">"card/v2"</span>,
+  <span class="k">"latestUser"</span>: {
+    <span class="k">"text"</span>: <span class="s">"still failing, same error as before. this is the third time"</span>,
+    <span class="k">"images"</span>: 0
+  },
+  <span class="k">"firstUser"</span>: {
+    <span class="k">"text"</span>: <span class="s">"make the upload worker retry S3 timeouts instead of crashing"</span>
+  },
+  <span class="k">"role"</span>: {
+    <span class="k">"label"</span>: <span class="s">"coding-agent"</span>
+  },
+  <span class="k">"tools"</span>: {
+    <span class="k">"names"</span>: [<span class="s">"Read"</span>, <span class="s">"Grep"</span>, <span class="s">"Edit"</span>, <span class="s">"Bash"</span>],
+    <span class="k">"total"</span>: 4
+  },
+  <span class="k">"lineage"</span>: {
+    <span class="k">"kind"</span>: <span class="s">"root"</span>
+  },
+  <span class="k">"stats"</span>: {
+    <span class="k">"turnIndex"</span>: 3,
+    <span class="k">"estPromptTokens"</span>: 64000,
+    <span class="k">"prevTurnToolCalls"</span>: 9,
+    <span class="k">"prevTurnToolErrors"</span>: 4
+  }
+}</pre>
 </div>
 <div>
 <h3>判断结果</h3>
-<pre><span class="c">// 小模型输出（节选）</span>
-deep-investigation  ✓   <span class="c">同一问题修了两次还失败</span>
-explore-readonly    ✗
-mechanical-edit     ✗
-task_facts: edits_code=true
-            reasoning_depth=deep
-            prior_failures=2
-confidence: 0.86
+<pre class="jwrap"><span class="c">// 同一条的 output：小模型的完整输出</span>
+{
+  <span class="k">"rule_assessments"</span>: [
+    {
+      <span class="k">"rule_id"</span>: <span class="s">"explore-readonly"</span>,
+      <span class="k">"matched"</span>: <span class="b">false</span>,
+      <span class="k">"reason"</span>: <span class="s">"asks for a fix"</span>
+    },
+    {
+      <span class="k">"rule_id"</span>: <span class="s">"mechanical-edit"</span>,
+      <span class="k">"matched"</span>: <span class="b">false</span>,
+      <span class="k">"reason"</span>: <span class="s">"not a given change"</span>
+    },
+    {
+      <span class="k">"rule_id"</span>: <span class="s">"bounded-change"</span>,
+      <span class="k">"matched"</span>: <span class="b">false</span>,
+      <span class="k">"reason"</span>: <span class="s">"already failed repeatedly, no longer bounded"</span>
+    },
+    {
+      <span class="k">"rule_id"</span>: <span class="s">"deep-investigation"</span>,
+      <span class="k">"matched"</span>: <span class="b">true</span>,
+      <span class="k">"reason"</span>: <span class="s">"work that has already failed twice"</span>
+    }
+  ],
+  <span class="k">"task_facts"</span>: {
+    <span class="k">"edits_code"</span>: <span class="b">true</span>,
+    <span class="k">"scope"</span>: <span class="s">"multi-file"</span>,
+    <span class="k">"specification"</span>: <span class="s">"partially"</span>,
+    <span class="k">"reasoning_depth"</span>: <span class="s">"routine"</span>,
+    <span class="k">"prior_failures"</span>: 2
+  },
+  <span class="k">"confidence"</span>: 0.86,
+  <span class="k">"reason"</span>: <span class="s">"Third attempt to fix upload worker retries after two failed fixes; needs a fresh diagnosis."</span>
+}
 
-<span class="c">// 代码 mapTier</span>
-规则命中 + prior_failures ≥ 2 → <span class="s">frontier</span>
-<span class="c">// upgrade-only：这一轮就从 Sonnet 升到 Opus</span></pre>
+<span class="c">// 代码 mapTier（v2.5）</span>
+deep-investigation 命中 + prior_failures ≥ 2
+  → <span class="s">frontier</span>
+<span class="c">// basis: ["deep-investigation", "fact:prior-failures"]</span>
+<span class="c">// upgrade-only：会话在 standard 上时，这一轮就升到 frontier</span></pre>
 </div>
 </div>
 <ul>
