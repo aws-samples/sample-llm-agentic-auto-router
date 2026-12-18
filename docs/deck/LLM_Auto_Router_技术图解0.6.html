@@ -36,6 +36,7 @@ pre .c{color:#8fa6bf}pre .k{color:#9ecbff}pre .s{color:#b5e8a3}
 .stat{border:1px solid var(--line);border-radius:10px;padding:14px 16px}
 .stat b{display:block;font-size:28px;line-height:1.2}
 .stat span{font-size:13.8px;color:var(--muted)}
+.tg{display:inline-block;border-radius:9px;padding:0 9px;color:#fff;font-weight:700;font-size:.92em;line-height:1.6}.tg.f{background:#0f7b4f}.tg.s{background:#0b63ce}.tg.x{background:#b3261e}.mut{color:#5d6b7a;font-size:.9em}table.ex td{vertical-align:top}
 .tier{border-radius:10px;padding:13px 16px;color:#fff}
 .tier h4{margin:0 0 2px;font-size:16px}.tier p{margin:2px 0;font-size:14px;opacity:.95}
 .steps{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:10px 0}
@@ -251,6 +252,29 @@ confidence: 0.86
 <tr><td>6</td><td>什么都没命中</td><td>standard（<code>fact:unmatched</code>）</td></tr>
 </table>
 <p class="cap">每个结果带一个 <code>basis</code>：支持这个档位的规则 id 和事实信号（<code>fact:prior-failures</code>、<code>fact:multi-file-edit</code> 等），或者无意见的原因代码。</p>
+<h3>示例：v2.5 pack 自带的例子</h3>
+<p>下面的请求取自 <code>prompts/assessor/v2.5/examples.json</code>。这些例子作为 few-shot 放进 prompt，加载 pack 时会把每个例子的输出跑一遍 <code>mapTier</code>，映射结果和标注的档位不一致就拒绝这个 pack。“步”对应上表的顺序。</p>
+<table class="ex">
+<tr><th>用户这一轮说的</th><th style="width:17%">命中的规则</th><th style="width:22%">任务事实</th><th style="width:8%">置信度</th><th style="width:16%">结果</th><th style="width:4%">步</th></tr>
+<tr><td>where is the retry backoff configured?</td><td class="k">explore-readonly</td><td>不改代码 · lookup · fully-specified</td><td>0.93</td><td><span class="tg f">fast</span></td><td>5</td></tr>
+<tr><td><i>（explore 子 agent）</i>List every caller of <code>parseConfig</code> … do not change anything</td><td class="k">explore-readonly</td><td>不改代码 · lookup · fully-specified</td><td>0.90</td><td><span class="tg f">fast</span></td><td>5</td></tr>
+<tr><td>update the copyright year in the LICENSE header to 2026</td><td class="k">mechanical-edit</td><td>改代码 · single-file · fully-specified · routine</td><td>0.95</td><td><span class="tg f">fast</span></td><td>5</td></tr>
+<tr><td>fix the failing test in <code>billing.spec.ts</code></td><td class="k">bounded-change</td><td>改代码 · single-file · partially · routine</td><td>0.84</td><td><span class="tg s">standard</span></td><td>4</td></tr>
+<tr><td>the date picker shows UTC instead of local time on the settings page; fix it and add a test</td><td class="k">bounded-change</td><td>改代码 · multi-file · partially · routine</td><td>0.86</td><td><span class="tg s">standard</span><br><code>+fact:multi-file-edit</code></td><td>4</td></tr>
+<tr><td>requests hang under load every few hours and logs show nothing; find out why</td><td class="k">bounded-change</td><td>不改代码 · cross-module · ambiguous · <b>deep</b></td><td>0.90</td><td><span class="tg s">standard</span><br><span class="mut">deep 不再单独给 frontier</span></td><td>4</td></tr>
+<tr><td>design the migration from the monolith's job queue to SQS without downtime</td><td class="k">deep-investigation</td><td>不改代码 · cross-module · ambiguous · deep</td><td>0.92</td><td><span class="tg x">frontier</span></td><td>3</td></tr>
+<tr><td><i>（第 4 轮，首条是 “make the upload worker retry S3 timeouts …”）</i>still failing, same error as before. this is the third time</td><td class="k">deep-investigation</td><td>改代码 · multi-file · <b>prior_failures = 2</b></td><td>0.86</td><td><span class="tg x">frontier</span><br><code>+fact:prior-failures</code></td><td>3</td></tr>
+</table>
+<p class="cap">同样是 deep：如果小模型只判了 bounded-change，hang 排查也只到 standard；要 frontier，得命中 deep-investigation 规则或者已经失败两次。</p>
+<h3>改一个值会怎样</h3>
+<p>拿上面的例子改一个字段，再跑一遍同一个 <code>mapTier</code>：</p>
+<table class="ex">
+<tr><th>例子</th><th style="width:230px">改动</th><th>结果</th><th style="width:40px">步</th></tr>
+<tr><td>rename <code>getUser</code> to <code>fetchUser</code> everywhere（原本 0.90 → fast）</td><td>置信度改为 0.85</td><td><span class="tg s">standard</span> <code>fact:unmatched</code>：fast 要求置信度 ≥ 0.9</td><td>5</td></tr>
+<tr><td>同上</td><td>specification 改为 partially</td><td><span class="tg s">standard</span> <code>fact:unmatched</code>：fast 要求 fully-specified</td><td>5</td></tr>
+<tr><td>where is the retry backoff configured?</td><td>同时判 deep-investigation 命中</td><td><b>无意见</b> <code>conflict:fast+frontier</code></td><td>2</td></tr>
+<tr><td>date picker 那条</td><td>置信度改为 0.6</td><td><span class="tg s">standard</span> <code>fact:low-confidence</code></td><td>1</td></tr>
+</table>
 <div class="grid2">
 <div>
 <h3>映射参数写在 pack 里</h3>
