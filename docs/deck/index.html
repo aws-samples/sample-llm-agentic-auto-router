@@ -1,0 +1,897 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Agentic Auto Router · 产品介绍</title>
+<style>
+:root{
+  --ink:#0f172a; --ink2:#334155; --mute:#64748b; --line:#e2e8f0; --bg:#f8fafc; --card:#ffffff;
+  --navy:#0b1730; --navy2:#13254a; --acc:#2563eb; --acc2:#7c3aed; --ok:#059669; --warn:#d97706; --bad:#dc2626;
+  --fast:#059669; --std:#2563eb; --fro:#dc2626;
+  --sans:"PingFang SC","Noto Sans SC","Hiragino Sans GB","Microsoft YaHei","Source Han Sans SC",system-ui,sans-serif;
+  --mono:"JetBrains Mono","SFMono-Regular",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#0a0f1c;font-family:var(--sans);color:var(--ink)}
+#stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
+#deck{width:1280px;height:720px;position:relative;transform-origin:center center}
+.slide{position:absolute;inset:0;background:var(--bg);padding:52px 64px 44px;display:none;flex-direction:column;overflow:hidden}
+.slide.active{display:flex}
+.slide.dark{background:radial-gradient(1200px 700px at 85% 10%,#1e3a8a 0%,transparent 55%),radial-gradient(900px 600px at 0% 100%,#4c1d95 0%,transparent 50%),var(--navy);color:#e2e8f0}
+.kicker{font-size:13px;letter-spacing:.18em;text-transform:uppercase;color:var(--acc);font-weight:700;margin-bottom:6px}
+.dark .kicker{color:#93c5fd}
+h1{font-size:30px;font-weight:800;letter-spacing:-.01em;line-height:1.25;margin-bottom:18px}
+h2{font-size:17px;font-weight:700;margin-bottom:8px}
+p,li{font-size:15px;line-height:1.6;color:var(--ink2)}
+.dark p,.dark li{color:#cbd5e1}
+ul{padding-left:18px} li{margin:3px 0}
+b,strong{color:var(--ink)} .dark b{color:#fff}
+code,.mono{font-family:var(--mono);font-size:.88em;background:#eef2ff;color:#3730a3;padding:1px 5px;border-radius:4px}
+.dark code{background:#1e293b;color:#c7d2fe}
+.grid{display:grid;gap:16px}
+.g2{grid-template-columns:1fr 1fr} .g3{grid-template-columns:repeat(3,1fr)} .g4{grid-template-columns:repeat(4,1fr)}
+.g64{grid-template-columns:1.5fr 1fr} .g46{grid-template-columns:1fr 1.5fr}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+.card p,.card li{font-size:14px}
+.card h2{font-size:16px}
+.tag{display:inline-block;font-size:12px;font-weight:700;padding:2px 8px;border-radius:99px;background:#e0e7ff;color:#3730a3;margin-right:4px}
+.t-fast{background:#d1fae5;color:#065f46}.t-std{background:#dbeafe;color:#1e40af}.t-fro{background:#fee2e2;color:#991b1b}
+.t-warn{background:#fef3c7;color:#92400e}.t-ok{background:#d1fae5;color:#065f46}.t-mute{background:#f1f5f9;color:#475569}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th{text-align:left;font-weight:700;color:var(--ink);background:#f1f5f9;padding:7px 10px;border-bottom:1px solid var(--line)}
+td{padding:6px 10px;border-bottom:1px solid var(--line);color:var(--ink2);vertical-align:top}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.big{font-size:44px;font-weight:800;letter-spacing:-.02em;line-height:1.05;color:var(--acc)}
+.big.bad{color:var(--bad)} .big.ok{color:var(--ok)} .big.vio{color:var(--acc2)}
+.cap{font-size:12px;color:var(--mute);margin-top:6px;line-height:1.5}
+.dark .cap{color:#94a3b8}
+.shot{width:100%;border-radius:10px;border:1px solid #cbd5e1;box-shadow:0 8px 24px rgba(15,23,42,.12);display:block}
+.shotwrap{position:relative}
+.badge{position:absolute;top:8px;right:8px;background:rgba(15,23,42,.82);color:#fff;font-size:11px;padding:3px 8px;border-radius:6px}
+.foot{position:absolute;left:64px;right:64px;bottom:16px;display:flex;justify-content:space-between;font-size:11px;color:var(--mute)}
+.dark .foot{color:#64748b}
+.flow{display:flex;align-items:stretch;gap:0}
+.flow .step{flex:1;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;position:relative}
+.flow .step h2{font-size:14px;margin-bottom:4px}
+.flow .step p{font-size:12.5px;line-height:1.5}
+.flow .arrow{width:22px;display:flex;align-items:center;justify-content:center;color:#94a3b8;font-size:18px;flex:none}
+.num{display:inline-flex;width:22px;height:22px;border-radius:50%;background:var(--acc);color:#fff;font-size:12px;font-weight:800;align-items:center;justify-content:center;margin-right:6px;flex:none}
+.ladder{display:flex;flex-direction:column;gap:7px}
+.ladder .rung{display:flex;align-items:center;background:var(--card);border:1px solid var(--line);border-left:5px solid var(--acc);border-radius:8px;padding:7px 12px}
+.ladder .rung p{font-size:13.5px}
+.ladder .rung b.l{min-width:132px;display:inline-block}
+.quote{border-left:4px solid var(--acc);padding:8px 14px;background:#eff6ff;border-radius:0 8px 8px 0}
+.quote p{font-size:14.5px;color:#1e3a8a}
+.warnbox{border-left:4px solid var(--warn);padding:8px 14px;background:#fffbeb;border-radius:0 8px 8px 0}
+.warnbox p{font-size:13.5px;color:#78350f}
+pre{font-family:var(--mono);font-size:12px;line-height:1.5;background:#0f172a;color:#e2e8f0;border-radius:10px;padding:12px 14px;overflow:hidden;white-space:pre}
+pre .c{color:#64748b} pre .k{color:#93c5fd} pre .s{color:#86efac}
+.formula{font-family:var(--mono);font-size:15px;background:#0f172a;color:#e2e8f0;border-radius:10px;padding:12px 16px}
+.spacer{flex:1}
+.lead{font-size:18px;line-height:1.65;color:var(--ink2)}
+.dark .lead{color:#cbd5e1}
+/* controls */
+#bar{position:fixed;left:0;bottom:0;height:3px;background:linear-gradient(90deg,#3b82f6,#8b5cf6);transition:width .25s}
+@media screen{.foot span:last-child{visibility:hidden}}
+#hud{position:fixed;right:14px;bottom:10px;font:12px var(--sans);color:#94a3b8;user-select:none}
+#hud button{background:#1e293b;color:#cbd5e1;border:0;border-radius:6px;padding:4px 10px;margin-left:4px;cursor:pointer;font:inherit}
+#hud button:hover{background:#334155}
+@media print{
+  html,body{background:#fff}
+  #stage{position:static;display:block}
+  #deck{transform:none!important;width:auto;height:auto}
+  .slide{display:flex!important;position:relative;width:1280px;height:720px;page-break-after:always;break-after:page}
+  #bar,#hud{display:none}
+  @page{size:1280px 720px;margin:0}
+}
+</style>
+</head>
+<body>
+<div id="stage"><div id="deck">
+
+<!-- 1 封面 -->
+<section class="slide dark">
+  <div class="spacer"></div>
+  <div class="kicker">Product deck · 2026-11</div>
+  <h1 style="font-size:54px;line-height:1.15;margin-bottom:14px">LLM Agentic Auto Router</h1>
+  <p class="lead" style="font-size:22px;max-width:900px">面向编码 agent 的<b>缓存感知</b>模型路由：<br>部署在 Amazon Bedrock AgentCore Gateway 之后，只在缓存断点换模型。</p>
+  <div style="margin-top:34px;display:flex;gap:10px;flex-wrap:wrap">
+    <span class="tag" style="background:#1e3a8a;color:#dbeafe">Anthropic Messages</span>
+    <span class="tag" style="background:#1e3a8a;color:#dbeafe">OpenAI Chat Completions</span>
+    <span class="tag" style="background:#1e3a8a;color:#dbeafe">OpenAI Responses</span>
+    <span class="tag" style="background:#4c1d95;color:#ede9fe">Claude Code · Codex · Claude Desktop · SDK</span>
+  </div>
+  <div class="spacer"></div>
+  <p class="cap">问题 · 方案 · 路由决策 · 实验证据 · 架构与运行 · 计量与控制台 · 上线。内容依据仓库 <code>docs/</code>，关键行为已对照 <code>packages/*</code> 源码核对。示例代码，不能直接用于生产。</p>
+</section>
+
+<!-- 2 目录 -->
+<section class="slide">
+  <div class="kicker">目录</div>
+  <h1>七个问题，按顺序回答</h1>
+  <div class="grid" style="grid-template-columns:1.6fr 1fr;gap:28px;align-items:center">
+    <div class="ladder" style="gap:8px">
+      <div class="rung" style="padding:9px 16px"><span style="font-size:24px;font-weight:800;color:var(--acc);width:52px;flex:none">01</span><b style="font-size:19px;width:170px;flex:none">问题</b><span style="font-size:16px;color:var(--ink2);flex:1">为什么按难度挑模型反而更贵</span><span style="font-size:13px;color:var(--mute)">第 3–4 页</span></div>
+      <div class="rung" style="padding:9px 16px"><span style="font-size:24px;font-weight:800;color:var(--acc);width:52px;flex:none">02</span><b style="font-size:19px;width:170px;flex:none">方案</b><span style="font-size:16px;color:var(--ink2);flex:1">router 是什么、客户端怎么接</span><span style="font-size:13px;color:var(--mute)">第 5–7 页</span></div>
+      <div class="rung" style="padding:9px 16px"><span style="font-size:24px;font-weight:800;color:var(--acc);width:52px;flex:none">03</span><b style="font-size:19px;width:170px;flex:none">路由决策</b><span style="font-size:16px;color:var(--ink2);flex:1">何时换、换哪个、值不值得换</span><span style="font-size:13px;color:var(--mute)">第 8–12 页</span></div>
+      <div class="rung" style="padding:9px 16px"><span style="font-size:24px;font-weight:800;color:var(--acc);width:52px;flex:none">04</span><b style="font-size:19px;width:170px;flex:none">实验证据</b><span style="font-size:16px;color:var(--ink2);flex:1">真实 agent 基准说明了什么</span><span style="font-size:13px;color:var(--mute)">第 13 页</span></div>
+      <div class="rung" style="padding:9px 16px"><span style="font-size:24px;font-weight:800;color:var(--acc);width:52px;flex:none">05</span><b style="font-size:19px;width:170px;flex:none">架构与运行</b><span style="font-size:16px;color:var(--ink2);flex:1">部署、鉴权、外部 provider、可靠性与容量</span><span style="font-size:13px;color:var(--mute)">第 14–20 页</span></div>
+      <div class="rung" style="padding:9px 16px"><span style="font-size:24px;font-weight:800;color:var(--acc);width:52px;flex:none">06</span><b style="font-size:19px;width:170px;flex:none">计量与控制台</b><span style="font-size:16px;color:var(--ink2);flex:1">成本怎么算、管理员管什么</span><span style="font-size:13px;color:var(--mute)">第 21–24 页</span></div>
+      <div class="rung" style="padding:9px 16px"><span style="font-size:24px;font-weight:800;color:var(--acc);width:52px;flex:none">07</span><b style="font-size:19px;width:170px;flex:none">上线</b><span style="font-size:16px;color:var(--ink2);flex:1">怎么部署、怎么逐步放开</span><span style="font-size:13px;color:var(--mute)">第 25 页</span></div>
+    </div>
+    <div class="quote" style="padding:18px 20px"><p style="font-size:19px;line-height:1.7">缓存决定账单，所以<br><b>只在缓存断点换模型</b><br>换之前先算账<br>默认先观察，再逐条放开</p></div>
+  </div>
+  <div class="foot"><span></span><span>2</span></div>
+</section>
+
+<!-- 3 问题 -->
+<section class="slide">
+  <div class="kicker">01 · 问题 <span style="opacity:.55">1/2</span></div>
+  <h1>Agent 的账单不由单价决定，而由 prompt cache 命中率决定</h1>
+  <div class="grid g3" style="margin-bottom:18px">
+    <div class="card"><div class="big ok">90–98%</div><p>同一 turn 内（调用间隔约 1 s）缓存命中率。只要模型不变，长上下文几乎都按 cache read 计费（约输入价的 1/10–1/20）。</p></div>
+    <div class="card"><div class="big">~55%</div><p>跨 turn 命中率，5 分钟 TTL 处有断崖：用户停顿超过 TTL，缓存自然失效。</p></div>
+    <div class="card"><div class="big bad">~8%</div><p>切到新模型后第一次调用的命中率。换模型 = 在新模型上把整段上下文<b>冷写</b>一遍（写入价是输入价的 1.25–2 倍）。</p></div>
+  </div>
+  <div class="grid g2" style="align-items:start">
+    <div class="quote"><p><b>“按请求难度挑最便宜的模型”在 agent 场景里经常更贵：</b>单价省下来了，但每次换模型都要把整段上下文重新写一遍缓存。下一页用 8,058 个真实 agent 会话验证这一点。</p></div>
+    <div class="card">
+      <h2>所以产品目标是</h2>
+      <ul>
+        <li>不改 agent 代码：只把 base URL 指向网关，<code>model: auto</code></li>
+        <li>只在“切换几乎免费”的时刻换模型；其余时刻要算得过账</li>
+        <li>按字节透传，SSE 端到端增量</li>
+        <li>每个决策可解释、可审计（reason、policy 版本、响应头）</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>来源：docs/architecture/architecture.zh-CN.md §1、§13.1</span><span>3</span></div>
+</section>
+
+<!-- 4 replay 证据 -->
+<section class="slide">
+  <div class="kicker">01 · 问题 <span style="opacity:.55">2/2</span></div>
+  <h1>真实 agent 记录重放：每次请求都按难度换模型，缓存被反复打掉</h1>
+  <p class="lead" style="margin-bottom:16px">把公开的 8,058 个 agent 会话（66.5 万次模型调用）离线重放一遍，对比两种做法：<b>一直用同一个模型</b>，和<b>不看缓存、每个请求都挑“够用的最便宜模型”</b>。</p>
+  <div class="grid g64" style="align-items:start">
+    <table style="font-size:16px">
+      <tr><th></th><th class="n">一直不换</th><th class="n">每个请求都换</th></tr>
+      <tr><td>换模型的频率（和上一次调用用的不是同一个模型）</td><td class="n">几乎不换</td><td class="n"><b style="color:var(--bad)">约每 4 次换 1 次</b></td></tr>
+      <tr><td>在 agent 干活中途（tool loop 里）换</td><td class="n">几乎没有</td><td class="n"><b style="color:var(--bad)">11 万次</b></td></tr>
+      <tr><td>整段上下文重写缓存（冷写）</td><td class="n">3.3 万次</td><td class="n"><b style="color:var(--bad)">14.2 万次（4.4 倍）</b></td></tr>
+      <tr><td>缓存命中率</td><td class="n">93.4%</td><td class="n"><b style="color:var(--bad)">87.2%</b></td></tr>
+      <tr><td>Codex 会话的总成本</td><td class="n">基准</td><td class="n"><b style="color:var(--bad)">贵 14.2%</b></td></tr>
+    </table>
+    <div>
+      <div class="quote" style="margin-bottom:12px"><p style="font-size:16px;line-height:1.7">单价是省下来了，但每换一次模型，整段上下文都要在新模型上<b>按 1.25–2 倍输入价重新写一遍缓存</b>。换得越勤，这笔钱越多，在 Codex 上甚至倒贴。</p></div>
+      <div class="card"><h2>所以 router 的做法</h2><p style="font-size:15px">只在缓存本来就要失效的时刻换模型（会话开始、空闲超时、上下文压缩…），agent 干活中途不换。重放里命中率和冷写次数都与“一直不换”相同。</p></div>
+    </div>
+  </div>
+  <p class="cap" style="margin-top:12px">数据：华盛顿大学 SyFI Lab 公开的 TraceLab 数据集（v0.0.2，CC BY 4.0，<a href="https://github.com/uw-syfi/TraceLab" style="color:inherit">github.com/uw-syfi/TraceLab</a>）；重放模拟器的命中率与 trace 记录相差 −3.8 pp（Claude）/ +0.3 pp（Codex）。这批 trace 不含任务难度信息，所以这里只能比较“换不换”的代价，不能衡量按难度选模型省了多少。</p>
+  <div class="foot"><span>来源：architecture.zh-CN.md §13.1</span><span>4</span></div>
+</section>
+
+<!-- 5 产品是什么 -->
+<section class="slide">
+  <div class="kicker">02 · 方案 <span style="opacity:.55">1/3</span></div>
+  <h1>一个兼容 Anthropic / OpenAI 接口的模型自动路由层</h1>
+  <p class="lead" style="margin-bottom:22px">客户端照常调用 Anthropic / OpenAI 接口，只把 <code>model</code> 写成 <code>auto</code>，router 为每个请求选一个模型：Bedrock，或管理员接入的外部 provider。</p>
+  <div class="grid g3" style="gap:18px">
+    <div class="card" style="padding:18px 20px"><h2 style="font-size:18px">只在缓存断点切换</h2><p style="font-size:15.5px">会话开始、空闲超时、上下文压缩时才换模型；agent 干活中途不换。</p></div>
+    <div class="card" style="padding:18px 20px"><h2 style="font-size:18px">升档优先于缓存</h2><p style="font-size:15.5px">任务变难，下一轮用户提问就升档；用户提问时从不降档。</p></div>
+    <div class="card" style="padding:18px 20px"><h2 style="font-size:18px">降档要过成本门（可选）</h2><p style="font-size:15.5px">省下的钱超过重建缓存的代价，才降档。</p></div>
+    <div class="card" style="padding:18px 20px"><h2 style="font-size:18px">LLM 档位评估器</h2><p style="font-size:15.5px">小模型判断任务难度，由代码决定档位；默认先观察、不生效。</p></div>
+    <div class="card" style="padding:18px 20px"><h2 style="font-size:18px">身份、预算与档位上限</h2><p style="font-size:15.5px">识别每个调用方，按人统计用量，可设月度预算和档位上限。</p></div>
+    <div class="card" style="padding:18px 20px"><h2 style="font-size:18px">管理控制台</h2><p style="font-size:15.5px">看用量、成本、节省和每一次决策；策略改动先校验再启用，可回滚。</p></div>
+  </div>
+  <div class="foot"><span>来源：README.zh-CN.md；packages/router/config/policy.default.json</span><span>5</span></div>
+</section>
+
+<!-- 6 设计原则 -->
+<section class="slide">
+  <div class="kicker">02 · 方案 <span style="opacity:.55">2/3</span></div>
+  <h1>八条核心设计原则</h1>
+  <div class="grid g2" style="gap:12px">
+    <div class="ladder">
+      <div class="rung"><p><span class="num">1</span><b class="l">缓存不跨模型共享</b>换模型、版本、Region、<code>global.</code>↔<code>geo.</code> profile，在成本模型里都等于一次冷写。</p></div>
+      <div class="rung"><p><span class="num">2</span><b class="l">只在免费断点切换</b>缓存本来就要失效或不存在的时刻，做完整决策，没有切换成本。</p></div>
+      <div class="rung"><p><span class="num">3</span><b class="l">硬锁永不切换</b>tool loop、Responses 链、thinking signature / encrypted reasoning 等状态。唯一例外：Codex 的 <code>strip-upgrade</code><sup style="color:var(--acc);font-weight:700">*</sup>。</p></div>
+      <div class="rung"><p><span class="num">4</span><b class="l">降级要过成本门</b><code>stay − switch &gt; max(minUsd, (k−1)·switch)</code>，再加迟滞防抖。</p></div>
+    </div>
+    <div class="ladder">
+      <div class="rung" style="border-left-color:var(--acc2)"><p><span class="num" style="background:var(--acc2)">5</span><b class="l">升级为质量</b>升档立即生效、不走成本门：它永远不会靠省钱回本。</p></div>
+      <div class="rung" style="border-left-color:var(--acc2)"><p><span class="num" style="background:var(--acc2)">6</span><b class="l">Failover 分类型</b>429 换同模型的另一个 profile（配额独立）；5xx 不换 profile，交给下一次请求的同档兄弟。</p></div>
+      <div class="rung" style="border-left-color:var(--acc2)"><p><span class="num" style="background:var(--acc2)">7</span><b class="l">职责分离</b>网关管身份与治理，router 管一切与缓存相关的事；网关不兜底，没有绕过 router 的回退链。</p></div>
+      <div class="rung" style="border-left-color:var(--acc2)"><p><span class="num" style="background:var(--acc2)">8</span><b class="l">先 observe 后 auto</b>默认只记录 auto 会选什么（<code>wouldChoose</code>），实际服务固定模型；指标验证后逐步放开。</p></div>
+    </div>
+  </div>
+  <div class="warnbox" style="margin-top:14px"><p><b>非目标：</b>Converse API、跨 API 翻译（每个池只放说同一种接口的模型：Messages 池、Chat / Responses 池，Bedrock 和外部 provider 都一样）、学习型质量预测器、多租户隔离。</p></div>
+  <p class="cap" style="margin-top:10px;font-size:13px"><b style="color:var(--acc)">* strip-upgrade：</b>Codex 每次请求都会重发完整历史，里面带着上一个模型的加密推理内容，只有那个模型能读，所以会话默认被锁在原模型上。strip-upgrade 只放开一种情况：在用户新一轮或缓存断点处<b>升到更高档</b>时，router 把旧模型的加密推理从这次及之后的请求里删掉再转发。只能升档，agent 干活中途（tool loop）和 Responses 链里不这样做。</p>
+  <div class="foot"><span>来源：architecture.zh-CN.md §2–§3</span><span>6</span></div>
+</section>
+
+<!-- 7 客户端接入 -->
+<section class="slide">
+  <div class="kicker">02 · 方案 <span style="opacity:.55">3/3</span></div>
+  <h1>客户端只改 base URL 和 model，其他不用改</h1>
+  <div class="grid g2">
+    <div>
+      <table style="margin-bottom:10px">
+        <tr><th>接口</th><th>SDK base URL</th></tr>
+        <tr><td>Anthropic Messages</td><td><code>&lt;GatewayUrl&gt;/inference</code></td></tr>
+        <tr><td>OpenAI Chat / Responses</td><td><code>&lt;GatewayUrl&gt;/inference/v1</code></td></tr>
+      </table>
+<pre><span class="c"># Claude Code：~/.claude/settings.json（节选）</span>
+<span class="k">"apiKeyHelper"</span>: <span class="s">"~/bin/llmar-token"</span>,
+<span class="k">"ANTHROPIC_BASE_URL"</span>: <span class="s">"https://&lt;gw-id&gt;.gateway.bedrock-agentcore.&lt;region&gt;.amazonaws.com/inference"</span>,
+<span class="k">"ANTHROPIC_MODEL"</span>: <span class="s">"auto"</span>,
+<span class="k">"ANTHROPIC_DEFAULT_OPUS_MODEL"</span>:   <span class="s">"auto:frontier"</span>,
+<span class="k">"ANTHROPIC_DEFAULT_SONNET_MODEL"</span>: <span class="s">"auto:standard"</span>,
+<span class="k">"ANTHROPIC_DEFAULT_HAIKU_MODEL"</span>:  <span class="s">"auto:fast"</span>,
+<span class="k">"CLAUDE_CODE_MAX_CONTEXT_TOKENS"</span>: <span class="s">"1000000"</span></pre>
+      <div class="grid g3" style="gap:8px;margin-top:10px">
+        <div class="card" style="padding:10px"><p><b>Codex</b>：<code>wire_api = "responses"</code>，<code>llmar-token</code> 管 Authorization、自身登录管 <code>x-api-key</code>；模型目录给 <code>auto</code> 1M 窗口；必须关网页搜索</p></div>
+        <div class="card" style="padding:10px"><p><b>Claude Desktop</b>：gateway provider + <code>llmar credential</code>；别名 <code>claude-auto</code> / <code>claude-*-auto</code> 映射到档位</p></div>
+        <div class="card" style="padding:10px"><p><b>SDK / CI</b>：<code>httpx.Auth</code> 钩子每次设两个头；服务客户端用 client credentials</p></div>
+      </div>
+    </div>
+    <div>
+      <div class="shotwrap"><img class="shot" src="img/console-get-started.jpg" alt="接入指南页"><span class="badge">本地 mock 数据</span></div>
+      <p class="cap">接入指南页给出填好本部署信息的 <code>llmar configure</code> 配置块，覆盖 macOS / Linux / WSL 与 Windows（PowerShell），并有“检查我的配置”按钮。</p>
+      <div class="card" style="margin-top:8px"><p><b>请求头：</b><code>x-router-session</code>（每个 agent 会话一个稳定 id，缓存感知路由依赖它）、<code>x-router-hint: pin=… ; tier=…</code>。<b>响应头：</b><code>x-router-decision</code>、<code>x-router-model</code>、<code>x-router-reason</code>。</p></div>
+    </div>
+  </div>
+  <div class="foot"><span>来源：README.zh-CN.md「客户端接入」</span><span>7</span></div>
+</section>
+
+<!-- 8 lineage 与断点 -->
+<section class="slide">
+  <div class="kicker">03 · 路由决策 <span style="opacity:.55">1/5</span></div>
+  <h1>会话、lineage 与六种免费断点</h1>
+  <div class="grid g2">
+    <div>
+      <div class="card" style="padding:10px 8px;margin-bottom:10px">
+      <svg viewBox="0 0 568 236" width="100%" style="display:block;font-family:var(--sans)" role="img" aria-label="一个会话里，主 agent 和子 agent 按模板分成两个 lineage">
+        <defs>
+          <marker id="arA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#2563eb"/></marker>
+          <marker id="arB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#7c3aed"/></marker>
+        </defs>
+        <rect x="1" y="34" width="136" height="54" rx="9" fill="#f8fafc" stroke="#e2e8f0"/><rect x="1" y="34" width="5" height="54" rx="2" fill="#2563eb"/>
+        <text x="16" y="57" font-size="14" font-weight="700" fill="#0f172a">主 agent</text><text x="16" y="76" font-size="11.5" fill="#64748b">tools / system：模板 1</text>
+        <rect x="1" y="146" width="136" height="54" rx="9" fill="#f8fafc" stroke="#e2e8f0"/><rect x="1" y="146" width="5" height="54" rx="2" fill="#7c3aed"/>
+        <text x="16" y="169" font-size="14" font-weight="700" fill="#0f172a">子 agent</text><text x="16" y="188" font-size="11.5" fill="#64748b">tools / system：模板 2</text>
+        <rect x="160" y="72" width="134" height="92" rx="10" fill="#0f172a"/>
+        <text x="174" y="96" font-size="14" font-weight="700" fill="#fff">router</text>
+        <text x="174" y="116" font-size="12" fill="#cbd5e1">会话 id</text><text x="174" y="134" font-size="12" fill="#93c5fd">＋ 模板指纹</text><text x="174" y="152" font-size="12" fill="#cbd5e1">＝ lineage</text>
+        <path d="M137,61 C150,61 148,98 158,98" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#arA)"/>
+        <path d="M137,173 C150,173 148,138 158,138" fill="none" stroke="#7c3aed" stroke-width="2" marker-end="url(#arB)"/>
+        <rect x="320" y="3" width="246" height="230" rx="12" fill="none" stroke="#93c5fd" stroke-width="2" stroke-dasharray="6 5"/>
+        <text x="334" y="23" font-size="12.5" font-weight="700" fill="#2563eb">会话 S（同一个 Claude Code 窗口）</text>
+        <rect x="332" y="34" width="222" height="88" rx="9" fill="#f8fafc" stroke="#e2e8f0"/><rect x="332" y="34" width="5" height="88" rx="2" fill="#2563eb"/>
+        <text x="346" y="55" font-size="13.5" font-weight="700" fill="#0f172a">lineage A · 主 agent</text>
+        <rect x="346" y="64" width="156" height="20" rx="10" fill="#dbeafe"/><text x="356" y="78" font-size="11.5" font-weight="700" fill="#1e40af">Sonnet 5.5 · standard</text>
+        <rect x="346" y="92" width="192" height="7" rx="3.5" fill="#e2e8f0"/><rect x="346" y="92" width="180" height="7" rx="3.5" fill="#059669"/>
+        <text x="346" y="115" font-size="11" fill="#64748b">模型不变，缓存一直命中</text>
+        <rect x="332" y="134" width="222" height="88" rx="9" fill="#f8fafc" stroke="#e2e8f0"/><rect x="332" y="134" width="5" height="88" rx="2" fill="#7c3aed"/>
+        <text x="346" y="155" font-size="13.5" font-weight="700" fill="#0f172a">lineage B · 子 agent</text>
+        <rect x="346" y="164" width="124" height="20" rx="10" fill="#d1fae5"/><text x="356" y="178" font-size="11.5" font-weight="700" fill="#065f46">Haiku 5.5 · fast</text>
+        <rect x="346" y="193" width="200" height="20" rx="10" fill="#fef3c7"/><text x="356" y="207" font-size="11" font-weight="700" fill="#92400e">subagent-start 断点：单独选模型</text>
+        <path d="M294,104 C310,104 312,78 330,78" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#arA)"/>
+        <path d="M294,134 C310,134 312,178 330,178" fill="none" stroke="#7c3aed" stroke-width="2" marker-end="url(#arB)"/>
+      </svg>
+      </div>
+      <ul style="padding-left:18px">
+        <li style="font-size:13.5px"><b>会话 id</b>：依次取 <code>x-router-session</code> → <code>x-claude-code-session-id</code> → <code>x-session-id</code> → <code>prompt_cache_key</code> → 请求指纹</li>
+        <li style="font-size:13.5px"><b>lineage</b> = 会话 id ＋ 模板指纹（tools、system 的哈希）或 <code>x-router-agent-id</code>：子 agent 自动成为新 lineage，fork 沿用父 lineage 和父缓存</li>
+        <li style="font-size:13.5px"><b>每个 lineage 单独记缓存</b>：按前缀哈希链（tools → system → 参数 → 每条消息）记录，(lineage, 模型) 最多 4 条，各带 TTL，用响应里的 usage 校准</li>
+      </ul>
+      <p class="cap">客户端适配：Claude Code 的计费头在 compact 后会变，算模板时跳过；Codex 用 <code>client_metadata</code> 里的 <code>agent_name</code>、<code>request_kind=compaction</code>。</p>
+    </div>
+    <div>
+      <table>
+        <tr><th>断点</th><th>判定方式</th></tr>
+        <tr><td><code>session-start</code></td><td>lineage 没有状态，且 root 也是新的</td></tr>
+        <tr><td><code>subagent-start</code></td><td>已见过的 root 下出现新 lineage，或带子 agent / 父会话 hint</td></tr>
+        <tr><td><code>idle-expired</code></td><td>当前模型的前缀记录都已超过各自 TTL；或本次未命中且所在链已过期</td></tr>
+        <tr><td><code>compaction</code></td><td>未命中且 prompt &lt; 0.6 × 已缓存 token，或 <code>boundary=compaction</code></td></tr>
+        <tr><td><code>task-start</code></td><td>客户端 hint <code>boundary=task-start</code></td></tr>
+        <tr><td><code>prefix-reset</code></td><td>未命中但 prompt 没缩小（tools / system / 参数变了）</td></tr>
+      </table>
+      <div class="quote" style="margin-top:12px"><p>Claude Code 在 tool loop 里写 1h、在用户 turn 尾部写 5m：5m 尾部过期后，前面的 1h 前缀仍算热，所以“过期”按每条记录各自的 TTL 判断。</p></div>
+    </div>
+  </div>
+  <div class="foot"><span>来源：architecture.zh-CN.md §6.1–§6.2；packages/core/src/decide.ts BREAK_POINTS</span><span>8</span></div>
+</section>
+
+<!-- 9 决策顺序 -->
+<section class="slide">
+  <div class="kicker">03 · 路由决策 <span style="opacity:.55">2/5</span></div>
+  <h1>每个请求怎么选模型：自上而下逐条判断，第一个“是”就定了</h1>
+  <div class="grid g2" style="align-items:start">
+    <div>
+      <svg viewBox="0 0 568 449" width="100%" style="display:block;font-family:var(--sans)" role="img" aria-label="decide() 的判断顺序流程图">
+        <defs><marker id="rArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#2563eb"/></marker>
+        <marker id="dArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#94a3b8"/></marker></defs>
+        <rect x="26" y="4" width="272" height="46" rx="9" fill="#fff" stroke="#cbd5e1"/><circle cx="26" cy="27.0" r="11" fill="#2563eb"/><text x="26" y="31.0" font-size="12" font-weight="800" fill="#fff" text-anchor="middle">1</text><text x="46" y="23" font-size="13.5" font-weight="700" fill="#0f172a">请求里指定了具体模型？</text><text x="46" y="40" font-size="11" fill="#64748b">pin= hint，或 model 写了具体 id</text><path d="M298,27.0 H337" stroke="#2563eb" stroke-width="1.8" marker-end="url(#rArr)"/><text x="308" y="22.0" font-size="11" font-weight="700" fill="#2563eb">是</text><rect x="340" y="4" width="226" height="46" rx="9" fill="#f1f5f9" stroke="#cbd5e1"/><text x="352" y="23" font-size="12.5" font-weight="700" fill="#334155">直接用它</text><text x="352" y="40" font-size="12" fill="#334155">（不超过调用方的档位上限）</text><path d="M162,50 V61" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#dArr)"/><text x="170" y="60" font-size="10.5" fill="#94a3b8">否</text><rect x="26" y="69" width="540" height="30" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-dasharray="4 3"/><text x="38" y="89" font-size="12" fill="#475569">先过滤候选：pool ∩ 价格目录 ∩ 接口 ∩ 档位上限 ∩ 上下文放得下</text><path d="M162,99 V120" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#dArr)"/><rect x="26" y="116" width="272" height="46" rx="9" fill="#fff" stroke="#cbd5e1"/><circle cx="26" cy="139.0" r="11" fill="#2563eb"/><text x="26" y="143.0" font-size="12" font-weight="800" fill="#fff" text-anchor="middle">2</text><text x="46" y="135" font-size="13.5" font-weight="700" fill="#0f172a">当前模型 10 秒内失败过？</text><text x="46" y="152" font-size="11" fill="#64748b">failover</text><path d="M298,139.0 H337" stroke="#2563eb" stroke-width="1.8" marker-end="url(#rArr)"/><text x="308" y="134.0" font-size="11" font-weight="700" fill="#2563eb">是</text><rect x="340" y="116" width="226" height="46" rx="9" fill="#fef2f2" stroke="#fecaca"/><text x="352" y="135" font-size="12.5" font-weight="700" fill="#991b1b">429 → 同模型的另一个 profile</text><text x="352" y="152" font-size="12" fill="#991b1b">5xx → 同档位的另一个模型</text><path d="M162,162 V173" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#dArr)"/><text x="170" y="172" font-size="10.5" fill="#94a3b8">否</text><rect x="26" y="175" width="272" height="46" rx="9" fill="#fff" stroke="#cbd5e1"/><circle cx="26" cy="198.0" r="11" fill="#2563eb"/><text x="26" y="202.0" font-size="12" font-weight="800" fill="#fff" text-anchor="middle">3</text><text x="46" y="194" font-size="13.5" font-weight="700" fill="#0f172a">正处于硬锁？</text><text x="46" y="211" font-size="11" fill="#64748b">tool loop / Responses 链 / 不可移植状态</text><path d="M298,198.0 H337" stroke="#2563eb" stroke-width="1.8" marker-end="url(#rArr)"/><text x="308" y="193.0" font-size="11" font-weight="700" fill="#2563eb">是</text><rect x="340" y="175" width="226" height="46" rx="9" fill="#f1f5f9" stroke="#cbd5e1"/><text x="352" y="203.0" font-size="13" font-weight="700" fill="#334155">保持原模型</text><path d="M162,221 V232" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#dArr)"/><text x="170" y="231" font-size="10.5" fill="#94a3b8">否</text><rect x="26" y="234" width="272" height="46" rx="9" fill="#fff" stroke="#cbd5e1"/><circle cx="26" cy="257.0" r="11" fill="#2563eb"/><text x="26" y="261.0" font-size="12" font-weight="800" fill="#fff" text-anchor="middle">4</text><text x="46" y="253" font-size="13.5" font-weight="700" fill="#0f172a">到了免费断点？</text><text x="46" y="270" font-size="11" fill="#64748b">会话 / 子 agent 开始、空闲超时、压缩…</text><path d="M298,257.0 H337" stroke="#2563eb" stroke-width="1.8" marker-end="url(#rArr)"/><text x="308" y="252.0" font-size="11" font-weight="700" fill="#2563eb">是</text><rect x="340" y="234" width="226" height="46" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/><text x="352" y="253" font-size="12.5" font-weight="700" fill="#065f46">按期望档位重新选</text><text x="352" y="270" font-size="12" fill="#065f46">可升可降，没有切换成本</text><path d="M162,280 V291" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#dArr)"/><text x="170" y="290" font-size="10.5" fill="#94a3b8">否</text><rect x="26" y="293" width="272" height="46" rx="9" fill="#fff" stroke="#cbd5e1"/><circle cx="26" cy="316.0" r="11" fill="#2563eb"/><text x="26" y="320.0" font-size="12" font-weight="800" fill="#fff" text-anchor="middle">5</text><text x="46" y="312" font-size="13.5" font-weight="700" fill="#0f172a">用户新一轮提问？</text><text x="46" y="329" font-size="11" fill="#64748b">按 policy 的 userTurn</text><path d="M298,316.0 H337" stroke="#2563eb" stroke-width="1.8" marker-end="url(#rArr)"/><text x="308" y="311.0" font-size="11" font-weight="700" fill="#2563eb">是</text><rect x="340" y="293" width="226" height="46" rx="9" fill="#eff6ff" stroke="#bfdbfe"/><text x="352" y="312" font-size="12.5" font-weight="700" fill="#1e40af">默认只升不降</text><text x="352" y="329" font-size="12" fill="#1e40af">（upgrade-only）</text><path d="M162,339 V350" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#dArr)"/><text x="170" y="349" font-size="10.5" fill="#94a3b8">否</text><rect x="26" y="352" width="272" height="46" rx="9" fill="#fff" stroke="#cbd5e1"/><circle cx="26" cy="375.0" r="11" fill="#2563eb"/><text x="26" y="379.0" font-size="12" font-weight="800" fill="#fff" text-anchor="middle">6</text><text x="46" y="371" font-size="13.5" font-weight="700" fill="#0f172a">以上都不是</text><text x="46" y="388" font-size="11" fill="#64748b">同一轮里的后续调用</text><path d="M298,375.0 H337" stroke="#2563eb" stroke-width="1.8" marker-end="url(#rArr)"/><rect x="340" y="352" width="226" height="46" rx="9" fill="#f1f5f9" stroke="#cbd5e1"/><text x="352" y="380.0" font-size="13" font-weight="700" fill="#334155">保持原模型</text><rect x="1" y="413" width="566" height="34" rx="8" fill="#fffbeb" stroke="#f59e0b" stroke-dasharray="5 4"/><text x="14" y="435" font-size="12.5" fill="#78350f"><tspan font-weight="700">observe 模式</tspan>：最后实际服务 observeDefaults，上面选出的模型只记为 wouldChoose</text>
+      </svg>
+    </div>
+    <div>
+      <h2>“期望档位”从哪来（取第一个有值的）</h2>
+      <div class="flow" style="margin-bottom:14px">
+        <div class="step"><h2>客户端 hint</h2><p><code>tier=</code></p></div><div class="arrow">›</div>
+        <div class="step"><h2>alias</h2><p><code>auto:fast</code>…</p></div><div class="arrow">›</div>
+        <div class="step"><h2>policy 规则</h2><p>第一条命中的</p></div><div class="arrow">›</div>
+        <div class="step"><h2>评估器</h2><p>小模型判断</p></div><div class="arrow">›</div>
+        <div class="step"><h2>pool 默认</h2><p>standard</p></div>
+      </div>
+      <div class="card"><h2>规则能按什么条件写（<code>when</code>）</h2><p>请求的模型、agent id、模板族、prompt 长度、lineage 类型，以及客户端声明的 <code>effort</code> 和 <code>permissionMode</code>（如 Claude Code 的 plan 模式）。命中规则就不再问评估器。</p></div>
+      <p class="cap" style="margin-top:10px">期望档位在第 4、5 步用到：免费断点按它重新选，用户新一轮按它决定要不要升档。顺序已对照 <code>packages/core/src/decide.ts</code> 核对；代码里 failover 先于硬锁判断，但 failover 本身也遵守 tool loop 和 Responses 链的锁。</p>
+    </div>
+  </div>
+  <div class="foot"><span>来源：architecture.zh-CN.md §6；packages/core/src/decide.ts</span><span>9</span></div>
+</section>
+
+<!-- 10 userTurn -->
+<section class="slide">
+  <div class="kicker">03 · 路由决策 <span style="opacity:.55">3/5</span></div>
+  <h1>用户新 turn：三种策略，默认“只升不降”</h1>
+  <table style="margin-bottom:16px">
+    <tr><th style="width:150px">userTurn</th><th>用户新 turn 上的行为</th><th style="width:200px">普通 turn 咨询 assessor</th></tr>
+    <tr><td><code>retain</code></td><td>从不切换；只有强制迁移（模型不在 pool、超出 gate）和 gate 恢复例外</td><td>否（意见无法生效）</td></tr>
+    <tr style="background:#eff6ff"><td><code>upgrade-only</code> <span class="tag t-std">默认</span></td><td>期望档位高于当前时<b>立即升档</b>，不走成本门（reason <code>upgrade:&lt;来源&gt;</code>）；同档、低档或只来自 pool 默认时保持；降档等断点</td><td>是</td></tr>
+    <tr><td><code>cost-gated</code></td><td>升档立即切；降档过成本门和迟滞（目前只在 replay 里评估过）</td><td>是</td></tr>
+  </table>
+  <div class="grid g2">
+    <div class="card"><h2>Codex encrypted reasoning：<code>strip-upgrade</code></h2><p>Codex 每次重发完整历史，每个早先的模型 turn 都带只有原模型能读的 <code>encrypted_content</code>，默认会把 lineage 锁死。<code>strip-upgrade</code> 只放开一种移动：</p><ul>
+      <li>在用户 turn 或断点上升到<b>严格更高</b>一档</li>
+      <li>之后每次请求都从 <code>input</code> 去掉同一组旧 reasoning 条目（按 key 记在状态里，≤ 4,096 个），新模型前缀确定、缓存可继续命中</li>
+      <li>降档、同档、failover、tool loop、Responses 链照样锁住</li>
+    </ul></div>
+    <div class="card"><h2>默认 policy（镜像内置，已核对）</h2>
+<pre><span class="c">// packages/router/config/policy.default.json</span>
+{ <span class="k">"version"</span>: <span class="s">"default-observe-2026-11-20"</span>,
+  <span class="k">"mode"</span>: <span class="s">"observe"</span>,
+  <span class="k">"userTurn"</span>: <span class="s">"upgrade-only"</span>,
+  <span class="k">"portability"</span>: {
+    <span class="k">"openai-encrypted-reasoning"</span>: <span class="s">"strip-upgrade"</span> },
+  <span class="k">"rules"</span>: [],
+  <span class="k">"observeDefaults"</span>: {
+    <span class="k">"anthropic-messages"</span>: <span class="s">"global.anthropic.claude-sonnet-5-5"</span>,
+    <span class="k">"openai-chat"</span>:        <span class="s">"global.openai.gpt-6.1-sol"</span>,
+    <span class="k">"openai-responses"</span>:   <span class="s">"global.openai.gpt-6.1-sol"</span> } }</pre>
+    </div>
+  </div>
+  <div class="foot"><span>来源：architecture.zh-CN.md §6.5–§6.6；policy.default.json</span><span>10</span></div>
+</section>
+
+<!-- 11 成本门 -->
+<section class="slide">
+  <div class="kicker">03 · 路由决策 <span style="opacity:.55">4/5</span></div>
+  <h1>成本门：换模型的代价是一次冷写，收益是之后每次调用的差价</h1>
+  <div class="grid g2">
+    <div>
+      <div class="formula" style="margin-bottom:12px">第 0 次: 读 W（m 上还热的部分）· 写 P − W · 输出 O<br>第 i 次: prompt<sub>i</sub> = P + i·D；读 prompt<sub>i−1</sub> · 写 D · 输出 O<br>cost(m, H) = Σ costOf(usage<sub>i</sub>)　<span style="color:#64748b">H = 15, D = 1K, O = 250</span></div>
+      <div class="formula" style="margin-bottom:12px;background:#1e1b4b">降档条件：stay − switch &gt; max(minUsd, (k−1)·switch)<br><span style="color:#a5b4fc">k = 1.2，minUsd = $0.02；minTurnsBeforeSwitch = 2（costModeled v2 为 1）；maxSwitchesPerLineage = 6</span></div>
+      <p>成本模型按<b>每个模型各自的热度</b>计算：切回原模型也不是免费的，只需重写 TTL 内追加的部分。长上下文档位、TTL 写入价都由 <code>pricing.costOf</code> 统一处理。</p>
+    </div>
+    <div>
+      <h2>首次切换的回本步数（Bedrock global 价，每步 +1K token、输出 250）</h2>
+      <table>
+        <tr><th>切换</th><th class="n">50K 上下文</th><th class="n">150K 上下文</th></tr>
+        <tr><td>同系列降一档（Opus→Sonnet，Sol→Terra）</td><td class="n">11 步</td><td class="n">17 步</td></tr>
+        <tr><td>降到最便宜档（Haiku，Luna）</td><td class="n">第一步就更便宜</td><td class="n">Luna 立即；Haiku 2–7 步</td></tr>
+        <tr><td>升一档（Sonnet→Opus）</td><td class="n" style="color:var(--bad)">多花 $0.25，永不回本</td><td class="n" style="color:var(--bad)">多花 $0.74，永不回本</td></tr>
+      </table>
+      <div class="quote" style="margin-top:14px"><p>这就是原则 5 的依据：<b>升档是质量决策，不是省钱决策</b>，所以不走成本门、立即生效。</p></div>
+    </div>
+  </div>
+  <div class="foot"><span>来源：architecture.zh-CN.md §6.3</span><span>11</span></div>
+</section>
+
+<!-- 12 assessor -->
+<section class="slide">
+  <div class="kicker">03 · 路由决策 <span style="opacity:.55">5/5</span></div>
+  <h1>评估器：小模型陈述事实，代码决定档位</h1>
+  <div class="grid" style="grid-template-columns:1fr 1fr;gap:20px;align-items:start">
+    <div>
+      <svg viewBox="0 0 560 426" width="100%" style="display:block;font-family:var(--sans)" role="img" aria-label="评估器的处理流程">
+        <defs><marker id="aArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#94a3b8"/></marker>
+        <marker id="gArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#059669"/></marker></defs>
+        <rect x="20" y="2" width="330" height="50" rx="9" fill="#fff" stroke="#cbd5e1"/><rect x="20" y="2" width="5" height="50" rx="2" fill="#2563eb"/><circle cx="20" cy="27.0" r="11" fill="#2563eb"/><text x="20" y="31.0" font-size="12" font-weight="800" fill="#fff" text-anchor="middle">1</text><text x="40" y="22" font-size="13.5" font-weight="700" fill="#0f172a">什么时候问</text><text x="40" y="40" font-size="11" fill="#475569">会话 / 子 agent / 任务开始、其他断点、用户新一轮</text><path d="M350,27.0 H362" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="3 3"/><text x="366" y="31.0" font-size="11" fill="#64748b">pin、硬锁、failover、工具结果后不问</text><path d="M185,52 V64" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#aArr)"/><rect x="20" y="66" width="330" height="50" rx="9" fill="#fff" stroke="#cbd5e1"/><rect x="20" y="66" width="5" height="50" rx="2" fill="#2563eb"/><circle cx="20" cy="91.0" r="11" fill="#2563eb"/><text x="20" y="95.0" font-size="12" font-weight="800" fill="#fff" text-anchor="middle">2</text><text x="40" y="86" font-size="13.5" font-weight="700" fill="#0f172a">本地预检</text><text x="40" y="104" font-size="11" fill="#475569">没有用户文本，或只是“ok / 谢谢”</text><path d="M350,91.0 H362" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="3 3"/><text x="366" y="95.0" font-size="11" fill="#64748b">直接跳过，不花钱</text><path d="M185,116 V128" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#aArr)"/><rect x="20" y="130" width="330" height="50" rx="9" fill="#fff" stroke="#cbd5e1"/><rect x="20" y="130" width="5" height="50" rx="2" fill="#2563eb"/><circle cx="20" cy="155.0" r="11" fill="#2563eb"/><text x="20" y="159.0" font-size="12" font-weight="800" fill="#fff" text-anchor="middle">3</text><text x="40" y="150" font-size="13.5" font-weight="700" fill="#0f172a">组装 task card</text><text x="40" y="168" font-size="11" fill="#475569">用户原话、角色、工具、统计（右侧示例）</text><path d="M350,155.0 H362" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="3 3"/><text x="366" y="159.0" font-size="11" fill="#64748b">当作不可信数据放进定界块</text><path d="M185,180 V192" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#aArr)"/><rect x="20" y="194" width="330" height="50" rx="9" fill="#fff" stroke="#cbd5e1"/><rect x="20" y="194" width="5" height="50" rx="2" fill="#7c3aed"/><circle cx="20" cy="219.0" r="11" fill="#7c3aed"/><text x="20" y="223.0" font-size="12" font-weight="800" fill="#fff" text-anchor="middle">4</text><text x="40" y="214" font-size="13.5" font-weight="700" fill="#0f172a">小模型逐条判断</text><text x="40" y="232" font-size="11" fill="#475569">Luna：每条规则是否命中 ＋ 任务事实 ＋ 置信度</text><path d="M350,219.0 H362" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="3 3"/><text x="366" y="223.0" font-size="11" fill="#64748b">结构化输出；5 s 超时</text><path d="M185,244 V256" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#aArr)"/><rect x="20" y="258" width="330" height="50" rx="9" fill="#fff" stroke="#cbd5e1"/><rect x="20" y="258" width="5" height="50" rx="2" fill="#7c3aed"/><circle cx="20" cy="283.0" r="11" fill="#7c3aed"/><text x="20" y="287.0" font-size="12" font-weight="800" fill="#fff" text-anchor="middle">5</text><text x="40" y="278" font-size="13.5" font-weight="700" fill="#0f172a">代码 mapTier 定档位</text><text x="40" y="296" font-size="11" fill="#475569">规则和事实 → fast / standard / frontier</text><path d="M350,283.0 H362" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="3 3"/><text x="366" y="287.0" font-size="11" fill="#64748b">超时、无效、置信度不够 = 无意见</text><path d="M185,308 V320" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#aArr)"/><rect x="20" y="322" width="330" height="50" rx="9" fill="#fff" stroke="#cbd5e1"/><rect x="20" y="322" width="5" height="50" rx="2" fill="#d97706"/><circle cx="20" cy="347.0" r="11" fill="#d97706"/><text x="20" y="351.0" font-size="12" font-weight="800" fill="#fff" text-anchor="middle">6</text><text x="40" y="342" font-size="13.5" font-weight="700" fill="#0f172a">安全阀</text><text x="40" y="360" font-size="11" fill="#475569">fast 要置信度 ≥ 0.9；frontier 不会被降；observe 只记录</text><path d="M350,347.0 H362" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="3 3"/><text x="366" y="351.0" font-size="11" fill="#64748b">管理员规则先 observe 再 act</text><path d="M185,372 V384" stroke="#059669" stroke-width="1.8" marker-end="url(#gArr)"/><rect x="20" y="386" width="330" height="38" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/><text x="34" y="410" font-size="13" font-weight="700" fill="#065f46">得到“期望档位”→ 交给 decide() 第 4、5 步</text>
+      </svg>
+    </div>
+    <div>
+      <h2>task card 长什么样</h2>
+<pre style="font-size:11px;line-height:1.5;margin-bottom:8px"><span class="c">// 用户新一轮时的完整 task card（card/v2，示例；<span style="color:#d8b4fe">紫底</span> = 用户新一轮才有的字段）</span>
+{ <span class="k">"v"</span>: <span class="s">"card/v2"</span>,
+  <span class="k">"latestUser"</span>: { <span class="k">"text"</span>: <span class="s">"还是不行，CI 上 test_retry 又超时了，查一下"</span>, <span class="k">"images"</span>: 0 },
+<span style="background:#3b0764;display:inline-block;width:100%">  <span class="k">"firstUser"</span>:  { <span class="k">"text"</span>: <span class="s">"给 HTTP 客户端加指数退避重试，最多 3 次"</span> },</span>
+<span style="background:#3b0764;display:inline-block;width:100%">  <span class="k">"prevUser"</span>:   { <span class="k">"text"</span>: <span class="s">"测试超时了，看看是不是退避时间算错了"</span> },</span>
+<span style="background:#3b0764;display:inline-block;width:100%">  <span class="k">"prevAssistant"</span>: { <span class="k">"text"</span>: <span class="s">"…已改成 base×2^n，本地通过，请再跑 CI"</span>,</span>
+<span style="background:#3b0764;display:inline-block;width:100%">                     <span class="k">"chars"</span>: 2140 },</span>
+  <span class="k">"role"</span>:    { <span class="k">"label"</span>: <span class="s">"coding-agent"</span> },
+  <span class="k">"tools"</span>:   { <span class="k">"names"</span>: [<span class="s">"Read"</span>, <span class="s">"Edit"</span>, <span class="s">"Bash"</span>, <span class="s">"Grep"</span>, <span class="s">"Task"</span>], <span class="k">"total"</span>: 12 },
+  <span class="k">"lineage"</span>: { <span class="k">"kind"</span>: <span class="s">"root"</span> },
+  <span class="k">"stats"</span>:   { <span class="k">"turnIndex"</span>: 4, <span class="k">"estPromptTokens"</span>: 86000, <span class="k">"compactions"</span>: 0,
+               <span class="k">"prevTurnToolCalls"</span>: 14, <span class="k">"prevTurnToolErrors"</span>: 3 },
+<span style="background:#3b0764;display:inline-block;width:100%">  <span class="k">"current"</span>: { <span class="k">"model"</span>: <span class="s">"global.anthropic.claude-sonnet-5-5"</span>, <span class="k">"tier"</span>: <span class="s">"standard"</span> } }</span></pre>
+<pre style="font-size:11px;line-height:1.5;background:#1e1b4b"><span class="c">// 小模型的判断（节选）→ 代码定档位</span>
+deep-investigation  <span class="s">✓ 同一问题修了两次还失败，要查根因</span>
+explore-readonly ✗   mechanical-edit ✗   bounded-change ✗
+task_facts: edits_code=true · reasoning_depth=deep · prior_failures=2
+confidence 0.86  <span class="k">→ mapTier = frontier</span>（规则命中 ＋ prior_failures ≥ 2）
+<span class="k">→ upgrade-only：这一轮就从 Sonnet 5.5 升到 Opus 5.5</span></pre>
+      <p class="cap" style="margin-top:6px">长度上限：最新一条 4,000 字符、首条 1,200、上一条 600、上一轮回复结尾 800；工具最多 40 个名字，不带 schema。子 agent 刚启动时没有首条 / 上一条 / 上一轮回复。不含完整对话历史。默认：Luna、pack v2.5、阈值 0.8、超时 5 s（<code>packages/assessor/src/card.ts</code>）。</p>
+    </div>
+  </div>
+  <div class="foot"><span>来源：architecture.zh-CN.md §7；assessor-design.zh-CN.md；packages/assessor、packages/core</span><span>12</span></div>
+</section>
+
+<!-- 13 Harbor -->
+<section class="slide">
+  <div class="kicker">04 · 实验证据</div>
+  <h1>真实 agent 基准（Harbor）：standard 性价比最高，并由此定下评估器规则</h1>
+  <div class="grid" style="grid-template-columns:1.08fr 1fr;gap:20px;align-items:start">
+    <div>
+      <h2>① 两种 agent、两个基准，结论一致</h2>
+      <table style="font-size:12.5px">
+        <tr><th>agent · 模型</th><th class="n">DeepSWE<br>解决率</th><th class="n">每解决<br>一题</th><th class="n">TB 2.1<br>解决率</th><th class="n">每解决<br>一题</th></tr>
+        <tr><td colspan="5" style="background:#f8fafc;font-weight:700;color:var(--ink)">Codex（112 题 × 5 次 / 84 题 × 3 次）</td></tr>
+        <tr style="background:#eff6ff"><td>Sol <span class="tag t-std">standard</span></td><td class="n">74.3%</td><td class="n"><b>$0.97</b></td><td class="n">77.8%</td><td class="n"><b>$0.30</b></td></tr>
+        <tr><td>Astra <span class="tag t-fro">frontier</span></td><td class="n">73.6%</td><td class="n">$5.96</td><td class="n">80.6%</td><td class="n">$1.45</td></tr>
+        <tr><td>Luna <span class="tag t-fast">fast</span></td><td class="n">56.6%</td><td class="n">$0.23</td><td class="n">63.5%</td><td class="n">$0.04</td></tr>
+        <tr><td colspan="5" style="background:#f8fafc;font-weight:700;color:var(--ink)">Claude Code（112 题 × 1 次 / 84 题 × 1 次）</td></tr>
+        <tr style="background:#eff6ff"><td>Sonnet 5.5 <span class="tag t-std">standard</span></td><td class="n">72.1%</td><td class="n"><b>$1.31</b></td><td class="n">84.5%</td><td class="n"><b>$0.18</b></td></tr>
+        <tr><td>Opus 5.5 <span class="tag t-fro">frontier</span></td><td class="n">71.2%</td><td class="n">$3.31</td><td class="n">86.9%</td><td class="n">$0.45</td></tr>
+      </table>
+      <table style="font-size:12.5px;margin-top:10px">
+        <tr><th>frontier − standard</th><th class="n">DeepSWE</th><th class="n">TB 2.1</th><th class="n">成本</th></tr>
+        <tr><td>Codex：Astra − Sol</td><td class="n">−0.2 pp</td><td class="n">+2.8 pp</td><td class="n">×6.1 / ×5.1</td></tr>
+        <tr><td>Claude Code：Opus − Sonnet</td><td class="n">−0.9 pp</td><td class="n">+2.4 pp</td><td class="n">×2.5 / ×2.5</td></tr>
+      </table>
+      <p class="cap">解决率差的 95% CI 都包含 0：frontier 没有可检出的收益，成本却是 2.5–6 倍。Luna 解决率低 14–17 pp，但便宜 5–10 倍。两种 agent 的运行次数和 TB 计分口径不同，不做跨 agent 比较。</p>
+    </div>
+    <div>
+      <h2>② 由实验归纳出的评估器规则（pack v2.5）</h2>
+      <table style="font-size:12.5px">
+        <tr><th style="width:46%">实验发现</th><th>评估器规则</th></tr>
+        <tr><td>frontier 比 standard 没有可检出的优势，贵 2.5–6 倍</td><td><b>默认 standard</b>：没有规则命中、或拿不准，都给 standard</td></tr>
+        <tr><td>早期版本凭“需要深度推理”就判 frontier，把 35–58% 的会话送去 Astra，没换来质量</td><td><b>收窄 frontier</b>：只在“深入排查”规则命中，或此前已失败 ≥ 2 次时</td></tr>
+        <tr><td>开局判一次，挑不出真正需要 frontier 的任务</td><td><b>遇到困难再升</b>：用户新一轮可升档（<code>upgrade-only</code>）</td></tr>
+        <tr><td>事后看 72–77% 的任务 Luna 就能做对；但 fast 判错会直接掉质量</td><td><b>fast 要高精度</b>：说明清楚 ＋ 只读查找或常规改动 ＋ 置信度 ≥ 0.9</td></tr>
+        <tr><td>同一任务多次运行，判出的档位不稳定</td><td><b>降噪</b>：按 (lineage, 用户 turn) 缓存判定；保留意见不沿用 fast</td></tr>
+      </table>
+      <h2 style="margin-top:12px;font-size:14px">评估器提示词包的迭代</h2>
+      <div class="flow"><div class="step" style="padding:7px 8px;"><h2 style="font-size:12.5px">v1 / v2.1</h2><p style="font-size:11px;line-height:1.4">人工标注起步；加 frontier 降级保护</p></div><div class="arrow" style="width:12px;font-size:14px">›</div><div class="step" style="padding:7px 8px;"><h2 style="font-size:12.5px">v2.2</h2><p style="font-size:11px;line-height:1.4">按 Harbor 逐题结果校准；收窄 frontier</p></div><div class="arrow" style="width:12px;font-size:14px">›</div><div class="step" style="padding:7px 8px;"><h2 style="font-size:12.5px">v2.3</h2><p style="font-size:11px;line-height:1.4">真实会话校准；fast 要置信度 ≥ 0.9</p></div><div class="arrow" style="width:12px;font-size:14px">›</div><div class="step" style="padding:7px 8px;"><h2 style="font-size:12.5px">v2.4</h2><p style="font-size:11px;line-height:1.4">按模板族的 fast 规则；不沿用 fast</p></div><div class="arrow" style="width:12px;font-size:14px">›</div><div class="step" style="padding:7px 8px;border-color:var(--acc);background:#eff6ff"><h2 style="font-size:12.5px">v2.5</h2><p style="font-size:11px;line-height:1.4">当前默认：只读探索不含 plan / design</p></div></div>
+      <div class="quote" style="margin-top:10px"><p><b>结论：</b>不明显损失质量的前提下，固定 standard 最划算；降本空间只在 fast 一侧，靠高精度的 fast 判定一点点拿。</p></div>
+    </div>
+  </div>
+  <div class="foot"><span>来源：docs/experiments/harbor-summary.zh-CN.md；claude-code-harbor.zh-CN.md；packages/assessor/prompts/assessor/v2.5/pack.json</span><span>13</span></div>
+</section>
+
+<!-- 14 架构 -->
+<section class="slide">
+  <div class="kicker">05 · 架构与运行 <span style="opacity:.55">1/7</span></div>
+  <h1>单 Region 部署：网关 → 私有 API → Fargate 上的 router → Bedrock / 外部 provider</h1>
+  <img src="img/04-infra-aws.svg" alt="AWS 基础设施图" style="width:100%;display:block">
+  <div class="ladder" style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:12px"><div class="rung" style="padding:8px 10px"><p style="font-size:13px;line-height:1.45"><span class="num">1</span>客户端带 Cognito token 调 <b>AgentCore Gateway</b>，网关校验 JWT</p></div><div class="rung" style="padding:8px 10px"><p style="font-size:13px;line-height:1.45"><span class="num">2</span>网关用 SigV4 调<b>私有 REST API</b>，只有网关角色 + 本 VPCE 能调</p></div><div class="rung" style="padding:8px 10px"><p style="font-size:13px;line-height:1.45"><span class="num">3</span>经 <b>VPC link → 内部 NLB</b> 到 Fargate 上的 router</p></div><div class="rung" style="padding:8px 10px"><p style="font-size:13px;line-height:1.45"><span class="num">4</span>router 选模型、改写 <code>model</code>，经 VPC endpoint 调 <b>Bedrock</b>（外部 provider 见 16–18 页）</p></div><div class="rung" style="padding:8px 10px;border-left-color:var(--bad)"><p style="font-size:13px;line-height:1.45"><span class="num" style="background:var(--bad)">5</span>router 出错或不可达 → 请求失败；网关<b>没有</b>回退链</p></div></div>
+  <p class="cap" style="margin-top:8px">可选的管理控制台是单独的 stack（CloudFront + 私有 S3 + HTTP API + Lambda + DynamoDB）。图为默认形态：不设出口模式，只用 Bedrock。</p>
+  <div class="foot"><span>来源：architecture.zh-CN.md §4、§5、§10；infra/src/stack.ts</span><span>14</span></div>
+</section>
+
+<!-- 15 安全与身份 -->
+<section class="slide">
+  <div class="kicker">05 · 架构与运行 <span style="opacity:.55">2/7</span></div>
+  <h1>逐跳鉴权：同一个 Cognito token，网关和 router 各验一次</h1>
+  <svg viewBox="0 0 1152 218" width="100%" style="display:block;font-family:var(--sans)" role="img" aria-label="请求路径上每一跳的鉴权">
+      <defs><marker id="pA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#2563eb"/></marker>
+      <marker id="pR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#dc2626"/></marker>
+      <marker id="pG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#94a3b8"/></marker></defs>
+      <rect x="0" y="22" width="196" height="62" rx="10" fill="#fff" stroke="#cbd5e1"/><rect x="0" y="22" width="196" height="5" rx="2" fill="#475569"/><text x="98.0" y="49" font-size="15" font-weight="700" fill="#0f172a" text-anchor="middle">客户端</text><text x="98.0" y="67" font-size="11.5" fill="#64748b" text-anchor="middle">成员：llmar 登录（PKCE）</text><text x="98.0" y="80" font-size="11.5" fill="#64748b" text-anchor="middle">服务：client credentials</text><path d="M98.0,84 V98" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="3 3"/><rect x="0" y="100" width="196" height="78" rx="9" fill="#f8fafc" stroke="#e2e8f0"/><text x="12" y="121" font-size="13" font-weight="700" fill="#334155">取 Cognito token</text><text x="12" y="140" font-size="11.5" fill="#475569">同一个 token 放进 Authorization</text><text x="12" y="156" font-size="11.5" fill="#475569">和 x-api-key；不开放自助注册</text><path d="M198,53 H236" stroke="#2563eb" stroke-width="2" marker-end="url(#pA)"/><text x="217.5" y="14" font-size="11" fill="#2563eb" text-anchor="middle">HTTPS + JWT</text><path d="M217.5,18 V44" stroke="#bfdbfe" stroke-width="1"/><rect x="239" y="22" width="196" height="62" rx="10" fill="#fff" stroke="#cbd5e1"/><rect x="239" y="22" width="196" height="5" rx="2" fill="#7c3aed"/><text x="337.0" y="49" font-size="15" font-weight="700" fill="#0f172a" text-anchor="middle">AgentCore Gateway</text><text x="337.0" y="67" font-size="11.5" fill="#64748b" text-anchor="middle">入口，校验 JWT</text><path d="M337.0,84 V98" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="3 3"/><rect x="239" y="100" width="196" height="78" rx="9" fill="#eff6ff" stroke="#bfdbfe"/><text x="251" y="121" font-size="13" font-weight="700" fill="#1e3a8a">① 校验 JWT</text><text x="251" y="140" font-size="11.5" fill="#475569">CUSTOM_JWT，scope &lt;prefix&gt;/</text><text x="251" y="156" font-size="11.5" fill="#475569">invoke</text><path d="M437,53 H475" stroke="#2563eb" stroke-width="2" marker-end="url(#pA)"/><text x="456.5" y="14" font-size="11" fill="#2563eb" text-anchor="middle">SigV4 · 网关角色</text><path d="M456.5,18 V44" stroke="#bfdbfe" stroke-width="1"/><rect x="478" y="22" width="196" height="62" rx="10" fill="#fff" stroke="#cbd5e1"/><rect x="478" y="22" width="196" height="5" rx="2" fill="#db2777"/><text x="576.0" y="49" font-size="15" font-weight="700" fill="#0f172a" text-anchor="middle">私有 REST API</text><text x="576.0" y="67" font-size="11.5" fill="#64748b" text-anchor="middle">AWS_IAM，无公网入口</text><path d="M576.0,84 V98" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="3 3"/><rect x="478" y="100" width="196" height="78" rx="9" fill="#eff6ff" stroke="#bfdbfe"/><text x="490" y="121" font-size="13" font-weight="700" fill="#1e3a8a">② 只认网关</text><text x="490" y="140" font-size="11.5" fill="#475569">资源策略只放行网关角色 + 本</text><text x="490" y="156" font-size="11.5" fill="#475569">VPCE；注入调用方 ARN /</text><text x="490" y="172" font-size="11.5" fill="#475569">VPCE 头</text><path d="M676,53 H714" stroke="#2563eb" stroke-width="2" marker-end="url(#pA)"/><text x="695.5" y="14" font-size="11" fill="#2563eb" text-anchor="middle">VPC link → 内部 NLB</text><path d="M695.5,18 V44" stroke="#bfdbfe" stroke-width="1"/><rect x="717" y="22" width="196" height="62" rx="10" fill="#fff" stroke="#cbd5e1"/><rect x="717" y="22" width="196" height="5" rx="2" fill="#ea580c"/><text x="815.0" y="49" font-size="15" font-weight="700" fill="#0f172a" text-anchor="middle">router</text><text x="815.0" y="67" font-size="11.5" fill="#64748b" text-anchor="middle">ECS Fargate，私有子网</text><path d="M815.0,84 V98" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="3 3"/><rect x="717" y="100" width="196" height="78" rx="9" fill="#eff6ff" stroke="#bfdbfe"/><text x="729" y="121" font-size="13" font-weight="700" fill="#1e3a8a">③ 再验一次 token</text><text x="729" y="140" font-size="11.5" fill="#475569">校验 x-api-key（RS256），JWKS</text><text x="729" y="156" font-size="11.5" fill="#475569">每小时同步，不出网；核对注入头</text><path d="M915,53 H953" stroke="#2563eb" stroke-width="2" marker-end="url(#pA)"/><text x="934.5" y="14" font-size="11" fill="#2563eb" text-anchor="middle">SigV4 · task role</text><path d="M934.5,18 V44" stroke="#bfdbfe" stroke-width="1"/><rect x="956" y="22" width="196" height="62" rx="10" fill="#fff" stroke="#cbd5e1"/><rect x="956" y="22" width="196" height="5" rx="2" fill="#059669"/><text x="1054.0" y="49" font-size="15" font-weight="700" fill="#0f172a" text-anchor="middle">Bedrock</text><text x="1054.0" y="67" font-size="11.5" fill="#64748b" text-anchor="middle">bedrock-runtime</text><text x="1054.0" y="80" font-size="11.5" fill="#64748b" text-anchor="middle">经 VPC endpoint</text><path d="M1054.0,84 V98" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="3 3"/><rect x="956" y="100" width="196" height="78" rx="9" fill="#eff6ff" stroke="#bfdbfe"/><text x="968" y="121" font-size="13" font-weight="700" fill="#1e3a8a">④ 最小权限</text><text x="968" y="140" font-size="11.5" fill="#475569">task role 只能调用 policy</text><text x="968" y="156" font-size="11.5" fill="#475569">里列出的模型，不用通配 ARN</text><rect x="240" y="190" width="912" height="26" rx="7" fill="#f1f5f9" stroke="#e2e8f0" stroke-dasharray="4 3"/><text x="254" y="207" font-size="12" fill="#475569"><tspan font-weight="700">网络：</tspan>私有子网，默认无 IGW / NAT、出站只走 VPC endpoint（外部 provider 出口见第 17 页）；NLB 安全组无入站规则；透传凭证被覆盖为 redacted</text>
+    </svg>
+  <h2 style="margin-top:14px">router 对调用方的检查（按顺序）</h2>
+  <svg viewBox="0 0 1152 112" width="100%" style="display:block;font-family:var(--sans)" role="img" aria-label="router 对调用方的检查">
+      <defs><marker id="qR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#dc2626"/></marker>
+      <marker id="qG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#94a3b8"/></marker></defs>
+      <rect x="0" y="4" width="214" height="54" rx="9" fill="#fff" stroke="#cbd5e1"/><text x="12" y="26" font-size="13.5" font-weight="700" fill="#0f172a">token 有效？</text><text x="12" y="45" font-size="11.5" fill="#64748b">按身份模式处理</text><path d="M107.0,58 V80" stroke="#dc2626" stroke-width="1.6" marker-end="url(#qR)"/><text x="115.0" y="73" font-size="10.5" fill="#dc2626">拒绝</text><rect x="0" y="82" width="214" height="28" rx="7" fill="#fef2f2" stroke="#fecaca"/><text x="107.0" y="101" font-size="12" font-weight="700" fill="#991b1b" text-anchor="middle">require：缺失或无效 → 401</text><path d="M216,31 H241" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#qG)"/><rect x="244" y="4" width="214" height="54" rx="9" fill="#fff" stroke="#cbd5e1"/><text x="256" y="26" font-size="13.5" font-weight="700" fill="#0f172a">调用方被停用 / 拦截？</text><text x="256" y="45" font-size="11.5" fill="#64748b">控制台操作，约 35 s 生效</text><path d="M351.0,58 V80" stroke="#dc2626" stroke-width="1.6" marker-end="url(#qR)"/><text x="359.0" y="73" font-size="10.5" fill="#dc2626">拒绝</text><rect x="244" y="82" width="214" height="28" rx="7" fill="#fef2f2" stroke="#fecaca"/><text x="351.0" y="101" font-size="12" font-weight="700" fill="#991b1b" text-anchor="middle">403 identity-blocked</text><path d="M460,31 H485" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#qG)"/><rect x="488" y="4" width="214" height="54" rx="9" fill="#fff" stroke="#cbd5e1"/><text x="500" y="26" font-size="13.5" font-weight="700" fill="#0f172a">硬性预算用完？</text><text x="500" y="45" font-size="11.5" fill="#64748b">按成员 / 服务客户端统计</text><path d="M595.0,58 V80" stroke="#dc2626" stroke-width="1.6" marker-end="url(#qR)"/><text x="603.0" y="73" font-size="10.5" fill="#dc2626">拒绝</text><rect x="488" y="82" width="214" height="28" rx="7" fill="#fef2f2" stroke="#fecaca"/><text x="595.0" y="101" font-size="12" font-weight="700" fill="#991b1b" text-anchor="middle">429 budget-exceeded</text><path d="M704,31 H729" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#qG)"/><rect x="732" y="4" width="214" height="54" rx="9" fill="#fff" stroke="#cbd5e1"/><text x="744" y="26" font-size="13.5" font-weight="700" fill="#0f172a">超出档位上限？</text><text x="744" y="45" font-size="11.5" fill="#64748b">指定的模型或上下文放不下</text><path d="M839.0,58 V80" stroke="#dc2626" stroke-width="1.6" marker-end="url(#qR)"/><text x="847.0" y="73" font-size="10.5" fill="#dc2626">拒绝</text><rect x="732" y="82" width="214" height="28" rx="7" fill="#fef2f2" stroke="#fecaca"/><text x="839.0" y="101" font-size="12" font-weight="700" fill="#991b1b" text-anchor="middle">400 access-cap(-context)</text><path d="M948,31 H973" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#qG)"/><rect x="976" y="4" width="176" height="54" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/><text x="988" y="26" font-size="13.5" font-weight="700" fill="#065f46">通过</text><text x="988" y="45" font-size="11.5" fill="#065f46">路由决策，转发 Bedrock</text>
+    </svg>
+  <p class="cap" style="margin-top:10px">身份模式：<span class="tag t-mute">off</span>不读 <code>x-api-key</code>　<span class="tag t-std">observe</span>校验并记录，缺失照常服务、不归属　<span class="tag t-fro">require</span>缺失或无效返回 401。上线顺序：先 observe 让成员配好工具，概览页“未归属”接近 0 后切 require。客户端自己声明的会话头从不作为身份依据。</p>
+  <div class="foot"><span>来源：architecture.zh-CN.md §9、§9.1；docs/console/README.zh-CN.md</span><span>15</span></div>
+</section>
+
+<!-- 16 外部 provider -->
+<section class="slide">
+  <div class="kicker">05 · 架构与运行 <span style="opacity:.55">3/7</span></div>
+  <h1>外部 provider：Bedrock 之外的兼容端点，同方言直连，进同一个 pool</h1>
+  <div class="grid g64" style="gap:26px;align-items:start">
+    <div>
+      <svg viewBox="0 0 700 420" width="100%" style="display:block;font-family:var(--sans)" role="img" aria-label="router 调用三类 provider">
+        <defs><marker id="xpA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#2563eb"/></marker>
+        <marker id="xpG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#94a3b8"/></marker></defs>
+        <rect x="0" y="10" width="150" height="340" rx="12" fill="#fff" stroke="#cbd5e1"/><rect x="0" y="10" width="150" height="6" rx="3" fill="#ea580c"/>
+        <text x="75" y="150" font-size="18" font-weight="800" fill="#0f172a" text-anchor="middle">router</text>
+        <text x="75" y="174" font-size="12" fill="#64748b" text-anchor="middle">ECS Fargate</text>
+        <text x="75" y="192" font-size="12" fill="#64748b" text-anchor="middle">私有子网</text>
+        <text x="75" y="222" font-size="11.5" fill="#475569" text-anchor="middle">只改写 <tspan font-family="var(--mono)" fill="#3730a3">model</tspan></text>
+        <text x="75" y="240" font-size="11.5" fill="#475569" text-anchor="middle">其余原样转发</text>
+        <path d="M152,60 H326" stroke="#2563eb" stroke-width="2" marker-end="url(#xpA)"/>
+        <text x="240" y="50" font-size="11.5" fill="#2563eb" text-anchor="middle">VPC endpoint</text>
+        <path d="M152,180 H326" stroke="#2563eb" stroke-width="2" marker-end="url(#xpA)"/>
+        <text x="240" y="170" font-size="11.5" fill="#2563eb" text-anchor="middle">PrivateLink / peering</text>
+        <text x="240" y="198" font-size="11" fill="#64748b" text-anchor="middle">不出 AWS 网络</text>
+        <path d="M152,300 H326" stroke="#94a3b8" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#xpG)"/>
+        <text x="240" y="290" font-size="11" fill="#64748b" text-anchor="middle">NAT + DNS Firewall</text>
+        <text x="240" y="318" font-size="11" fill="#94a3b8" text-anchor="middle">或 Network Firewall</text>
+        <rect x="330" y="10" width="370" height="100" rx="10" fill="#fff" stroke="#cbd5e1"/><rect x="330" y="10" width="370" height="5" rx="2" fill="#059669"/>
+        <text x="346" y="40" font-size="15" font-weight="700" fill="#0f172a">Bedrock（内置 provider）</text>
+        <text x="346" y="62" font-size="11.5" fill="#64748b">bedrock-runtime · task role SigV4 · profile 轮换</text>
+        <text x="346" y="90" font-size="12" font-family="var(--mono)" fill="#3730a3">gpt-6-luna · claude-haiku-5-5</text>
+        <rect x="330" y="130" width="370" height="100" rx="10" fill="#fff" stroke="#cbd5e1"/><rect x="330" y="130" width="370" height="5" rx="2" fill="#db2777"/>
+        <text x="346" y="160" font-size="15" font-weight="700" fill="#0f172a">自部署（同一 AWS 环境）</text>
+        <text x="346" y="182" font-size="11.5" fill="#64748b">vLLM / SGLang：EC2 GPU、EKS、SageMaker</text>
+        <text x="346" y="210" font-size="12" font-family="var(--mono)" fill="#3730a3">vllm/qwen3-coder</text>
+        <rect x="330" y="250" width="370" height="100" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="5 4"/>
+        <text x="346" y="280" font-size="14" font-weight="700" fill="#64748b">公网 SaaS（可选）</text>
+        <text x="346" y="302" font-size="11.5" fill="#94a3b8">OpenAI / Anthropic 兼容的公网端点</text>
+        <text x="346" y="330" font-size="12" font-family="var(--mono)" fill="#94a3b8">&lt;provider&gt;/&lt;model&gt;</text>
+        <path d="M75,352 V374" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="3 3"/>
+        <rect x="0" y="376" width="700" height="40" rx="8" fill="#f1f5f9" stroke="#e2e8f0" stroke-dasharray="4 3"/>
+        <text x="14" y="401" font-size="12" fill="#475569"><tspan font-weight="700">API key：</tspan>Secrets Manager <tspan font-family="var(--mono)" fill="#3730a3">&lt;prefix&gt;/providers/&lt;id&gt;</tspan>，console 只写不读，router 经 VPC endpoint 只读，5 分钟刷新</text>
+      </svg>
+    </div>
+    <div class="ladder" style="gap:8px">
+      <div class="rung" style="padding:8px 12px"><p style="font-size:13.5px;line-height:1.5"><b>模型 id = <code>&lt;provider&gt;/&lt;上游模型名&gt;</code></b><br>按第一个 <code>/</code> 切分；没有 <code>/</code> 的就是 Bedrock 模型，原有配置不变。</p></div>
+      <div class="rung" style="padding:8px 12px"><p style="font-size:13.5px;line-height:1.5"><b>不翻译接口</b><br>每个模型声明自己支持 Messages / Chat / Responses 中的哪几种，只进对应接口的 pool。要翻译，就把 LiteLLM 作为一个 provider 挂在 router 后面。</p></div>
+      <div class="rung" style="padding:8px 12px;border-left-color:var(--acc2)"><p style="font-size:13.5px;line-height:1.5"><b>混进同一个 pool</b><br>同档的 Bedrock 模型和外部模型互为 sibling：429、5xx 或连不上，下一次调用就换到 sibling，可以跨 provider。</p></div>
+      <div class="rung" style="padding:8px 12px;border-left-color:var(--acc2)"><p style="font-size:13.5px;line-height:1.5"><b>状态不跨 provider</b><br>family 按 provider 区分。pin 到另一个 provider 的模型时先剥掉加密推理，剥不掉就返回 400 <code>pin-not-portable</code>。</p></div>
+      <div class="rung" style="padding:8px 12px;border-left-color:var(--ok)"><p style="font-size:13.5px;line-height:1.5"><b>照样计量</b><br>每个模型在 registry 里写单价（USD / 百万 token，自部署可以是 0）和缓存方式；非标准的 usage 字段用 quirks 声明。</p></div>
+    </div>
+  </div>
+  <div class="foot"><span>来源：docs/adr/0001-external-providers-same-dialect.md；GLOSSARY.md；packages/pricing/src/providers.ts</span><span>16</span></div>
+</section>
+
+<!-- 17 出口边界与 console 管理 -->
+<section class="slide">
+  <div class="kicker">05 · 架构与运行 <span style="opacity:.55">4/7</span></div>
+  <h1>出口边界：部署时定上限，管理员在 console 里增删 provider，不用重新部署</h1>
+  <div class="flow" style="margin-bottom:18px">
+    <div class="step"><h2><span class="num">1</span>部署定边界</h2><p><code>providerEgressMode</code>、<code>providerHosts</code>（上限，可写 <code>*</code>）、<code>providerEgress</code> CIDR。没设模式 = 只能用 Bedrock</p></div>
+    <div class="arrow">›</div>
+    <div class="step"><h2><span class="num">2</span>admin 编辑草稿</h2><p>Providers 页：端点、认证、模型、价格、quirks。key 单独写入 Secrets Manager，之后只显示“已设置”</p></div>
+    <div class="arrow">›</div>
+    <div class="step"><h2><span class="num">3</span>校验</h2><p>schema、边界（主机在上限内、443、IP 在 CIDR 内）、pool 引用；不合格不能激活</p></div>
+    <div class="arrow">›</div>
+    <div class="step"><h2><span class="num">4</span>激活</h2><p>nat-dns 先同步 DNS Firewall 放行名单，同步失败就不激活，配置和名单始终一致</p></div>
+    <div class="arrow">›</div>
+    <div class="step" style="border-color:#a7f3d0;background:#ecfdf5"><h2><span class="num" style="background:var(--ok)">5</span>router 热切换</h2><p>约 35 s 内换到新配置；版本、diff、审计、回滚和路由策略走同一套流程</p></div>
+  </div>
+  <div class="grid g64" style="gap:22px;align-items:start">
+    <table style="font-size:13px">
+      <tr><th>出口模式</th><th>出网路径</th><th>谁来过滤</th><th class="n" style="white-space:nowrap">约每月（1 AZ）</th></tr>
+      <tr><td><b>不设（默认）</b></td><td>无 IGW / NAT</td><td>只能用 Bedrock</td><td class="n">$0</td></tr>
+      <tr><td><code>private</code></td><td>只到 <code>providerEgress</code> CIDR（peering、PrivateLink、VPN）</td><td>安全组 + 路由</td><td class="n">$0 + 连接费</td></tr>
+      <tr style="background:#eff6ff"><td><code>nat-dns</code></td><td>NAT → IGW</td><td>DNS Firewall：只解析 AWS 域名和当前配置里的 provider 主机</td><td class="n">≈ $37</td></tr>
+      <tr><td><code>firewall</code></td><td>Network Firewall → NAT → IGW</td><td>TLS SNI 主机允许列表</td><td class="n">≈ $290</td></tr>
+      <tr><td><code>bring-your-own</code></td><td>你自己的路由（如 TGW）</td><td>你自己</td><td class="n">—</td></tr>
+    </table>
+    <div>
+      <div class="warnbox" style="margin-bottom:10px"><p><b>nat-dns 只按 DNS 过滤：</b>直接连 IP 的流量拦不住，挡得住配错的 URL，挡不住被攻破的 task。<code>providerHosts=*</code> 时 prompt 能发到哪里由 console admin 决定，激活审计就是记录。要按目的地强制，用 <code>firewall</code>。</p></div>
+      <p class="cap" style="margin-top:0">开启任何出口模式都会多一个 secretsmanager endpoint；console API 只能创建、更新、查看状态和删除 <code>&lt;prefix&gt;/providers/*</code>，读不到 key 的值。</p>
+    </div>
+  </div>
+  <div class="foot"><span>来源：docs/adr/0002-console-managed-providers.md、0003-nat-dns-egress.md；infra/README.md External provider egress</span><span>17</span></div>
+</section>
+
+<!-- 18 自部署模型 -->
+<section class="slide">
+  <div class="kicker">05 · 架构与运行 <span style="opacity:.55">5/7</span></div>
+  <h1>自部署模型（vLLM / SGLang）：PrivateLink 接入，在 console 里加一个 provider</h1>
+  <div class="grid" style="grid-template-columns:1.25fr 1fr;gap:26px;align-items:start">
+    <div>
+      <svg viewBox="0 0 700 330" width="100%" style="display:block;font-family:var(--sans)" role="img" aria-label="PrivateLink 接入自部署模型">
+        <defs><marker id="xsA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#2563eb"/></marker>
+        <marker id="xsG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#94a3b8"/></marker></defs>
+        <rect x="0" y="6" width="362" height="318" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="5 4"/>
+        <text x="14" y="30" font-size="13" font-weight="700" fill="#334155">router VPC（10.90.0.0/24）</text>
+        <rect x="16" y="48" width="156" height="72" rx="9" fill="#fff" stroke="#cbd5e1"/><rect x="16" y="48" width="156" height="5" rx="2" fill="#ea580c"/>
+        <text x="94" y="78" font-size="14" font-weight="700" fill="#0f172a" text-anchor="middle">router task</text>
+        <text x="94" y="100" font-size="11" fill="#64748b" text-anchor="middle">安全组已放行 443</text>
+        <rect x="192" y="48" width="156" height="72" rx="9" fill="#fff" stroke="#cbd5e1"/>
+        <text x="270" y="74" font-size="13" font-weight="700" fill="#0f172a" text-anchor="middle">Route 53 私有托管区</text>
+        <text x="270" y="94" font-size="10.5" font-family="var(--mono)" fill="#3730a3" text-anchor="middle">vllm.models.example.com</text>
+        <text x="270" y="110" font-size="10.5" fill="#64748b" text-anchor="middle">alias → endpoint</text>
+        <path d="M172,84 H189" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="3 3" marker-end="url(#xsG)"/>
+        <path d="M94,120 V206" stroke="#2563eb" stroke-width="2" marker-end="url(#xsA)"/>
+        <text x="102" y="160" font-size="11" fill="#2563eb">https :443</text>
+        <text x="102" y="176" font-size="10.5" fill="#64748b">Bearer &lt;api-key&gt;</text>
+        <rect x="16" y="210" width="332" height="96" rx="9" fill="#fff" stroke="#cbd5e1"/><rect x="16" y="210" width="332" height="5" rx="2" fill="#2563eb"/>
+        <text x="30" y="238" font-size="14" font-weight="700" fill="#0f172a">Interface endpoint（你建）</text>
+        <text x="30" y="260" font-size="11" fill="#64748b">放在 PrivateSubnetIds 子网</text>
+        <text x="30" y="278" font-size="11" fill="#64748b">安全组：443 来自 VpcCidr</text>
+        <text x="30" y="296" font-size="11" fill="#64748b">endpoint 的 IP 在 VPC 内，不用加路由</text>
+        <rect x="418" y="6" width="282" height="318" rx="12" fill="#fdf2f8" stroke="#f9a8d4" stroke-dasharray="5 4"/>
+        <text x="432" y="30" font-size="13" font-weight="700" fill="#9d174d">模型 VPC（可跨账号）</text>
+        <rect x="434" y="48" width="250" height="88" rx="9" fill="#fff" stroke="#cbd5e1"/><rect x="434" y="48" width="250" height="5" rx="2" fill="#7c3aed"/>
+        <text x="448" y="76" font-size="14" font-weight="700" fill="#0f172a">NLB · TLS 443 监听</text>
+        <text x="448" y="96" font-size="11" fill="#64748b">ACM 公共证书（免费）</text>
+        <text x="448" y="114" font-size="11" fill="#64748b">+ VPC endpoint service</text>
+        <path d="M559,136 V206" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#xsG)"/>
+        <text x="567" y="176" font-size="11" fill="#64748b">TCP 8000</text>
+        <rect x="434" y="210" width="250" height="96" rx="9" fill="#fff" stroke="#cbd5e1"/><rect x="434" y="210" width="250" height="5" rx="2" fill="#db2777"/>
+        <text x="448" y="238" font-size="14" font-weight="700" fill="#0f172a">vLLM / SGLang</text>
+        <text x="448" y="260" font-size="11" fill="#64748b">EC2 GPU、EKS 或 SageMaker</text>
+        <text x="448" y="278" font-size="11" font-family="var(--mono)" fill="#3730a3">--served-model-name qwen3-coder</text>
+        <text x="448" y="296" font-size="11" font-family="var(--mono)" fill="#3730a3">--api-key · --tool-call-parser</text>
+        <path d="M348,258 C392,258 392,92 431,92" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#xsA)"/>
+        <rect x="362" y="164" width="58" height="20" rx="4" fill="#fff"/>
+        <text x="391" y="178" font-size="11" font-weight="700" fill="#2563eb" text-anchor="middle">PrivateLink</text>
+      </svg>
+      <p class="cap" style="margin-top:6px">也可以用 VPC peering / TGW 接 internal ALB（HTTPS 443）：在 router 子网路由表里加模型 VPC 的路由。不推荐把公网 ALB 当入口。</p>
+      <table style="font-size:12px;margin-top:8px">
+        <tr><th>PrivateLink 每月费用（us-east-1 / us-west-2 标价）</th><th class="n">固定</th><th class="n">按流量</th></tr>
+        <tr><td>Interface endpoint（router 账号）</td><td class="n">$14.6（2 AZ）</td><td class="n">$0.01/GB</td></tr>
+        <tr><td>NLB TLS 443（模型账号）</td><td class="n">$16.4</td><td class="n">≈ $0.006/GB</td></tr>
+        <tr><td>私有托管区 $0.5；ACM 证书、endpoint service 免费</td><td class="n">$0.5</td><td class="n">—</td></tr>
+        <tr style="background:#eff6ff"><td><b>合计</b>（不含 GPU；跨 AZ 时另加 $0.01/GB/方向）</td><td class="n"><b>≈ $31.5</b></td><td class="n"><b>≈ $0.016/GB</b></td></tr>
+      </table>
+      <p class="cap" style="margin-top:4px">agent 每次调用重发完整上下文（10 万 token ≈ 0.4 MB）：每天 1 万次调用 ≈ 120 GB/月 ≈ $2；每天 10 万次 ≈ $20。对比：两个 TGW attachment ≈ $73/月 + $0.02/GB。</p>
+    </div>
+    <div>
+      <h2>三条硬规则</h2>
+      <div class="ladder" style="gap:6px;margin-bottom:12px">
+        <div class="rung" style="padding:6px 10px;border-left-color:var(--bad)"><p style="font-size:13px;line-height:1.45"><b>https + 公共受信证书</b>：router 只信 Node.js 自带的公共 CA，私有 CA 和自签名证书都过不了</p></div>
+        <div class="rung" style="padding:6px 10px;border-left-color:var(--bad)"><p style="font-size:13px;line-height:1.45"><b>主机名 + 443</b>（nat-dns / firewall）：不能写 IP，也不能写 :8000</p></div>
+        <div class="rung" style="padding:6px 10px;border-left-color:var(--bad)"><p style="font-size:13px;line-height:1.45"><b>router VPC 能解析</b>：私有托管区关联 router VPC；nat-dns 激活后自动放行</p></div>
+      </div>
+      <h2>console 里的 provider</h2>
+<pre><span class="k">"id"</span>: <span class="s">"vllm"</span>,
+<span class="k">"baseUrl"</span>: <span class="s">"https://vllm.models.example.com"</span>,
+<span class="k">"auth"</span>: { <span class="k">"scheme"</span>: <span class="s">"bearer"</span>, <span class="k">"secret"</span>: { <span class="k">"managed"</span>: true } },
+<span class="k">"models"</span>: [{ <span class="k">"upstreamModel"</span>: <span class="s">"qwen3-coder"</span>,
+  <span class="k">"dialects"</span>: [<span class="s">"openai-chat"</span>], <span class="k">"tier"</span>: <span class="s">"fast"</span>,
+  <span class="k">"price"</span>: <span class="c">GPU 每小时成本 ÷ 吞吐，或 0</span> }]</pre>
+      <p class="cap">工具调用必须开 <code>--tool-call-parser</code>（vLLM 另加 <code>--enable-auto-tool-choice</code>），否则 agent 拿到的是纯文本。在 router VPC 里建的 endpoint、托管区关联，<code>cdk destroy</code> 之前先删。</p>
+    </div>
+  </div>
+  <div class="foot"><span>来源：infra/README.md「Self-hosted models on AWS (vLLM, SGLang)」</span><span>18</span></div>
+</section>
+
+<!-- 19 failover & fail-closed -->
+<section class="slide">
+  <div class="kicker">05 · 架构与运行 <span style="opacity:.55">6/7</span></div>
+  <h1>出错了怎么办：router 按错误类型 failover，网关不兜底</h1>
+  <div class="grid" style="grid-template-columns:1.3fr 1fr;gap:28px;align-items:start">
+    <div><svg viewBox="0 0 640 392" width="100%" style="display:block;font-family:var(--sans)" role="img" aria-label="router failover 流程"><defs><marker id="fG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#94a3b8"/></marker><marker id="fGr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#059669"/></marker><marker id="fB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#2563eb"/></marker><marker id="fR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#dc2626"/></marker></defs><rect x="0" y="0" width="300" height="40" rx="9" fill="#fef2f2" stroke="#fecaca"/><text x="12" y="25.0" font-size="13" font-weight="700" fill="#991b1b">Bedrock 返回 429 或 5xx</text><path d="M150.0,40 V56" fill="none" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#fG)"/><rect x="0" y="58" width="300" height="50" rx="9" fill="#fff" stroke="#cbd5e1"/><text x="12" y="80.0" font-size="13" font-weight="700" fill="#0f172a">首字节前、是 429、且配了其他 profile？</text><text x="12" y="97.0" font-size="11.5" fill="#64748b">failover 列表 = 同一模型的其他 profile</text><path d="M300,83 H347" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#fGr)"/><text x="310" y="77" font-size="11" font-weight="700" fill="#059669">是</text><rect x="350" y="63" width="290" height="40" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/><text x="362" y="88.0" font-size="13" font-weight="700" fill="#065f46">本请求立即换 profile 重试一次</text><path d="M150.0,108 V124" fill="none" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#fG)"/><text x="158.0" y="120" font-size="11" font-weight="400" fill="#64748b">否</text><rect x="0" y="126" width="300" height="36" rx="9" fill="#f8fafc" stroke="#e2e8f0"/><text x="12" y="149.0" font-size="13" font-weight="700" fill="#334155">错误返回客户端</text><path d="M0,184 H640" stroke="#cbd5e1" stroke-dasharray="4 4"/><text x="0" y="204" font-size="12.5" font-weight="700" fill="#2563eb">10 秒内，同一会话的下一个请求：</text><rect x="0" y="216" width="300" height="50" rx="9" fill="#fff" stroke="#cbd5e1"/><text x="12" y="238.0" font-size="13" font-weight="700" fill="#0f172a">上次是 429，还有没失败的 profile？</text><text x="12" y="255.0" font-size="11.5" fill="#64748b">429：各 profile 配额独立</text><path d="M300,241 H347" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#fGr)"/><text x="310" y="235" font-size="11" font-weight="700" fill="#059669">是</text><rect x="350" y="221" width="290" height="40" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/><text x="362" y="246.0" font-size="13" font-weight="700" fill="#065f46">换同一模型的另一个 profile</text><path d="M150.0,266 V284" fill="none" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#fG)"/><text x="158.0" y="279" font-size="11" font-weight="400" fill="#64748b">否（5xx，或 profile 都失败了）</text><rect x="0" y="286" width="300" height="50" rx="9" fill="#fff" stroke="#cbd5e1"/><text x="12" y="308.0" font-size="13" font-weight="700" fill="#0f172a">同档位还有别的模型？</text><text x="12" y="325.0" font-size="11.5" fill="#64748b">5xx 不换 profile：global. 已跨 Region</text><path d="M300,311 H347" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#fGr)"/><text x="310" y="305" font-size="11" font-weight="700" fill="#059669">是</text><rect x="350" y="288" width="290" height="46" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/><text x="362" y="308.0" font-size="13" font-weight="700" fill="#065f46">换同档位的另一个模型</text><text x="362" y="325.0" font-size="11.5" fill="#64748b">tool loop 里要求状态可移植</text><path d="M150.0,336 V352" fill="none" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#fG)"/><text x="158.0" y="348" font-size="11" font-weight="400" fill="#64748b">否</text><rect x="0" y="354" width="300" height="36" rx="9" fill="#f8fafc" stroke="#e2e8f0"/><text x="12" y="377.0" font-size="13" font-weight="700" fill="#334155">留在原模型</text></svg>
+      <p class="cap" style="margin-top:6px">Responses 的 <code>previous_response_id</code> 链：既不换 profile，也不换模型。</p>
+    </div>
+    <div>
+      <h2>网关不兜底：router 出错就直接报错，不绕过 router</h2>
+      <svg viewBox="0 0 472 136" width="100%" style="display:block;font-family:var(--sans)" role="img" aria-label="网关不兜底"><defs><marker id="fG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#94a3b8"/></marker><marker id="fGr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#059669"/></marker><marker id="fB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#2563eb"/></marker><marker id="fR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#dc2626"/></marker></defs><rect x="0" y="0" width="130" height="44" rx="9" fill="#fff" stroke="#cbd5e1"/><text x="12" y="27.0" font-size="13" font-weight="700" fill="#0f172a">客户端</text><path d="M130,22 H158" fill="none" stroke="#2563eb" stroke-width="1.8" marker-end="url(#fB)"/><rect x="160" y="0" width="150" height="44" rx="9" fill="#fff" stroke="#c4b5fd"/><text x="172" y="19.0" font-size="13" font-weight="700" fill="#0f172a">AgentCore</text><text x="172" y="36.0" font-size="11.5" fill="#64748b">Gateway</text><path d="M310,22 H338" fill="none" stroke="#2563eb" stroke-width="1.8" marker-end="url(#fB)"/><rect x="340" y="0" width="130" height="44" rx="9" fill="#fff" stroke="#fdba74"/><text x="352" y="19.0" font-size="13" font-weight="700" fill="#0f172a">router</text><text x="352" y="36.0" font-size="11.5" fill="#64748b">唯一的 target</text><path d="M235,44 V92 H405" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="5 4"/><circle cx="320" cy="92" r="11" fill="#fff" stroke="#dc2626" stroke-width="1.8"/><path d="M314,86 L326,98 M326,86 L314,98" stroke="#dc2626" stroke-width="2"/><rect x="345" y="72" width="125" height="40" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/><text x="357" y="97" font-size="13" font-weight="700" fill="#065f46">Bedrock</text><path d="M440,44 V69" fill="none" stroke="#2563eb" stroke-width="1.8" marker-end="url(#fB)"/><text x="160" y="128" font-size="12" font-weight="700" fill="#991b1b">没有回退链，也没有直连 Bedrock 的 target</text></svg>
+      <ul style="margin-top:10px">
+        <li style="font-size:14px">router 出错、不可达或超时 → 客户端直接收到错误</li>
+        <li style="font-size:14px">网关角色只能调 router，<b>没有 Bedrock 权限</b></li>
+        <li style="font-size:14px">为什么：绕过 router 的请求不计量、不受身份和预算约束</li>
+      </ul>
+      <h2 style="margin-top:16px">其他保障</h2>
+      <div class="ladder" style="gap:6px">
+        <div class="rung" style="padding:6px 10px"><p style="font-size:13px"><b>缩容 / 部署</b>：先从 NLB 摘除，在途请求有宽限期</p></div>
+        <div class="rung" style="padding:6px 10px"><p style="font-size:13px"><b>多 task</b>：DynamoDB 共享路由状态，故障时退回本地内存</p></div>
+        <div class="rung" style="padding:6px 10px"><p style="font-size:13px"><b>beta 兼容</b>：目标模型不接受的 <code>anthropic-beta</code> 会否决切换</p></div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>来源：architecture.zh-CN.md §5.3、§6.4、§12；packages/core/src/decide.ts failover()；packages/router/src/failover.ts</span><span>19</span></div>
+</section>
+
+<!-- 20 性能与扩容 -->
+<section class="slide">
+  <div class="kicker">05 · 架构与运行 <span style="opacity:.55">7/7</span></div>
+  <h1 style="margin-bottom:14px">压测结论：整条链路的上限在网关（约 200 RPS），router 按 CPU 横向扩</h1>
+  <div class="grid g4" style="gap:12px;margin-bottom:12px">
+    <div class="card" style="padding:12px 14px"><div class="big bad" style="font-size:30px">≈ 200 RPS</div><p class="cap"><b>链路上限在 AgentCore Gateway</b>：推理按 tool call 计，默认每 gateway、每账号 200 TPS，账号内共用；超出即 429，到不了 router</p></div>
+    <div class="card" style="padding:12px 14px"><div class="big" style="font-size:30px">≈ 210 RPS</div><p class="cap"><b>单 task CPU 饱和</b>（1 vCPU / 2 GiB）：CPU% ≈ 0.46 × RPS + 2，多 task 比例不变；内存峰值 &lt; 25%</p></div>
+    <div class="card" style="padding:12px 14px"><div class="big ok" style="font-size:30px">6–13 ms</div><p class="cap"><b>router 开销 p50</b>，端到端 0.25–0.5 s 里只占几毫秒；高负载 p99 100–230 ms（进程内长尾，待查）</p></div>
+    <div class="card" style="padding:12px 14px"><div class="big vio" style="font-size:30px">2 → 3 → 2</div><p class="cap"><b>自动扩缩容按设计工作</b>：负载上来几分钟内自动加 task，新 task 1 分钟内开始分担流量；负载下去后自动缩回，不来回抖动</p></div>
+  </div>
+  <div class="grid" style="grid-template-columns:1fr 1.08fr;align-items:start">
+    <div>
+      <table style="font-size:12.5px;white-space:nowrap">
+        <tr><th>task</th><th class="n">并发</th><th class="n">成功率</th><th class="n">吞吐 RPS</th><th class="n">开销 p50/p99</th><th class="n">每 task CPU</th></tr>
+        <tr><td>1</td><td class="n">50</td><td class="n">99.98%</td><td class="n">100</td><td class="n">6 / 54 ms</td><td class="n">47%</td></tr>
+        <tr><td>1</td><td class="n">100 限流前</td><td class="n">100%</td><td class="n">184</td><td class="n">13 / 224 ms</td><td class="n">85%</td></tr>
+        <tr><td>2</td><td class="n">50</td><td class="n">99.99%</td><td class="n">194</td><td class="n">6 / 100 ms</td><td class="n">46%</td></tr>
+        <tr><td>2</td><td class="n">100</td><td class="n">77% 网关 429</td><td class="n">171</td><td class="n">7 / 228 ms</td><td class="n">44%</td></tr>
+        <tr><td>2→3</td><td class="n">40</td><td class="n">99.99%</td><td class="n">149</td><td class="n">8 / 107 ms</td><td class="n">≈ 29%</td></tr>
+      </table>
+      <p class="cap">us-west-2，Chat Completions 短流式请求，<code>auto:fast</code> → <code>gpt-6-luna</code>，每请求新会话。NLB 均分两 task；DynamoDB 状态表平均约 3 ms、p99.9 约 20 ms。Bedrock TPM 也可能先到：Luna 4M TPM 按“输入 + 约 10 × 输出”计。</p>
+    </div>
+    <div>
+      <h2 style="margin-bottom:6px">推导出的扩容策略</h2>
+      <div class="ladder" style="gap:5px">
+        <div class="rung" style="padding:5px 10px"><p style="font-size:12.5px;line-height:1.45"><b>横向加 task，不加 vCPU</b>：Node 单线程用不满第二个核；多 task 必须 <code>stateStore=dynamodb</code></p></div>
+        <div class="rung" style="padding:5px 10px"><p style="font-size:12.5px;line-height:1.45"><b>每 task 按约 150 RPS 规划</b>（CPU ≈ 70%）；<code>routerScaleCpu=60</code> ≈ 每 task 125 RPS 时开始扩</p></div>
+        <div class="rung" style="padding:5px 10px"><p style="font-size:12.5px;line-height:1.45"><b><code>routerAutoscale=2,4</code>，min ≥ 2</b>：保留冗余；扩容需约 3 分钟告警 + 1–2 分钟启动，min 要扛住突发</p></div>
+        <div class="rung" style="padding:5px 10px;border-left-color:var(--bad)"><p style="font-size:12.5px;line-height:1.45"><b>先提配额，再调大 max</b>：默认配额下 2 个 task（约 420 RPS）已超过网关放行量，加 task 只加冗余；过 200 RPS 要先提 Gateway 速率（Support case）和 Bedrock TPM</p></div>
+        <div class="rung" style="padding:5px 10px;border-left-color:var(--warn)"><p style="font-size:12.5px;line-height:1.45"><b>客户端 429 带抖动指数退避</b>：否则 Bedrock 限流变重试风暴，把网关也打到限流</p></div>
+        <div class="rung" style="padding:5px 10px;border-left-color:var(--mute)"><p style="font-size:12.5px;line-height:1.45"><b>用真实流量校准</b>：agent 长流、大上下文每请求更耗 CPU，定 max 前先实测</p></div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>来源：docs/experiments/router-loadtest.zh-CN.md（2026-11-23、11-24）；deploy-runbook.zh-CN.md §7</span><span>20</span></div>
+</section>
+
+<!-- 21 控制台概览 -->
+<section class="slide">
+  <div class="kicker">06 · 计量与控制台 <span style="opacity:.55">1/4</span></div>
+  <h1>控制台：成员看自己的用量，管理员管理路由</h1>
+  <div class="grid" style="grid-template-columns:1fr 1.7fr;align-items:start">
+    <div>
+      <div class="shotwrap"><img class="shot" src="img/live-login.jpg" alt="线上控制台登录页"><span class="badge">线上 · us-west-2</span></div>
+      <p class="cap">线上部署 （控制台的 CloudFront 地址）：未登录访问直接跳转 Cognito 托管登录（auth code + PKCE，scope <code>openid email llmar/console</code>）。</p>
+      <table style="margin-top:8px">
+        <tr><th>页面</th><th>谁能看</th></tr>
+        <tr><td>概览 · 用量与成本 · 节省 · 路由决策 · 接入指南 · 设置</td><td>所有人（成员只看自己）</td></tr>
+        <tr><td>路由策略 · 模型 · 评估器 · 网关 · 成员 · 服务客户端 · 运行状况 · 审计日志 · 部署设置</td><td>管理员</td></tr>
+      </table>
+    </div>
+    <div>
+      <div class="shotwrap"><img class="shot" src="img/console-overview.jpg" alt="控制台概览页"><span class="badge">本地 mock 数据</span></div>
+      <p class="cap">概览：本月目录价成本、请求数、token 数、活跃调用方，相对固定 frontier 的净节省，成本最高的模型与调用方。拓扑：CloudFront → 私有 S3（OAC）/ HTTP API（JWT，scope <code>&lt;prefix&gt;/console</code>）→ console-api Lambda → DynamoDB；每个路由在服务端按角色授权，访问别人的记录返回 404。</p>
+    </div>
+  </div>
+  <div class="foot"><span>来源：docs/console/README.zh-CN.md；packages/console-web/src/app/routes.tsx</span><span>21</span></div>
+</section>
+
+<!-- 22 决策与会话 -->
+<section class="slide">
+  <div class="kicker">06 · 计量与控制台 <span style="opacity:.55">2/4</span></div>
+  <h1>每一次路由决策都可追溯：列表 → 详情 → 会话时间线</h1>
+  <div class="grid g2">
+    <div>
+      <div class="shotwrap"><img class="shot" src="img/console-decisions.jpg" alt="路由决策列表"><span class="badge">本地 mock 数据</span></div>
+      <p class="cap">路由决策：按调用方、会话、接口、动作、决策点、服务模型、档位、状态、缓存未命中、是否咨询评估器、故障切换筛选，可导出 CSV。</p>
+    </div>
+    <div>
+      <div class="shotwrap"><img class="shot" src="img/console-session-live.jpg" alt="一个真实会话的时间线"><span class="badge">线上 · us-west-2（已隐去邮箱）</span></div>
+      <p class="cap">一个真实会话（634 次调用）：主 agent 中途从 standard 升到 frontier，整场只切换了 1 次；7 个子 agent 各自一条链，留在 standard。缓存未命中 0 次，命中率 98.7%。</p>
+    </div>
+  </div>
+  <div class="grid g3" style="margin-top:12px">
+    <div class="card"><p><b>决策详情</b>：动作、决策点、模式、策略 / 配置版本、原因、保持 vs 切换的成本估计、router 原文。</p></div>
+    <div class="card"><p><b>数据来源</b>：router 日志组订阅过滤器 → usage-ingest Lambda → DynamoDB；按请求 id 幂等，失败进 SQS 死信队列并告警。</p></div>
+    <div class="card"><p><b>不保存内容</b>：记录里只有 id、代码、token 数和成本；请求记录默认保留 90 天，每日汇总 400 天。</p></div>
+  </div>
+  <div class="foot"><span>来源：docs/console/README.zh-CN.md；architecture.zh-CN.md §9.2</span><span>22</span></div>
+</section>
+
+<!-- 23 节省 -->
+<section class="slide">
+  <div class="kicker">06 · 计量与控制台 <span style="opacity:.55">3/4</span></div>
+  <h1>节省怎么算：和一个从不切换的固定基线比</h1>
+  <div class="grid g64">
+    <div class="shotwrap"><img class="shot" src="img/console-savings.jpg" alt="节省页"><span class="badge">本地 mock 数据</span></div>
+    <div>
+      <div class="formula" style="margin-bottom:12px">N = B − A − X = R − S − X<br><span style="color:#94a3b8">R = B − A*　S = A − A*</span></div>
+      <table>
+        <tr><td><b>B</b> 基线</td><td>同样的 token 按固定模型计价（默认固定 frontier；可选请求自己的档位、固定 standard、观察默认模型）</td></tr>
+        <tr><td><b>A</b> 实际</td><td>实际成本；<b>A*</b> 是去掉冷缓存影响的热缓存等价成本</td></tr>
+        <tr><td><b>R</b> 路由效果</td><td>模型价差</td></tr>
+        <tr><td><b>S</b> 切换代价</td><td>把热缓存会话换模型时多出的缓存写入</td></tr>
+        <tr><td><b>X</b> 评估器开销</td><td>assessor 自身调用花费</td></tr>
+      </table>
+      <div class="warnbox" style="margin-top:12px"><p>三条限制写在页面上：<b>目录价</b>不是账单；假设基线 token 用量相同；<b>不衡量质量</b>。强制降档（档位上限）和未计量调用单独列出，不算路由节省；提示缓存节省是单独的数字。</p></div>
+    </div>
+  </div>
+  <div class="foot"><span>来源：docs/console/README.zh-CN.md「节省」</span><span>23</span></div>
+</section>
+
+<!-- 24 策略与评估器 -->
+<section class="slide">
+  <div class="kicker">06 · 计量与控制台 <span style="opacity:.55">4/4</span></div>
+  <h1>路由策略与评估器：草稿 → 校验 → 启用 → 回滚</h1>
+  <div class="grid g2">
+    <div>
+      <div class="shotwrap"><img class="shot" src="img/console-policy.jpg" alt="路由策略页"><span class="badge">本地 mock 数据</span></div>
+      <ul style="margin-top:8px">
+        <li>路由方式：只观察 / 自动选模型，“让 AI 判断每个任务的难度”一次设置三个开关</li>
+        <li>“现在会怎样”：控制台从草稿生成的句子（不是 AI 写的）</li>
+        <li>规则编辑器 + 自然语言规则框（规则模型默认 <code>gpt-6.1-sol</code>）</li>
+        <li>建议的 fast 规则：从流量按模板族提名（Wilson 下界 ≥ 0.95）</li>
+      </ul>
+    </div>
+    <div>
+      <div class="shotwrap"><img class="shot" src="img/console-assessor.jpg" alt="评估器页"><span class="badge">本地 mock 数据</span></div>
+      <ul style="margin-top:8px">
+        <li>提示词包、模型、阈值、超时；管理员规则（最多 5 条）</li>
+        <li>预置 <code>x-visual-creative</code>（动画 / 视频 / 视觉 UI → frontier），观察状态</li>
+        <li>证据表：命中率 95% 区间、开启后会改变什么、样例决策</li>
+        <li>启用必须写说明；router 约 1 分钟内加载，拒绝时保留旧版本；进行中的会话保持到下一个断点</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>来源：docs/console/README.zh-CN.md；docs/console/admin-guide.zh-CN.md</span><span>24</span></div>
+</section>
+
+<!-- 25 部署与上线 -->
+<section class="slide">
+  <div class="kicker">07 · 上线</div>
+  <h1>CDK 一键部署，区域与账号都是显式参数</h1>
+  <div class="grid g2">
+    <div>
+<pre>cd infra && npx cdk deploy \
+  -c region=&lt;aws-region&gt; -c account=&lt;account-id&gt; \
+  -c prefix=&lt;unique-prefix&gt; -c tags='{"Owner":"team-x"}' \
+  --parameters S3PrefixListId=&lt;prefix-list-id&gt;</pre>
+      <table style="margin-top:10px">
+        <tr><th>参数</th><th>说明</th></tr>
+        <tr><td><code>routerDesiredCount</code></td><td>默认 0：首次部署先以 0 个 task 验证匿名 / 错误 token / 直连全部被拒（E0）</td></tr>
+        <tr><td><code>routerAutoscale</code></td><td>上线用 <code>2,4</code> + <code>routerScaleCpu=60</code>（按 CPU 目标跟踪，与固定 task 数二选一）；多 task 需要 <code>stateStore=dynamodb</code></td></tr>
+        <tr><td><code>identityMode</code></td><td>off / observe（默认）/ require，控制台可覆盖</td></tr>
+        <tr><td><code>policyFile</code> / <code>catalogFile</code></td><td>synth 时与 router 启动时都对照 Region 目录校验</td></tr>
+        <tr><td><code>console</code>、<code>adminEmail</code>…</td><td>控制台 stack 单独部署，router stack 之后部署、之前删除</td></tr>
+      </table>
+      <h2 style="margin-top:10px">上线节奏：observe → auto</h2>
+      <div class="flow">
+        <div class="step" style="padding:7px 9px"><h2 style="font-size:13px">① 全量 observe</h2><p>服务固定默认模型，记录 <code>wouldChoose</code></p></div><div class="arrow">›</div>
+        <div class="step" style="padding:7px 9px"><h2 style="font-size:13px">② replay 对账</h2><p>经网关命中率与直连差 ≤ 2 pp</p></div><div class="arrow">›</div>
+        <div class="step" style="padding:7px 9px"><h2 style="font-size:13px">③ boundaryGated</h2><p>只在断点换，assessor 仍 observe</p></div><div class="arrow">›</div>
+        <div class="step" style="padding:7px 9px"><h2 style="font-size:13px">④ 逐步放开</h2><p>只改 policy / <code>assessorMode</code>，可随时回退</p></div>
+      </div>
+    </div>
+    <div>
+      <div class="card" style="margin-bottom:12px"><h2>每月成本估算（ap-southeast-1）</h2>
+        <table style="font-size:13px">
+          <tr><th>部署形态</th><th class="n">endpoint</th><th class="n">NLB</th><th class="n">task</th><th class="n" style="white-space:nowrap">合计</th></tr>
+          <tr><td>只留 stack（0 个 task）</td><td class="n">$95</td><td class="n">$18</td><td class="n">—</td><td class="n" style="white-space:nowrap">≈ $113</td></tr>
+          <tr style="background:#eff6ff"><td><b>最小化部署</b>（2 AZ，1 个 task）</td><td class="n">$95</td><td class="n">$18</td><td class="n">$36</td><td class="n" style="white-space:nowrap"><b>≈ $149</b></td></tr>
+          <tr><td>生产建议（最少 2 个 task）</td><td class="n">$95</td><td class="n">$18</td><td class="n">$72</td><td class="n" style="white-space:nowrap">≈ $185</td></tr>
+        </table>
+        <p class="cap">不含按请求 / token 计费；endpoint 按 AZ 计费，task = 1 vCPU / 2 GiB ARM64；us-west-2 更便宜。测试结束后请 <code>cdk destroy</code>。</p>
+        <table style="font-size:12px;margin-top:6px">
+          <tr><th>5 个 interface VPC endpoint</th><th>用途</th></tr>
+          <tr><td><code>bedrock-runtime</code></td><td>router 调用 Bedrock 模型</td></tr>
+          <tr><td><code>ecr.api</code> / <code>ecr.dkr</code></td><td>Fargate 拉取 router 镜像（镜像层走免费的 S3 gateway endpoint）</td></tr>
+          <tr><td><code>logs</code></td><td>router 日志和 EMF 指标写入 CloudWatch</td></tr>
+          <tr><td><code>execute-api</code></td><td>网关进入私有 REST API 的唯一入口</td></tr>
+        </table>
+        <p class="cap">子网没有 NAT，访问这些服务都要走 endpoint；S3、DynamoDB 走免费的 gateway endpoint。接外部 provider 时再加 <code>secretsmanager</code> endpoint（2 AZ 约 $19/月），以及出口：<code>nat-dns</code> 约 $37/月、<code>firewall</code> 约 $290/月/AZ（第 17 页）。</p></div>
+
+    </div>
+  </div>
+  <div class="foot"><span>来源：architecture.zh-CN.md §10、§10.1；infra/README.md</span><span>25</span></div>
+</section>
+
+</div></div>
+<div id="bar"></div>
+<div id="hud"><span id="count"></span><button id="prev" aria-label="上一页">‹</button><button id="next" aria-label="下一页">›</button><button id="fs" aria-label="全屏">全屏</button></div>
+<script>
+(() => {
+  const slides = [...document.querySelectorAll('.slide')]
+  const deck = document.getElementById('deck')
+  let i = Math.min(Math.max((parseInt(location.hash.slice(1), 10) || 1) - 1, 0), slides.length - 1)
+  const fit = () => { const s = Math.min(innerWidth / 1280, innerHeight / 720); deck.style.transform = `scale(${s})` }
+  const show = (n) => {
+    i = Math.min(Math.max(n, 0), slides.length - 1)
+    slides.forEach((s, k) => s.classList.toggle('active', k === i))
+    document.getElementById('count').textContent = `${i + 1} / ${slides.length}`
+    document.getElementById('bar').style.width = `${((i + 1) / slides.length) * 100}%`
+    history.replaceState(null, '', `#${i + 1}`)
+  }
+  addEventListener('resize', fit)
+  addEventListener('keydown', (e) => {
+    if (['ArrowRight', 'PageDown', ' ', 'Enter'].includes(e.key)) { e.preventDefault(); show(i + 1) }
+    else if (['ArrowLeft', 'PageUp', 'Backspace'].includes(e.key)) { e.preventDefault(); show(i - 1) }
+    else if (e.key === 'Home') show(0)
+    else if (e.key === 'End') show(slides.length - 1)
+    else if (e.key === 'f' || e.key === 'F') document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()
+  })
+  addEventListener('hashchange', () => show((parseInt(location.hash.slice(1), 10) || 1) - 1))
+  document.getElementById('prev').onclick = () => show(i - 1)
+  document.getElementById('next').onclick = () => show(i + 1)
+  document.getElementById('fs').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()
+  fit(); show(i)
+})()
+</script>
+</body>
+</html>
