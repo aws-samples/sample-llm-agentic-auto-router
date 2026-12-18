@@ -221,6 +221,55 @@ confidence: 0.86
 <li>判定按 (对话线, 用户 turn) 缓存，减少同一任务多次判断不一致的噪声。</li>
 <li>对总是简单的请求，控制台按“模板族”（tools 和开场说明相同的请求）提名固定的 fast 规则：默认看 14 天数据，Wilson 下界 ≥ 0.95 才标候选，管理员看过样例再批准。规则生效后不再问评估器。</li>
 </ul>
+<h3>输出校验</h3>
+<div class="grid2">
+<div>
+<p>模型只输出四个字段：每条启用规则的判断（<code>rule_id</code>、<code>matched</code>、<code>reason</code>）、一组任务事实、<code>confidence</code>，以及一句话 <code>reason</code>。</p>
+<p><code>validateAssessment</code> 严格校验：键必须完全一致；每条启用规则恰好判断一次（缺失、未知、重复、已禁用的 id 都拒绝）；枚举和范围；<code>confidence</code> 在 [0, 1]；<code>reason</code> 不超过 300 字符、30 个词。<b>任何一处不对，整条输出作废，视为无意见。</b></p>
+</div>
+<div>
+<table>
+<tr><th style="width:150px">事实</th><th>取值</th></tr>
+<tr><td class="k">edits_code</td><td>true / false</td></tr>
+<tr><td class="k">scope</td><td>none / single-file / multi-file / cross-module</td></tr>
+<tr><td class="k">specification</td><td>fully-specified / partially / ambiguous</td></tr>
+<tr><td class="k">reasoning_depth</td><td>lookup / routine / deep</td></tr>
+<tr><td class="k">prior_failures</td><td>0–20 的整数</td></tr>
+</table>
+</div>
+</div>
+<h3>由代码映射 tier：mapTier</h3>
+<p>模型从不直接说“用 fast”。<code>mapTier</code> 是一个纯函数，按顺序取第一个命中的分支。下表是当前默认 pack v2.5 的实际行为（阈值 0.8）：</p>
+<table>
+<tr><th style="width:60px">步</th><th>条件</th><th style="width:340px">结果</th></tr>
+<tr><td>0</td><td>置信度 &lt; 0.8，但命中了管理员 <code>act</code> 规则里的 frontier 规则</td><td>frontier（同时命中 fast 规则时按第 1 步）</td></tr>
+<tr><td>1</td><td>置信度 &lt; 0.8：模型看了这一轮，但看不清要做什么</td><td>standard（<code>fact:low-confidence</code>）</td></tr>
+<tr><td>2</td><td>fast 规则和 frontier 规则同时命中</td><td><b>无意见</b>（<code>conflict</code>）</td></tr>
+<tr><td>3</td><td>frontier 规则命中，或 <code>prior_failures ≥ 2</code></td><td>frontier</td></tr>
+<tr><td>4</td><td>standard 规则命中，或（没有 fast 规则命中，且改代码、范围是 multi-file / cross-module）</td><td>standard</td></tr>
+<tr><td>5</td><td>fast 规则命中，且 fully-specified、深度是 lookup / routine、置信度 ≥ 0.9</td><td>fast；否则 standard</td></tr>
+<tr><td>6</td><td>什么都没命中</td><td>standard（<code>fact:unmatched</code>）</td></tr>
+</table>
+<p class="cap">每个结果带一个 <code>basis</code>：支持这个档位的规则 id 和事实信号（<code>fact:prior-failures</code>、<code>fact:multi-file-edit</code> 等），或者无意见的原因代码。</p>
+<div class="grid2">
+<div>
+<h3>映射参数写在 pack 里</h3>
+<ul>
+<li>代码里的默认映射可以由 <code>pack.json</code> 的 <code>mapping</code> 块调整：哪些事实能单独给出 frontier / standard、<code>prior_failures</code> 阈值、fast 要求的明确程度和深度，以及 fast 是否优先于 standard。</li>
+<li>v2.2 把 <code>deep</code> 移出 frontier 事实；v2.3 加了 <code>unmatchedTier</code>、<code>lowConfidenceTier</code>、<code>fastMinConfidence: 0.9</code>，把大部分“无意见”改成了 standard。</li>
+<li>没有 <code>mapping</code> 块的旧 pack 行为逐字节不变，有一组覆盖完整真值表的 golden 测试锁定。</li>
+</ul>
+</div>
+<div>
+<h3>什么时候把档位交给 core</h3>
+<ul>
+<li>仍是“无意见”的只剩三种：预检跳过、fast 与 frontier 规则冲突、调用失败或超时。这些轮沿用保留的 standard / frontier 意见；保留的 fast 不沿用。</li>
+<li>只有 <code>basis</code> 里每一项都允许 auto（规则看 <code>auto</code> 标志，事实看 <code>autoFacts</code>）时，tier 才交给 core；否则只作为 <code>proposedTier</code> 写进日志。随附 pack 的规则全是 <code>auto: false</code>，所以默认什么也不改变。</li>
+<li>实验开关 <code>ROUTER_ASSESSOR_AUTO_RULES=all</code> 只在内存副本上把规则和事实都设成 auto；pack 文件、prompt 和 <code>packVersion</code> 都不变，core 的降级保护、成本门和次数门照常生效。</li>
+</ul>
+</div>
+</div>
+<div class="key">这样设计是为了让判断可审计：模型回答的是“改不改代码、范围多大、要求清不清楚”，这比“该用哪个档”容易判断，也更难被 card 里的文字操纵；档位规则写在代码里，可以测试、可以改。</div>
 </section><section id="evidence"><h2><span class="n">8</span>实验：为什么默认是 standard</h2>
 <figure class="fig"><svg viewBox="0 0 900 312" role="img" aria-label="基准测试柱状图" font-family="-apple-system,BlinkMacSystemFont,PingFang SC,Microsoft YaHei,Segoe UI,sans-serif"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#5d6b7a"/></marker></defs><rect x="10" y="10" width="430" height="270" rx="10" fill="#fcfdfe" stroke="#dfe5ec"/><text x="225" y="36" font-size="14.5" fill="#16202b" text-anchor="middle" font-weight="700">DeepSWE 解决率</text><line x1="34" y1="214" x2="416" y2="214" stroke="#9fb0c3" stroke-width="1.5"/><rect x="50" y="134.76" width="50" height="79.24" rx="4" fill="#0f7b4f"/><text x="75" y="128.76" font-size="12.5" fill="#0f7b4f" text-anchor="middle" font-weight="700">56.6%</text><text x="75" y="231" font-size="12" fill="#5d6b7a" text-anchor="middle" font-weight="400">Luna</text><rect x="118" y="109.98" width="50" height="104.02" rx="4" fill="#0b63ce"/><text x="143" y="103.98" font-size="12.5" fill="#0b63ce" text-anchor="middle" font-weight="700">74.3%</text><text x="143" y="231" font-size="12" fill="#5d6b7a" text-anchor="middle" font-weight="400">Sol</text><rect x="186" y="110.96" width="50" height="103.04" rx="4" fill="#b3261e"/><text x="211" y="104.96" font-size="12.5" fill="#b3261e" text-anchor="middle" font-weight="700">73.6%</text><text x="211" y="231" font-size="12" fill="#5d6b7a" text-anchor="middle" font-weight="400">Astra</text><rect x="290" y="113.06" width="50" height="100.94" rx="4" fill="#0b63ce"/><text x="315" y="107.06" font-size="12.5" fill="#0b63ce" text-anchor="middle" font-weight="700">72.1%</text><text x="315" y="231" font-size="12" fill="#5d6b7a" text-anchor="middle" font-weight="400">Sonnet</text><rect x="358" y="114.32" width="50" height="99.68" rx="4" fill="#b3261e"/><text x="383" y="108.32" font-size="12.5" fill="#b3261e" text-anchor="middle" font-weight="700">71.2%</text><text x="383" y="231" font-size="12" fill="#5d6b7a" text-anchor="middle" font-weight="400">Opus</text><path d="M46 240 v6 H240 v-6" fill="none" stroke="#9fb0c3"/><text x="143" y="264" font-size="12" fill="#5d6b7a" text-anchor="middle" font-weight="400">Codex（每题 5 次）</text><path d="M286 240 v6 H412 v-6" fill="none" stroke="#9fb0c3"/><text x="349" y="264" font-size="12" fill="#5d6b7a" text-anchor="middle" font-weight="400">Claude Code（1 次）</text><rect x="460" y="10" width="430" height="270" rx="10" fill="#fcfdfe" stroke="#dfe5ec"/><text x="675" y="36" font-size="14.5" fill="#16202b" text-anchor="middle" font-weight="700">每解决一题的成本</text><line x1="484" y1="214" x2="866" y2="214" stroke="#9fb0c3" stroke-width="1.5"/><rect x="500" y="208.96875" width="50" height="5.03125" rx="4" fill="#0f7b4f"/><text x="525" y="202.96875" font-size="12.5" fill="#0f7b4f" text-anchor="middle" font-weight="700">$0.23</text><text x="525" y="231" font-size="12" fill="#5d6b7a" text-anchor="middle" font-weight="400">Luna</text><rect x="568" y="192.78125" width="50" height="21.218749999999996" rx="4" fill="#0b63ce"/><text x="593" y="186.78125" font-size="12.5" fill="#0b63ce" text-anchor="middle" font-weight="700">$0.97</text><text x="593" y="231" font-size="12" fill="#5d6b7a" text-anchor="middle" font-weight="400">Sol</text><rect x="636" y="83.625" width="50" height="130.375" rx="4" fill="#b3261e"/><text x="661" y="77.625" font-size="12.5" fill="#b3261e" text-anchor="middle" font-weight="700">$5.96</text><text x="661" y="231" font-size="12" fill="#5d6b7a" text-anchor="middle" font-weight="400">Astra</text><rect x="740" y="185.34375" width="50" height="28.65625" rx="4" fill="#0b63ce"/><text x="765" y="179.34375" font-size="12.5" fill="#0b63ce" text-anchor="middle" font-weight="700">$1.31</text><text x="765" y="231" font-size="12" fill="#5d6b7a" text-anchor="middle" font-weight="400">Sonnet</text><rect x="808" y="141.59375" width="50" height="72.40625" rx="4" fill="#b3261e"/><text x="833" y="135.59375" font-size="12.5" fill="#b3261e" text-anchor="middle" font-weight="700">$3.31</text><text x="833" y="231" font-size="12" fill="#5d6b7a" text-anchor="middle" font-weight="400">Opus</text><path d="M496 240 v6 H690 v-6" fill="none" stroke="#9fb0c3"/><text x="593" y="264" font-size="12" fill="#5d6b7a" text-anchor="middle" font-weight="400">Codex（每题 5 次）</text><path d="M736 240 v6 H862 v-6" fill="none" stroke="#9fb0c3"/><text x="799" y="264" font-size="12" fill="#5d6b7a" text-anchor="middle" font-weight="400">Claude Code（1 次）</text><rect x="300" y="290" width="14" height="14" rx="3" fill="#0f7b4f"/><text x="320" y="302" font-size="12.5" fill="#16202b" text-anchor="start" font-weight="400">fast</text><rect x="400" y="290" width="14" height="14" rx="3" fill="#0b63ce"/><text x="420" y="302" font-size="12.5" fill="#16202b" text-anchor="start" font-weight="400">standard</text><rect x="500" y="290" width="14" height="14" rx="3" fill="#b3261e"/><text x="520" y="302" font-size="12.5" fill="#16202b" text-anchor="start" font-weight="400">frontier</text></svg></figure><p class="cap">数据来自方案作者在 Harbor 上的实验，DeepSWE 112 题。frontier 与 standard 的解决率差，95% 置信区间包含 0；成本是 2.5–6 倍。Terminal-Bench 2.1（84 题）结论相同。两种 agent 的运行次数和计分口径不同，不做跨 agent 比较。</p>
 <table>
@@ -574,5 +623,5 @@ confidence: 0.86
 <tr><td class="k">模板族失效</td><td>客户端升级或系统提示改动后模板族会变，fast 规则要重新积累、重新批准。</td></tr>
 </table>
 </section>
-<footer>方案内容与实验数据依据方案作者的产品材料整理，未独立复现；Gateway 部分依据 AWS 官方文档；模型提供方与 lane 部分依据 ADR 0001–0004、infra README 与管理员指南 §5 · 2026-12-18</footer>
+<footer>方案内容与实验数据依据方案作者的产品材料整理，未独立复现；Gateway 部分依据 AWS 官方文档；评估器映射依据 assessor 设计文档 §6；模型提供方与 lane 部分依据 ADR 0001–0004、infra README 与管理员指南 §5 · 2026-12-18</footer>
 </div></body></html>

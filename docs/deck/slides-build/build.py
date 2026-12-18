@@ -78,6 +78,9 @@ slide('gate', '降档条件与 Codex', b('gate', 4) + b('gate', 6, 7))
 
 slide('assessor', '流程', fig('assessor', 1, 230) + b('assessor', 2) + b('assessor', 4))
 slide('assessor', 'task card 与判断结果', b('assessor', 3))
+slide('assessor', '输出校验', b('assessor', 6, 12))
+slide('assessor', '由代码映射 tier', b('assessor', 8, 9, 10))
+slide('assessor', '映射参数与交给 core', b('assessor', 11))
 
 slide('evidence', '基准测试', fig('evidence', 1, 560) + b('evidence', 2))
 slide('evidence', '实验发现与对应设计', table('evidence', 3) + b('evidence', 4))
