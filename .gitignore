@@ -39,9 +39,6 @@ experiments/console-e2e/results/
 # Intro video workspace (local renders, screenshots of the live console, narration)
 /video/
 
-# Presentation decks (local only)
-/docs/deck/
-
 # External-provider live test: ledger and run outcomes (name the account indirectly via costs; keep local)
 experiments/external-providers/results/
 
