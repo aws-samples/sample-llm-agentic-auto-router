@@ -11,6 +11,22 @@ import { accountsIssues, type AccountsContext, type PriceCatalog } from '@auto-r
 import { validateCustomRules } from '@auto-router/assessor/custom'
 import { providerIssues } from './providers.ts'
 
+/** `accounts.accounts[0] (code).roleArn` → ['accounts', 'accounts', '0', 'roleArn'] (labels in parentheses dropped; a linear scan). */
+function accountsPathParts(head: string): string[] {
+  const parts: string[] = []
+  let cur = ''
+  let depth = 0
+  for (const ch of head) {
+    if (ch === '(') { depth++; continue }
+    if (ch === ')') { if (depth > 0) depth--; continue }
+    if (depth > 0) continue
+    if (ch === '.' || ch === '[' || ch === ']' || ch === ' ') { if (cur) parts.push(cur); cur = ''; continue }
+    cur += ch
+  }
+  if (cur) parts.push(cur)
+  return parts
+}
+
 export interface DocumentValidator {
   validate(doc: unknown): ValidationIssue[]
   effects(prev: ConfigDocument, next: ConfigDocument): SwapEffect[]
@@ -44,7 +60,7 @@ export function interimValidator(ctx: ValidationContext): DocumentValidator {
       if (doc.accounts !== undefined && ctx.accounts) {
         for (const m of accountsIssues(doc.accounts, { ...ctx.accounts, catalog: ctx.catalog })) {
           const i = m.indexOf(': ')
-          add(`/${m.slice(0, i).replace(/ \([^)]*\)/g, '').split(/[.[\]]+/).filter(Boolean).join('/')}`, m.slice(i + 2), 'accounts')
+          add(`/${accountsPathParts(m.slice(0, i)).join('/')}`, m.slice(i + 2), 'accounts')
         }
       }
       if (doc.providers !== undefined && ctx.providers) issues.push(...providerIssues(doc.providers, ctx.providers.boundary, ctx.providers.allowedArns))

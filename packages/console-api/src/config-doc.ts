@@ -77,9 +77,24 @@ export function mapIssue(s: string): Issue {
  */
 function mapAccountsIssue(s: string): Issue {
   const i = s.indexOf(': ')
-  const head = (i < 0 ? s : s.slice(0, i)).replace(/ \([^)]*\)/g, '')
-  const parts = head.split(/[.[\]]+/).filter(Boolean)
+  const parts = accountsPathParts(i < 0 ? s : s.slice(0, i))
   return { path: pointer(...parts), message: i < 0 ? s : s.slice(i + 2), code: 'accounts', rule: /outside the Account boundary|allows no Accounts|prefix/.test(s) ? 'account-outside-boundary' : 'accounts-invalid' }
+}
+
+/** `accounts.accounts[0] (code).roleArn` → ['accounts', 'accounts', '0', 'roleArn']: labels in parentheses dropped (a linear scan). */
+export function accountsPathParts(head: string): string[] {
+  const parts: string[] = []
+  let cur = ''
+  let depth = 0
+  for (const ch of head) {
+    if (ch === '(') { depth++; continue }
+    if (ch === ')') { if (depth > 0) depth--; continue }
+    if (depth > 0) continue
+    if (ch === '.' || ch === '[' || ch === ']' || ch === ' ') { if (cur) parts.push(cur); cur = ''; continue }
+    cur += ch
+  }
+  if (cur) parts.push(cur)
+  return parts
 }
 
 /**
