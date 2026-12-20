@@ -1,0 +1,25 @@
+---
+status: accepted
+---
+
+# The Account boundary is fixed at deploy time and enforced at the VPC endpoints; admins manage Accounts in the console
+
+Extends ADR 0002 to Bedrock Accounts. Admins add, edit and disable Accounts in the console: a code name, the role ARN to assume, its ExternalId, whether it is enabled, its weight, and the models it serves. Accounts are a section of the configuration document, so they activate, roll back and are audited with the pools that use them. Which accounts may be reached at all is the deployer's decision. The deployment declares an **Account boundary**: allowed Organization IDs (or account IDs) plus a role-name prefix. The boundary is enforced in three places that do not depend on the console:
+
+- the router task role may call `sts:AssumeRole` only on roles whose name starts with the prefix, and its permissions boundary matches;
+- the bedrock-runtime VPC endpoint policy admits only the task role and sessions of roles that match the prefix, in an allowed Organization or account;
+- the bedrock-mantle VPC endpoint policy has the same rule.
+
+An Account outside the boundary is refused when the configuration is validated. If one slipped through, the router could not assume its role, and its calls would not pass the endpoints.
+
+## Considered Options
+
+- **Accounts fixed at deploy time.** Rejected: adding an account or rotating an ExternalId would need a redeploy by whoever owns the infrastructure, the same problem ADR 0002 solved for providers.
+- **Let admins change the boundary too.** Rejected: the console would need IAM and endpoint-policy permissions, and a console admin could send every user's prompts, and their billing, to any account.
+- **Enforce the boundary only in validation.** Rejected: one code path would separate prompts from an arbitrary account. The endpoint policies make the network refuse it as well.
+
+## Consequences
+
+- The router reaches Bedrock only through VPC endpoints: new `sts` and `bedrock-mantle` interface endpoints, and no NAT for Bedrock.
+- An Account's owner deploys a role that trusts the Home account's router task role with an ExternalId; the project ships a template and an onboarding checklist for it.
+- Inference charges land in the Account that served the call; endpoint hourly and data charges stay in the Home account.
