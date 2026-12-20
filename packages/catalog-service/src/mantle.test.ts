@@ -41,6 +41,11 @@ describe('listMantleModels (fake Mantle on 127.0.0.1)', () => {
     await expect(listMantleModels(REGION, { endpoint, credentials: creds })).rejects.toThrow(/^bedrock-mantle ListModels: HTTP 403$/)
     reply = { status: 200, body: '{}' }
     await expect(listMantleModels(REGION, { endpoint, credentials: creds })).rejects.toThrow('no data array')
+    // A partial or empty answer is a failed listing, never "Mantle offers nothing".
+    reply = { status: 200, body: '{"data":[]}' }
+    await expect(listMantleModels(REGION, { endpoint, credentials: creds })).rejects.toThrow('empty list')
+    reply = { status: 200, body: '{"data":[{"id":"openai.gpt-6-astra"}],"has_more":true}' }
+    await expect(listMantleModels(REGION, { endpoint, credentials: creds })).rejects.toThrow('paged answer')
   })
 
   it('the public endpoint of the Region', () => {

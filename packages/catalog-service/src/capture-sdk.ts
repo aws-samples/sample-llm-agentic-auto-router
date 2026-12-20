@@ -32,8 +32,13 @@ export async function listMantleModels(region: string, o: { fetchImpl?: typeof f
   for (const [k, v] of Object.entries(signed.headers)) if (k.toLowerCase() !== 'host') headers[k] = v
   const res = await (o.fetchImpl ?? fetch)(url, { method: 'GET', headers, redirect: 'manual', signal: AbortSignal.timeout(10_000) })
   if (res.status !== 200) { await res.body?.cancel().catch(() => undefined); throw new Error(`bedrock-mantle ListModels: HTTP ${res.status}`) }
-  const data = ((await res.json()) as { data?: unknown }).data
+  const page = (await res.json()) as { data?: unknown; has_more?: unknown }
+  const data = page.data
   if (!Array.isArray(data)) throw new Error('bedrock-mantle ListModels: no data array')
+  // A partial or empty answer must not read as "Mantle offers only these" (discover would retire the rest): the
+  // listing has no pages today, so a page marker or an empty list counts as a failed listing.
+  if (page.has_more === true) throw new Error('bedrock-mantle ListModels: paged answer')
+  if (data.length === 0) throw new Error('bedrock-mantle ListModels: empty list')
   return data.flatMap((m) => {
     const { id, status } = (m ?? {}) as { id?: unknown; status?: unknown }
     return typeof id === 'string' && id !== '' && (status === undefined || status === 'available') ? [id] : []

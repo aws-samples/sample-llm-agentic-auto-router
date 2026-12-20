@@ -7,7 +7,7 @@ import { findModel, loadCatalog, serviceOf, validateCatalog } from './catalog.ts
 import { captureSnapshot, mergeSnapshots, validateSnapshot, type CaptureClients, type CatalogSnapshot } from './capture.ts'
 import { discover, mantleCandidates } from './discover.ts'
 import { CatalogError } from './errors.ts'
-import { seedModelsFile, shippedModelsFile, toModelMeta, validateModelsFile, type ModelsFileV2, type StoredModel } from './meta.ts'
+import { editModel, seedModelsFile, shippedModelsFile, toModelMeta, validateModelsFile, type ModelsFileV2, type StoredModel } from './meta.ts'
 import { familyDefaults, type FamilyDefaults } from './templates.ts'
 import { packageDir } from './test-helpers.ts'
 import type { ModelPrice } from './types.ts'
@@ -119,6 +119,34 @@ describe('discovery', () => {
     expect(get(blind.file, 'openai.gpt-6-astra').missedRefreshes).toBeUndefined()
     const without = discover(confirmed, usw2([]), NOW)
     expect(get(without.file, 'openai.gpt-6-astra')).toMatchObject({ state: 'confirmed', missedRefreshes: 1 })
+  })
+
+  it('a Mantle listing that lost most of its confirmed models is ignored (its own guard); acceptIncomplete applies it', () => {
+    const first = discover(seeded(), usw2(), NOW).file
+    const confirmed = { ...first, models: first.models.map((m) => (m.modelId === 'openai.gpt-6-astra' ? { ...m, state: 'confirmed' as const } : m)) }
+    const before = usw2()
+    const shrunk = usw2(['xai.grok-4.3'])
+    const r = discover(confirmed, shrunk, NOW, { previous: before })
+    expect(r.mantleListingIncomplete).toMatchObject({ missing: ['openai.gpt-6-astra'], previouslyOffered: 1 })
+    expect(r.listingIncomplete).toBeUndefined()
+    expect(get(r.file, 'openai.gpt-6-astra').missedRefreshes).toBeUndefined()
+    const forced = discover(confirmed, shrunk, NOW, { previous: before, acceptIncomplete: true })
+    expect(forced.mantleListingIncomplete).toBeUndefined()
+    expect(get(forced.file, 'openai.gpt-6-astra').missedRefreshes).toBe(1)
+  })
+
+  it('skips LEGACY Mantle ids, as runtime discovery does', () => {
+    const s = usw2()
+    s.foundationModels.find((f) => f.modelId === 'openai.gpt-6-astra')!.lifecycle = { status: 'LEGACY' }
+    expect(discover(seeded(), s, NOW).file.models.some((m) => m.modelId === 'openai.gpt-6-astra')).toBe(false)
+  })
+
+  it('an admin can correct a Mantle path prefix; a runtime model cannot have one', () => {
+    const f = discover(seeded(), usw2(), NOW).file
+    expect(get(f, 'openai.gpt-6-astra').fieldSources.pathPrefix).toBe('template:gpt')
+    const edited = editModel(f, 'openai.gpt-6-astra', { pathPrefix: '/v1' }, NOW)
+    expect(get(edited, 'openai.gpt-6-astra')).toMatchObject({ pathPrefix: '/v1', fieldSources: { pathPrefix: 'admin' } })
+    expect(() => editModel(f, 'global.openai.gpt-6-astra', { pathPrefix: '/v1' }, NOW)).toThrow('pathPrefix: only for a mantle model')
   })
 
   it('reports a Mantle model of the file whose id bedrock-runtime starts offering', () => {

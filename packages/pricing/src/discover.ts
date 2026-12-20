@@ -58,6 +58,8 @@ export interface DiscoverResult {
    * refused, so one id always names one Bedrock service. Sorted; absent when there are none.
    */
   mantleClashes?: string[]
+  /** The Mantle listing lost more than `incompleteRatio` of the confirmed Mantle models it offered last time: ignored. */
+  mantleListingIncomplete?: ListingIncomplete
 }
 
 export interface DiscoverOptions {
@@ -87,6 +89,12 @@ export function discover(file: ModelsFileV2, snapshot: CatalogSnapshot, now: str
   const accepted = suspicious !== undefined && o.acceptIncomplete === true
   const listingIncomplete = accepted ? undefined : suspicious
   const trustListing = listingIncomplete === undefined
+  // The Mantle listing has its own guard: a few Mantle models among many runtime ones would never trip the one above.
+  const mantleSuspicious = o.previous && ids.mantleModelIds !== undefined && splitSnapshot(o.previous).ids.mantleModelIds !== undefined
+    ? checkListing({ models: file.models.filter((m) => m.service === 'mantle') } as ModelsFileV2, splitSnapshot(o.previous).ids, ids, o.incompleteRatio ?? 0.2)
+    : undefined
+  const mantleIncomplete = o.acceptIncomplete === true ? undefined : mantleSuspicious
+  const trustMantle = trustListing && ids.mantleModelIds !== undefined && mantleIncomplete === undefined
 
   const models = file.models.map((m): StoredModel => {
     const fm = fms.get(lineOf(m.modelId).baseId)
@@ -94,9 +102,9 @@ export function discover(file: ModelsFileV2, snapshot: CatalogSnapshot, now: str
     let next = structuredClone(m)
     if (fm?.modelName !== undefined) next.displayName = fm.modelName
     if (fm?.lifecycle !== undefined) next.lifecycle = structuredClone(fm.lifecycle)
-    // Without a Mantle listing (not taken, or failed), a Mantle model's availability is unknown: left as it is.
-    const known = m.service !== 'mantle' || ids.mantleModelIds !== undefined
-    if (trustListing && known) {
+    // Without a trusted Mantle listing (not taken, failed, or much shorter than the last one), a Mantle model's
+    // availability is unknown: left as it is.
+    if (m.service === 'mantle' ? trustMantle : trustListing) {
       if (offered) {
         delete next.missedRefreshes
         if (next.state === 'retired') {
@@ -143,8 +151,8 @@ export function discover(file: ModelsFileV2, snapshot: CatalogSnapshot, now: str
     })
   }
   const mantle = mantleCandidates(snapshot, file, defaults)
-  for (const id of trustListing ? mantle.ids : []) {
-    if (listed.has(id)) continue
+  for (const id of trustMantle ? mantle.ids : []) {
+    if (listed.has(id) || isLegacy(id)) continue
     const t = templateFor(id, file, now, defaults, 'mantle')
     const m = applyApiFields(t.model, snapshot, fms.get(lineOf(id).baseId), t.rule, t.schemeHint)
     models.push(m)
@@ -159,6 +167,7 @@ export function discover(file: ModelsFileV2, snapshot: CatalogSnapshot, now: str
     ...(listingIncomplete ? { listingIncomplete } : {}),
     ...(accepted ? { listingIncompleteAccepted: suspicious } : {}),
     ...(mantle.clashes.length ? { mantleClashes: mantle.clashes } : {}),
+    ...(mantleIncomplete ? { mantleListingIncomplete: mantleIncomplete } : {}),
   }
 }
 

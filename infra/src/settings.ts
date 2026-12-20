@@ -79,6 +79,13 @@ export interface Settings {
    */
   stateStore: 'memory' | 'dynamodb'
   /**
+   * -c mantle=on|off (default off): the Mantle Bedrock service in the deploy Region. on: a bedrock-mantle interface
+   * endpoint (check the Region offers com.amazonaws.<region>.bedrock-mantle with describe-vpc-endpoint-services first;
+   * CloudFormation fails where it does not), its name in the nat-dns allow list, and Mantle discovery in catalog-refresh.
+   * off: none of these, so no Mantle model is discovered or reachable.
+   */
+  mantle: boolean
+  /**
    * Reserved concurrency of catalog-grant (C2d): 1 serialises grant syncs (async invokes queue and retry). undefined
    * (`-c catalogGrantConcurrency=none`) drops it, for accounts whose concurrency limit cannot reserve any.
    */
@@ -173,7 +180,7 @@ export function resolveCommon(str: (k: string) => string | undefined, env: NodeJ
  * Router stack context keys: the common ones (resolveCommon), azIds (comma list), policyFile, catalogFile, providersFile,
  * providerEgress (comma list of <cidr>[:<port>]), providerEgressMode, providerEgressAzs, providerEgressAck, providerHosts,
  * allowedModelUniverse (policy | catalog | comma list of model ids, default policy),
- * routerDesiredCount, routerAutoscale ('<min>,<max>'), routerScaleCpu (percent, default 60), stateStore (memory | dynamodb, default memory), throttle ('<rate>,<burst>'), e2eFault, e2eIdleTimeoutMs, identity (identityMode, cliRedirectPorts,
+ * routerDesiredCount, routerAutoscale ('<min>,<max>'), routerScaleCpu (percent, default 60), stateStore (memory | dynamodb, default memory), mantle (on | off, default off), throttle ('<rate>,<burst>'), e2eFault, e2eIdleTimeoutMs, identity (identityMode, cliRedirectPorts,
  * codexOauthPort, cliRefreshDays), and the tier assessor: assessorMode
  * (off | observe | auto, default off), assessorModel, assessorThreshold, assessorPack, assessorTimeoutMs,
  * assessorAutoRules (pack | all), assessorHoldTiers (comma list of tiers, or none). policyFile falls back to ROUTER_POLICY_FILE.
@@ -208,6 +215,8 @@ export function resolveSettings(node: Ctx, env: NodeJS.ProcessEnv, defaultPolicy
     if (desiredGiven !== undefined) issues.push('routerDesiredCount: drop it when routerAutoscale is set (the scaling policy owns the task count)')
   } else if (cpuRaw !== undefined) issues.push('routerScaleCpu: needs -c routerAutoscale=<min>,<max>')
 
+  const mantle = str('mantle') ?? 'off'
+  if (mantle !== 'on' && mantle !== 'off') issues.push(`mantle: 'on' | 'off', got '${mantle}'`)
   const stateStore = str('stateStore') ?? 'memory'
   if (stateStore !== 'memory' && stateStore !== 'dynamodb') issues.push(`stateStore: 'memory' | 'dynamodb', got '${stateStore}'`)
   // The NLB spreads a lineage's requests over the tasks, and in-memory state is per task.
@@ -259,6 +268,7 @@ export function resolveSettings(node: Ctx, env: NodeJS.ProcessEnv, defaultPolicy
     desiredCount,
     ...(autoscale ? { autoscale } : {}),
     stateStore: stateStore as Settings['stateStore'],
+    mantle: mantle === 'on',
     ...(grantConcurrency === '1' ? { catalogGrantConcurrency: 1 as const } : {}),
     throttle: { rate: rate as number, burst: burst as number },
     ...(e2eFault || e2eIdle ? { e2e: { ...(e2eFault ? { fault: e2eFault } : {}), ...(e2eIdle ? { idleTimeoutMs: Number(e2eIdle) } : {}) } } : {}),

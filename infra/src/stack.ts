@@ -264,9 +264,10 @@ export class RouterStack extends Stack {
     })
     // The Mantle Bedrock service (task 12-20 multi-account-mantle): its private DNS name bedrock-mantle.<region>.api.aws
     // resolves to this endpoint inside the VPC (no NAT, no public path for Mantle calls).
-    const mantleVpce = vpc.addInterfaceEndpoint('BedrockMantle', {
+    // Only with -c mantle=on: CloudFormation fails in a Region that does not offer the endpoint service.
+    const mantleVpce = cfg.mantle ? vpc.addInterfaceEndpoint('BedrockMantle', {
       service: new ec2.InterfaceVpcEndpointAwsService('bedrock-mantle'), subnets, securityGroups: [endpointSg], privateDnsEnabled: true, open: false,
-    })
+    }) : undefined
     for (const [eid, service] of [['EcrApi', ec2.InterfaceVpcEndpointAwsService.ECR],
       ['EcrDkr', ec2.InterfaceVpcEndpointAwsService.ECR_DOCKER], ['Logs', ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS]] as const) {
       vpc.addInterfaceEndpoint(eid, { service, subnets, securityGroups: [endpointSg], privateDnsEnabled: true, open: false })
@@ -287,7 +288,7 @@ export class RouterStack extends Stack {
     }
     // nat-dns: the provider allow list's content is not in the template; provider-dns-sync (below) keeps it.
     const natDns = cfg.providerEgressMode === 'nat-dns'
-      ? new EgressNatDns(this, 'ProviderEgress', { prefix: cfg.prefix, region: cfg.region, vpc, routerSubnets: vpc.isolatedSubnets, azIds: cfg.azIds, azs: cfg.providerEgressAzs ?? 2 })
+      ? new EgressNatDns(this, 'ProviderEgress', { prefix: cfg.prefix, region: cfg.region, mantle: cfg.mantle, vpc, routerSubnets: vpc.isolatedSubnets, azIds: cfg.azIds, azs: cfg.providerEgressAzs ?? 2 })
       : undefined
     if (cfg.providerEgressMode === 'bring-your-own') {
       new CfnOutput(this, 'RouterRouteTableIds', {
@@ -569,7 +570,7 @@ export class RouterStack extends Stack {
       principals: [new iam.ArnPrincipal(taskRole.roleArn)], actions: ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'], resources: ['*'],
     }))
     // bedrock-mantle endpoint: the same rule, only Mantle inference (the role's own policies limit it to the granted models).
-    mantleVpce.addToPolicy(new iam.PolicyStatement({
+    mantleVpce?.addToPolicy(new iam.PolicyStatement({
       principals: [new iam.ArnPrincipal(taskRole.roleArn)], actions: [...MANTLE_ACTIONS], resources: ['*'],
     }))
     const task = new ecs.FargateTaskDefinition(this, 'Task', {
@@ -817,8 +818,8 @@ export class RouterStack extends Stack {
     refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'OwnLogs', actions: ['logs:CreateLogStream', 'logs:PutLogEvents'], resources: [`${refreshLogs.logGroupArn}:*`] }))
     refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'Capture', resources: ['*'],
       actions: ['pricing:GetProducts', 'bedrock:ListInferenceProfiles', 'bedrock:ListFoundationModels'] }))
-    // The Mantle listing (GET /v1/models on the public endpoint; this function runs outside the VPC).
-    refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'CaptureMantle', actions: ['bedrock-mantle:ListModels'], resources: [mantleProjectArn(cfg.region, Aws.ACCOUNT_ID)] }))
+    // The Mantle listing (GET /v1/models on the public endpoint; this function runs outside the VPC), with -c mantle=on.
+    if (cfg.mantle) refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'CaptureMantle', actions: ['bedrock-mantle:ListModels'], resources: [mantleProjectArn(cfg.region, Aws.ACCOUNT_ID)] }))
     refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'CatalogWrite', actions: ['s3:GetObject', 's3:PutObject'],
       resources: [catalogKeys.models, catalogKeys.current, ...REFRESH_ONLY_KEYS].map((k) => configBucket.arnForObjects(k)) }))
     refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'ConfigRead', actions: ['s3:GetObject'],
@@ -832,7 +833,7 @@ export class RouterStack extends Stack {
       functionName: n('catalog-refresh'), code: (props.lambdaCode ?? catalogLambdaCode)(this, CATALOG_LAMBDA_CMD.refresh), architecture: lambda.Architecture.ARM_64,
       role: refreshRole, logGroup: refreshLogs, memorySize: 512, timeout: Duration.minutes(5),
       environment: { CONFIG_BUCKET: configBucket.bucketName, REGION: cfg.region, GRANT_FUNCTION: grantFn.functionName, DEPLOY_INPUTS: deployInputs,
-        BASE_UNIVERSE: models.routerModels.join(',') },
+        BASE_UNIVERSE: models.routerModels.join(','), ...(cfg.mantle ? { MANTLE_REGIONS: cfg.region } : {}) },
     })
     new events.Rule(this, 'CatalogRefreshSchedule', { ruleName: n('catalog-refresh'), schedule: events.Schedule.cron(REFRESH_SCHEDULE),
       targets: [new eventsTargets.LambdaFunction(refreshFn, { retryAttempts: 2, event: events.RuleTargetInput.fromObject({ mode: 'scheduled' }) })] })

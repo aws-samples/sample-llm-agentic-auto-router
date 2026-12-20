@@ -5,7 +5,7 @@
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda'
 import { S3Client } from '@aws-sdk/client-s3'
 import { bedrockClient, listMantleModels, pricingClient, sdkCaptureClients } from './capture-sdk.ts'
-import { bucketFromEnv, grantFunctionFromEnv, log, regionFromEnv, type CatalogEnv } from './env.ts'
+import { bucketFromEnv, grantFunctionFromEnv, log, mantleRegionsFromEnv, regionFromEnv, type CatalogEnv } from './env.ts'
 import { deployFailureMessage, parseRefreshInput, RefreshInputError, runRefresh, type RefreshDeps, type RefreshResult } from './refresh.ts'
 import { s3Store } from './s3-store.ts'
 
@@ -33,8 +33,10 @@ export async function handler(event: unknown): Promise<RefreshResult> {
     const region = regionFromEnv(env)
     const grantFunction = grantFunctionFromEnv(env)
     const lambda = new LambdaClient({ region })
+    // Mantle discovery takes the Region as a parameter (Accounts in other Regions come later); today the deploy Region.
+    const mantle = mantleRegionsFromEnv(env).includes(region) ? () => listMantleModels(region) : undefined
     deps = {
-      store: s3Store(new S3Client({ region }), bucketFromEnv(env)), capture: sdkCaptureClients(pricingClient(), bedrockClient(region), () => listMantleModels(region)), region, now: () => new Date(),
+      store: s3Store(new S3Client({ region }), bucketFromEnv(env)), capture: sdkCaptureClients(pricingClient(), bedrockClient(region), mantle), region, now: () => new Date(),
       baseUniverse: (env.BASE_UNIVERSE ?? '').split(',').map((x) => x.trim()).filter(Boolean),
       ...(env.DEPLOY_INPUTS && /^[0-9a-f]{8,64}$/.test(env.DEPLOY_INPUTS) ? { deployInputs: env.DEPLOY_INPUTS } : {}),
       ...(grantFunction ? { invokeGrant: async () => {

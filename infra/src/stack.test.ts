@@ -256,7 +256,14 @@ describe('llmar-mvp stack', () => {
     })])
   })
 
-  it('bedrock-mantle interface endpoint: private DNS, the endpoints SG, a policy admitting only the task role for Mantle inference', () => {
+  it('bedrock-mantle interface endpoint (-c mantle=on): private DNS, the endpoints SG, a policy admitting only the task role; none by default', () => {
+    expect(JSON.stringify(Object.values(resources).filter((r) => r.Type === 'AWS::EC2::VPCEndpoint'))).not.toContain('bedrock-mantle')
+    const on = resolveSettings(ctx({ region: 'ap-southeast-1', account: '000000000000', tags: '{"Owner":"test-owner"}', mantle: 'on' }), {}, DEFAULT_POLICY_FILE)
+    expect(() => resolveSettings(ctx({ region: 'ap-southeast-1', account: '000000000000', mantle: 'yes' }), {}, DEFAULT_POLICY_FILE)).toThrow(/mantle: 'on' \| 'off'/)
+    const { app, template: t } = build(true, on)
+    app.synth()
+    const res = t.toJSON().Resources as typeof resources
+    const ofType = (type: string) => Object.entries(res).filter(([, r]) => r.Type === type)
     const [, ep] = ofType('AWS::EC2::VPCEndpoint').find(([, r]) => JSON.stringify(r.Properties?.ServiceName).includes('bedrock-mantle')) ?? []
     const p = ep?.Properties
     expect(JSON.stringify(p?.ServiceName)).toContain('.bedrock-mantle')

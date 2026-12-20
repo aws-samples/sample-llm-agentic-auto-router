@@ -607,7 +607,9 @@ export function createRouter(deps: RouterDeps): Router {
     // The body for one attempt's model: the model splice, then the per-model edits: Chat token limit, Chat tools
     // reasoning effort, service tier (a failover to another model gets its own body). The edits of the attempt that is
     // relayed are logged; `tier` is the service tier it asks for (priced when the response reports none).
-    // A registry model gets its upstream name and no edits (they are Bedrock compatibility).
+    // A registry model gets its upstream name and no edits (they are Bedrock compatibility). Mantle models get the same
+    // edits as bedrock-runtime ones: the runtime 400s they work around name Mantle's own routes (/v1/chat/completions),
+    // so they come from the same OpenAI-compatible engine (unverified on Mantle itself; live fixtures in PR 4).
     const bodyFor = (model: string): { body: Buffer; edits: string[]; tier?: string } => {
       if (providerOf(model) !== BEDROCK_PROVIDER) return { body: spliceTopLevel(baseBody, 'model', JSON.stringify(splitModelId(model).upstreamModel)), edits: [] }
       const b = spliceTopLevel(baseBody, 'model', JSON.stringify(model))

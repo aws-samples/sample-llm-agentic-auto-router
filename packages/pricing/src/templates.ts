@@ -235,6 +235,7 @@ export function templateFor(modelId: string, file: Pick<ModelsFileV2, 'models'>,
   if (service === 'mantle') {
     model.service = 'mantle'
     model.pathPrefix = pred?.pathPrefix ?? rule?.defaults.mantlePathPrefix ?? '/v1'
+    fieldSources.pathPrefix = pred?.pathPrefix ? `template:${pred.modelId}` : rule?.defaults.mantlePathPrefix ? `template:${rule.family}` : 'template:default-path-prefix'
   }
   return {
     model,

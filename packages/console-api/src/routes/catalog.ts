@@ -30,7 +30,7 @@ import { audit, iso, onlyKeys } from './common.ts'
 
 /** Bedrock model / inference-profile id (letters, digits, '.', ':', '-', '_'). */
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9.:_-]{2,199}$/
-const EDIT_KEYS = ['family', 'tier', 'dialects', 'contextWindow', 'contextWindowSource', 'cache', 'longContextAboveTokens', 'sku', 'modelCardPrice', 'serviceTier', 'notes'] as const
+const EDIT_KEYS = ['family', 'tier', 'dialects', 'contextWindow', 'contextWindowSource', 'cache', 'longContextAboveTokens', 'sku', 'modelCardPrice', 'serviceTier', 'pathPrefix', 'notes'] as const
 
 type Functions = { refresh: string; grant: string; invoke: NonNullable<Deps['invoker']> }
 

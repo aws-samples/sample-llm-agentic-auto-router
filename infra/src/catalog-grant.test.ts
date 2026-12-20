@@ -267,12 +267,23 @@ describe('catalog-refresh (C2b)', () => {
       GRANT_FUNCTION: `REF:${grantId}`, DEPLOY_INPUTS: expect.stringMatching(/^[0-9a-f]{16}$/), BASE_UNIVERSE: deployModels(settingsFor('ap-southeast-1')).routerModels.join(',') })
   })
 
+  it('-c mantle=on: the refresh lists Mantle models of the deploy Region (ListModels on the default project only)', () => {
+    const { resources: on } = build(settingsFor('ap-southeast-1', undefined, { mantle: 'on' }))
+    const id = idOf(on, 'AWS::IAM::Role', (r) => r.Properties?.RoleName === 'llmar-catalog-refresh-role')!
+    expect(roleStatements(on, id).filter((st) => st.Sid === 'CaptureMantle')).toEqual([
+      { Sid: 'CaptureMantle', Effect: 'Allow', Action: 'bedrock-mantle:ListModels', Resource: `arn:aws:bedrock-mantle:ap-southeast-1:${ACCOUNT}:project/default` }])
+    const fn = Object.values(on).find((r) => r.Type === 'AWS::Lambda::Function' && r.Properties?.FunctionName === 'llmar-catalog-refresh')!
+    expect(fn.Properties!.Environment.Variables.MANTLE_REGIONS).toBe('ap-southeast-1')
+    expect(roleStatements(res, roleId).some((st) => st.Sid === 'CaptureMantle')).toBe(false)
+    const off = Object.values(res).find((r) => r.Type === 'AWS::Lambda::Function' && r.Properties?.FunctionName === 'llmar-catalog-refresh')!
+    expect(off.Properties!.Environment.Variables.MANTLE_REGIONS).toBeUndefined()
+  })
+
   it('IAM: read-only capture calls, catalog objects, config reads, ListBucket, invoke of the grant function only', () => {
     const k = (key: string) => `${BUCKET}/${key}`
     expect(roleStatements(res, roleId)).toEqual([
       { Sid: 'OwnLogs', Effect: 'Allow', Action: ['logs:CreateLogStream', 'logs:PutLogEvents'], Resource: expect.stringMatching(/^GETATT:CatalogRefreshLogs.*\.Arn:\*$/) },
       { Sid: 'Capture', Effect: 'Allow', Resource: '*', Action: ['pricing:GetProducts', 'bedrock:ListInferenceProfiles', 'bedrock:ListFoundationModels'] },
-      { Sid: 'CaptureMantle', Effect: 'Allow', Action: 'bedrock-mantle:ListModels', Resource: `arn:aws:bedrock-mantle:ap-southeast-1:${ACCOUNT}:project/default` },
       { Sid: 'CatalogWrite', Effect: 'Allow', Action: ['s3:GetObject', 's3:PutObject'], Resource: ['catalog/models.json', 'catalog/current.json',
         'catalog/versions/*', 'catalog/changes/*', 'catalog/snapshots/*', 'catalog/notices.json', 'catalog/deploy-inputs.json'].map(k) },
       { Sid: 'ConfigRead', Effect: 'Allow', Action: 's3:GetObject', Resource: [k('config/active.json'), k('config/baked.json')] },

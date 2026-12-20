@@ -4,6 +4,13 @@ import type { GrantTarget } from './grant.ts'
 export interface CatalogEnv {
   PREFIX?: string; ROLE_NAME?: string; REGION?: string; ACCOUNT_ID?: string; BASE_UNIVERSE?: string; PROPAGATION_DELAY_MS?: string
   CONFIG_BUCKET?: string; GRANT_FUNCTION?: string; UNCONFIRM_DELAY_MS?: string; DEPLOY_INPUTS?: string
+  /** Regions whose Mantle models catalog-refresh lists (comma list; today the deploy Region only). Absent: no Mantle listing. */
+  MANTLE_REGIONS?: string
+}
+
+/** MANTLE_REGIONS, validated (malformed entries are dropped). */
+export function mantleRegionsFromEnv(env: CatalogEnv): string[] {
+  return (env.MANTLE_REGIONS ?? '').split(',').map((r) => r.trim()).filter((r) => REGION_RE.test(r))
 }
 
 const PREFIX_RE = /^[a-z][a-z0-9-]{0,30}$/

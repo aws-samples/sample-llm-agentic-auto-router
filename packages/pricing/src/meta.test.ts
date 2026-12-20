@@ -48,7 +48,7 @@ describe('seedModelsFile (v1 → v2)', () => {
       expect(Object.values(m.fieldSources).every((s) => s === 'shipped')).toBe(true)
     }
     const haiku = f.models.find((m) => m.modelId === 'global.anthropic.claude-haiku-5-5')
-    expect(haiku?.fieldSources).toEqual(Object.fromEntries(META_FIELDS.filter((k) => k !== 'modelCardPrice' && k !== 'serviceTier').map((k) => [k, 'shipped'])))
+    expect(haiku?.fieldSources).toEqual(Object.fromEntries(META_FIELDS.filter((k) => k !== 'modelCardPrice' && k !== 'serviceTier' && k !== 'pathPrefix').map((k) => [k, 'shipped'])))
     const k3 = f.models.find((m) => m.modelId === 'global.moonshotai.kimi-k3')
     expect(k3).toMatchObject({ serviceTier: 'flex', fieldSources: { serviceTier: 'shipped' } })
     const sol = f.models.find((m) => m.modelId === 'global.openai.gpt-6.1-sol')
