@@ -49,19 +49,19 @@ The assignment of a caller to a sealed lane: everything that caller sends is ser
 _Avoid_: Lane rule, lane pin
 
 **Account**:
-An AWS account through which the built-in Bedrock provider is reached, with its own quota and its own cache domain. A model and its family are the same in every Account; an Account is not a separate provider.
+An AWS account in one Region through which the built-in Bedrock provider is reached, with its own quota and its own cache domain. Quotas and prompt caches are per account and Region, so the same AWS account in another Region is another Account. A model and its family are the same in every Account; an Account is not a separate provider.
 _Avoid_: Tenant, Bedrock provider (for one account), sub-account
 
 **Home account**:
-The account the deployment runs in. It is always an Account, cannot be removed, and offers every model of the deployment.
+The account the deployment runs in, in the deploy Region. It is always an Account, cannot be removed, and offers every model of the deployment.
 _Avoid_: Main account, primary account, default account
 
 **Account boundary**:
-The deployer's fixed set of organizations or accounts, plus a role-name prefix, that every Account must fall within. Admins choose Accounts only inside it. It is the Accounts' counterpart of the Egress boundary.
+The deployer's fixed set of organizations or accounts, Regions, and a role-name prefix, that every Account must fall within. Admins choose Accounts only inside it. It is the Accounts' counterpart of the Egress boundary.
 _Avoid_: Account allowlist, trusted accounts
 
 **Bedrock service**:
-Which of Bedrock's two inference services a model is called on: `runtime` or `mantle`. Every Account offers both. A model belongs to one Bedrock service, and a conversation never moves between them.
+Which of Bedrock's two inference services a model is called on: `runtime` or `mantle`. An Account can offer both. A model belongs to one Bedrock service, and a failing model never fails over to the other service.
 _Avoid_: Endpoint (for this distinction), engine, API (alone)
 
 **Account assignment**:

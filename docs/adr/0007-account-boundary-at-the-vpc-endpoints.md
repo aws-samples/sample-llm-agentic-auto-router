@@ -4,7 +4,7 @@ status: accepted
 
 # The Account boundary is fixed at deploy time and enforced at the VPC endpoints; admins manage Accounts in the console
 
-Extends ADR 0002 to Bedrock Accounts. Admins add, edit and disable Accounts in the console: a code name, the role ARN to assume, its ExternalId, whether it is enabled, its weight, and the models it serves. Accounts are a section of the configuration document, so they activate, roll back and are audited with the pools that use them. Which accounts may be reached at all is the deployer's decision. The deployment declares an **Account boundary**: allowed Organization IDs (or account IDs) plus a role-name prefix. The boundary is enforced in three places that do not depend on the console:
+Extends ADR 0002 to Bedrock Accounts. Admins add, edit and disable Accounts in the console: a code name, the role ARN to assume, its ExternalId, whether it is enabled, its weight, and the models it serves. Accounts are a section of the configuration document, so they activate, roll back and are audited with the pools that use them. Which accounts may be reached at all is the deployer's decision. The deployment declares an **Account boundary**: allowed Organization IDs (or account IDs), allowed Regions, and a role-name prefix. The boundary is enforced in three places that do not depend on the console:
 
 - the router task role may call `sts:AssumeRole` only on roles whose name starts with the prefix, and its permissions boundary matches;
 - the bedrock-runtime VPC endpoint policy admits only the task role and sessions of roles that match the prefix, in an allowed Organization or account;
@@ -21,5 +21,6 @@ An Account outside the boundary is refused when the configuration is validated. 
 ## Consequences
 
 - The router reaches Bedrock only through VPC endpoints: new `sts` and `bedrock-mantle` interface endpoints, and no NAT for Bedrock.
+- An Account in another Region is reached privately as well (amended 2026-12-20, owner decision), in this order of preference: an interface endpoint in the router VPC for that Region's service (cross-Region PrivateLink), when AWS offers it for the service; otherwise a small VPC in that Region with the service's interface endpoint, reached over inter-Region peering or Transit Gateway, with a Route 53 private hosted zone for the service's real host name. On 2026-12-20, cross-Region PrivateLink from us-west-2 lists `com.amazonaws.us-east-1.bedrock-runtime` but not `bedrock-mantle`, so Mantle in another Region takes the second path. NAT or the provider egress route is the last resort and needs the owner's approval. The endpoint policies there apply the same Account boundary.
 - An Account's owner deploys a role that trusts the Home account's router task role with an ExternalId; the project ships a template and an onboarding checklist for it.
 - Inference charges land in the Account that served the call; endpoint hourly and data charges stay in the Home account.
