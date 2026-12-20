@@ -152,6 +152,8 @@ export function fakeCapture(snapshot: CatalogSnapshot): FakeCapture {
       return f.snapshot.foundationModels.map((m) => ({ modelId: m.modelId, inferenceTypesSupported: [...m.inferenceTypesSupported],
         ...(m.modelName ? { modelName: m.modelName } : {}), ...(m.lifecycle ? { modelLifecycle: { ...m.lifecycle } } : {}) }))
     },
+    // A snapshot with a Mantle listing: the current snapshot's ids (a test edits f.snapshot.mantleModelIds).
+    ...(snapshot.mantleModelIds ? { async listMantleModels() { return [...(f.snapshot.mantleModelIds ?? [])] } } : {}),
   }
   return f
 }

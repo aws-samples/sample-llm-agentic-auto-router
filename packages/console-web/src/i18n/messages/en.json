@@ -1230,6 +1230,7 @@
   "models.filter.family": "Family",
   "models.filter.scope": "Scope",
 
+  "models.service.mantle": "bedrock-mantle ({prefix})",
   "models.col.model": "Model",
   "models.col.state": "State",
   "models.col.tier": "Tier",

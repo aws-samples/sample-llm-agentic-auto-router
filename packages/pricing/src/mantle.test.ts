@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { buildCatalog, isOffered, usageKey, type IdsSnapshot, type PriceListSnapshot } from './build.ts'
 import { findModel, loadCatalog, serviceOf, validateCatalog } from './catalog.ts'
 import { captureSnapshot, mergeSnapshots, validateSnapshot, type CaptureClients, type CatalogSnapshot } from './capture.ts'
-import { discover, mantleCandidates } from './discover.ts'
+import { addModel, discover, mantleCandidates } from './discover.ts'
 import { CatalogError } from './errors.ts'
 import { editModel, seedModelsFile, shippedModelsFile, toModelMeta, validateModelsFile, type ModelsFileV2, type StoredModel } from './meta.ts'
 import { familyDefaults, type FamilyDefaults } from './templates.ts'
@@ -135,6 +135,21 @@ describe('discovery', () => {
     expect(get(forced.file, 'openai.gpt-6-astra').missedRefreshes).toBe(1)
   })
 
+  it('a Mantle loss never trips the runtime listing guard (review S2)', () => {
+    const first = discover(seeded(), usw2(), NOW).file
+    const confirmed = { ...first, models: first.models.map((m) => (m.modelId === 'openai.gpt-6-astra' ? { ...m, state: 'confirmed' as const } : m)) }
+    // Only Mantle models of the file are confirmed beyond the shipped ones; dropping all of them is a Mantle matter.
+    const r = discover(confirmed, usw2(['xai.grok-4.3']), NOW, { previous: usw2() })
+    expect(r.listingIncomplete).toBeUndefined()
+    expect(r.mantleListingIncomplete).toBeDefined()
+  })
+
+  it('an admin can add a Mantle id of the listing whose provider has no family rule (review N1)', () => {
+    const r = addModel(seeded(), usw2(), 'xai.grok-4.3', NOW)
+    expect(r.file.models.find((m) => m.modelId === 'xai.grok-4.3')).toMatchObject({ service: 'mantle', pathPrefix: '/v1', state: 'unclassified' })
+    expect(() => addModel(seeded(), usw2(), 'xai.grok-9', NOW)).toThrow(/not offered/)
+  })
+
   it('skips LEGACY Mantle ids, as runtime discovery does', () => {
     const s = usw2()
     s.foundationModels.find((f) => f.modelId === 'openai.gpt-6-astra')!.lifecycle = { status: 'LEGACY' }
@@ -171,6 +186,7 @@ describe('capture', () => {
     expect(validateSnapshot(ok).mantleModelIds).toEqual(['openai.gpt-6-astra'])
     const failed = await captureSnapshot(clients(async () => { throw new Error('403') }), { region: 'us-west-2', skuNames: [] })
     expect(failed.mantleModelIds).toBeUndefined()
+    expect(failed.mantleListingError).toBe('403') // logged by catalog-refresh (review N3)
     expect((await captureSnapshot(clients(), { region: 'us-west-2', skuNames: [] })).mantleModelIds).toBeUndefined()
     expect(() => validateSnapshot({ ...ok, mantleModelIds: [1] })).toThrow('mantleModelIds')
   })

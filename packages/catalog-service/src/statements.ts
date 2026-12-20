@@ -85,15 +85,16 @@ export function mantleStatement(ids: readonly string[], region: string, account:
 
 /**
  * The Bedrock part of the router task role's permissions boundary: every resource shape invokeStatements and
- * responsesProjectStatement and mantleStatement can produce, and nothing else. No conditions: the identity policies carry them.
+ * responsesProjectStatement and (with `mantle`) mantleStatement can produce, and nothing else. No conditions: the identity policies carry them.
  * The foundation-model ARN without a Region is listed on its own (not left to `*` matching an empty segment).
  */
 export interface BoundaryStatement { sid: string; actions: readonly string[]; resources: string[] }
-export function boundaryBedrockStatements(region: string, account: string): BoundaryStatement[] {
+export function boundaryBedrockStatements(region: string, account: string, opts: { mantle?: boolean } = {}): BoundaryStatement[] {
   return [
     { sid: 'BedrockInvoke', actions: INVOKE_ACTIONS, resources: [`arn:aws:bedrock:${region}:${account}:inference-profile/*`,
       'arn:aws:bedrock:*::foundation-model/*', 'arn:aws:bedrock:::foundation-model/*'] },
     { sid: 'BedrockResponsesProject', actions: PROJECT_ACTIONS, resources: [`arn:aws:bedrock:${region}:${account}:project/*`] },
-    { sid: 'BedrockMantleInference', actions: MANTLE_ACTIONS, resources: [mantleProjectArn(region, account)] },
+    // Only for a deployment with the Mantle service (-c mantle=on): without it the boundary allows no Mantle inference.
+    ...(opts.mantle ? [{ sid: 'BedrockMantleInference', actions: MANTLE_ACTIONS, resources: [mantleProjectArn(region, account)] }] : []),
   ]
 }

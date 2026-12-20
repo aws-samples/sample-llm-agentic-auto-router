@@ -4,7 +4,7 @@
 import {
   buildFromStore, canonicalJson, CATALOG_PREFIX, captureSnapshot, catalogKeys, catalogRegions, compareCatalogVersions, contentHash, diffCatalogs, discover, nextPointerVersion, nextVersion,
   publishPointer, readModelsFile, seedModelsFile, shippedModelsFile, structuralGuards, validateCatalog, validatePointer, validateSnapshot,
-  type CaptureClients, type CatalogDiff, type CatalogPointer, type CatalogSnapshot, type ChangeLog, type ModelsFileV2, type Notice,
+  type CaptureClients, type ListingIncomplete, type CatalogDiff, type CatalogPointer, type CatalogSnapshot, type ChangeLog, type ModelsFileV2, type Notice,
   loadCatalog, type NoticesObject, type PriceCatalog, type RefreshMode, type RefreshOutcome,
 } from '@auto-router/pricing'
 import { bakedGuarded, CONFIG_OBJECTS, guardedModels, unionGuarded } from './config-models.ts'
@@ -69,7 +69,7 @@ export interface RefreshResult {
    * The Mantle listing (bedrock-mantle GET /v1/models): `listed` false when it failed (Mantle models then keep their
    * state), the number of ids it listed, and the ids refused because bedrock-runtime uses them too.
    */
-  mantle?: { listed: boolean; models: number; clashes: string[] }
+  mantle?: { listed: boolean; models: number; clashes: string[]; error?: string; incomplete?: ListingIncomplete }
 }
 
 /** catalog/deploy-inputs.json: deploy inputs (DEPLOY_INPUTS hashes) whose deploy-time refresh passed, newest first. */
@@ -188,7 +188,10 @@ export async function runRefresh(deps: RefreshDeps, input: RefreshInput): Promis
 
   const floor = bundledVersion(region)
   const attemptedVersion = nextPublishVersion(current?.pointer, today, floor)
-  const build = (version: string) => buildFromStore(file, snapshot, { version, asOf: at })
+  // An untrusted Mantle listing (much shorter than the last one) changes nothing about Mantle models in the catalog
+  // either: the build sees no Mantle listing, so every recorded Mantle model counts as offered.
+  const buildSnapshot = found.mantleListingIncomplete ? { ...snapshot, mantleModelIds: undefined } : snapshot
+  const build = (version: string) => buildFromStore(file, buildSnapshot, { version, asOf: at })
   let next = build(attemptedVersion)
   const guards = structuralGuards({
     ...(current ? { prev: current.catalog } : {}), next, policyModels: guarded, file,
@@ -282,6 +285,7 @@ export async function runRefresh(deps: RefreshDeps, input: RefreshInput): Promis
     outcome, mode: input.mode, ...(version ? { version } : {}), attemptedVersion,
     counts: { models: file.models.length, catalogModels: next.models.length, changes: found.changes.length, notices: notices.length },
     notices, changes: found.changes.map((c) => ({ kind: c.kind, modelId: c.modelId })), ...(deploy ? { deploy } : {}),
-    ...(deps.capture.listMantleModels ? { mantle: { listed: snapshot.mantleModelIds !== undefined, models: snapshot.mantleModelIds?.length ?? 0, clashes: found.mantleClashes ?? [] } } : {}),
+    ...(deps.capture.listMantleModels ? { mantle: { listed: snapshot.mantleModelIds !== undefined, models: snapshot.mantleModelIds?.length ?? 0, clashes: found.mantleClashes ?? [],
+      ...(snapshot.mantleListingError ? { error: snapshot.mantleListingError } : {}), ...(found.mantleListingIncomplete ? { incomplete: found.mantleListingIncomplete } : {}) } } : {}),
   }
 }

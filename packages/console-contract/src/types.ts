@@ -894,6 +894,9 @@ export interface CatalogModelView {
   price?: { input: number; output: number }
   /** The Bedrock service tier the router asks for on OpenAI-compatible APIs when the client sends none (absent = default). */
   serviceTier?: ServiceTierView
+  /** The Bedrock service the model is called on: 'mantle' (absent = runtime), and a Mantle model's route prefix. */
+  service?: 'runtime' | 'mantle'
+  pathPrefix?: '/v1' | '/openai/v1'
 }
 
 export interface ConfigState {
@@ -1234,6 +1237,9 @@ export interface StoredModelView {
   modelCardPrice?: { price: UsdPerMTokView; longContext?: UsdPerMTokView; tierPrices?: TierPricesView }
   /** The service tier the router asks for when the client sends none (absent = default); a tracked field. */
   serviceTier?: ServiceTierView
+  /** The Bedrock service: 'mantle' (absent = runtime); a Mantle model's route prefix (admin-editable, tracked). */
+  service?: 'runtime' | 'mantle'
+  pathPrefix?: '/v1' | '/openai/v1'
   /** Per META_FIELDS entry ('family', 'tier', 'cache.minTokens', 'serviceTier', …). */
   fieldSources: Record<string, FieldSourceView>
   displayName?: string

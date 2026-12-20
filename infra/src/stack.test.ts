@@ -275,6 +275,10 @@ describe('llmar-mvp stack', () => {
       Effect: 'Allow', Action: 'bedrock-mantle:CreateInference', Resource: '*', Principal: { AWS: { 'Fn::GetAtt': [expect.stringMatching(/^TaskRole/), 'Arn'] } },
     }])
     // The shipped universe has no Mantle model: no Mantle grant on the role until one is confirmed (dynamic grant).
+    // The permissions boundary allows Mantle inference only with -c mantle=on (review S5).
+    const boundaryOf = (r: typeof resources) => JSON.stringify(Object.values(r).find((x) => x.Type === 'AWS::IAM::ManagedPolicy' && x.Properties?.ManagedPolicyName === 'llmar-router-boundary')?.Properties?.PolicyDocument)
+    expect(boundaryOf(resources)).not.toContain('bedrock-mantle')
+    expect(boundaryOf(res)).toContain('bedrock-mantle:CreateInference')
     const taskPolicies = ofType('AWS::IAM::Policy').filter(([, r]) => JSON.stringify(r.Properties?.Roles ?? []).includes('TaskRole'))
     expect(taskPolicies.length).toBeGreaterThan(0)
     expect(JSON.stringify(taskPolicies.map(([, r]) => r.Properties?.PolicyDocument))).not.toContain('bedrock-mantle')

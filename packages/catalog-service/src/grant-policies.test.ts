@@ -52,7 +52,7 @@ describe('dynamic policy documents', () => {
   })
 
   it('every resource of a generated document is inside the router boundary', () => {
-    const boundary = boundaryBedrockStatements(R, ACCT)
+    const boundary = boundaryBedrockStatements(R, ACCT, { mantle: true })
     const doc = policyDocument([resp, geo, local, mantle, ...many(5)], R, ACCT)
     for (const s of doc.Statement) for (const a of s.Action) for (const r of s.Resource) {
       expect(boundary.some((b) => b.actions.includes(a) && b.resources.some((p) => glob2re(p).test(r))), `${a} ${r}`).toBe(true)

@@ -1230,6 +1230,7 @@
   "models.filter.family": "系列",
   "models.filter.scope": "范围",
 
+  "models.service.mantle": "bedrock-mantle（{prefix}）",
   "models.col.model": "模型",
   "models.col.state": "状态",
   "models.col.tier": "档位",

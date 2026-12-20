@@ -3,8 +3,9 @@
 // unchanged; profile rotation never crosses services; ROUTER_MANTLE_URL only admits bedrock-mantle or loopback.
 import { afterEach, describe, expect, it } from 'vitest'
 import { validatePolicy } from '@auto-router/core'
-import { costOf, findModel, loadCatalog, normalizeUsage, type Dialect, type ModelPrice, type PriceCatalog } from '@auto-router/pricing'
+import { costOf, createStreamUsageAccumulator, findModel, loadCatalog, normalizeUsage, parseSse, type Dialect, type ModelPrice, type PriceCatalog } from '@auto-router/pricing'
 import { ConfigError, hasAssessorAdapter, loadConfig } from './config.ts'
+import { rotationTarget } from './failover.ts'
 import { COMPAT_USAGE, compatReply, hopHeaders, LUNA, startFakeBedrock, startFakeMantle, startRouter, waitForLogs } from './test-helpers.ts'
 
 const REGION = 'ap-northeast-1'
@@ -105,6 +106,34 @@ describe('Mantle models in the router', () => {
   })
 })
 
+describe('Mantle streams and profile rotation (review S6)', () => {
+  it.each(['openai-chat', 'openai-responses', 'anthropic-messages'] as Dialect[])('%s stream from bedrock-mantle: relayed as SSE, usage read from the stream and priced', async (dialect) => {
+    const { mantle, router, catalog } = await setup()
+    const model = dialect === 'anthropic-messages' ? HAIKU_M : ASTRA
+    const b = JSON.parse(body(dialect, model)) as Record<string, unknown>
+    const res = await post(router.url, PATHS[dialect], JSON.stringify({ ...b, stream: true, ...(dialect === 'openai-chat' ? { stream_options: { include_usage: true } } : {}) }), { 'x-session-id': `st-${dialect}` })
+    expect(res.headers.get('content-type')).toContain('text/event-stream')
+    const text = await res.text()
+    expect(res.status).toBe(200)
+    expect(mantle.requests[0]?.json.stream).toBe(true)
+    const acc = createStreamUsageAccumulator(dialect)
+    for (const e of parseSse(text)) acc.push(e)
+    await waitForLogs(router, 1)
+    const log = router.logs[0]!
+    expect(log).toMatchObject({ status: 200, stream: true, bedrockService: 'mantle', usage: { promptTokens: COMPAT_USAGE.prompt } })
+    expect((log.costUsd as { total: number }).total).toBeCloseTo(costOf(acc.result()!, findModel(catalog, model)!).total, 12)
+  })
+
+  it('a runtime model never rotates to a Mantle model, even if a failover list named one', () => {
+    const c = mantleCatalog()
+    const entry = (id: string) => findModel(c, id)
+    const universe = new Set(['global.openai.gpt-6-astra', ASTRA, 'jp.openai.gpt-6-astra'])
+    expect(rotationTarget([ASTRA, 'jp.openai.gpt-6-astra'], 'global.openai.gpt-6-astra', universe, entry)).toBe('jp.openai.gpt-6-astra')
+    expect(rotationTarget([ASTRA], 'global.openai.gpt-6-astra', universe, entry)).toBeUndefined()
+    expect(rotationTarget(['global.openai.gpt-6-astra'], ASTRA, universe, entry)).toBeUndefined()
+  })
+})
+
 describe('the assessor', () => {
   it('has no adapter for a Mantle model (it calls bedrock-runtime only)', () => {
     const c = mantleCatalog()
@@ -124,7 +153,8 @@ describe('ROUTER_MANTLE_URL', () => {
     expect(loadConfig(env({})).mantleUpstream?.href).toBe('https://bedrock-mantle.us-west-2.api.aws/')
     expect(loadConfig(env({ ROUTER_MANTLE_URL: 'http://127.0.0.1:9' })).mantleUpstream?.href).toBe('http://127.0.0.1:9/')
     expect(loadConfig(env({ ROUTER_MANTLE_URL: 'https://bedrock-mantle-fips.us-west-2.api.aws' })).mantleUpstream?.host).toBe('bedrock-mantle-fips.us-west-2.api.aws')
-    for (const bad of ['https://evil.example', 'http://bedrock-mantle.us-west-2.api.aws', 'https://bedrock-mantle.us-west-2.api.aws.evil.io', 'nope']) {
+    for (const bad of ['https://evil.example', 'http://bedrock-mantle.us-west-2.api.aws', 'https://bedrock-mantle.us-west-2.api.aws.evil.io', 'nope',
+      'https://bedrock-mantle.us-east-1.api.aws']) { // another Region than ROUTER_REGION (review N4)
       expect(issues({ ROUTER_MANTLE_URL: bad }).some((i) => i.startsWith('ROUTER_MANTLE_URL')), bad).toBe(true)
     }
   })

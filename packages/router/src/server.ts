@@ -13,7 +13,7 @@ import { betaVeto, parseBetas, type BetaTable } from './beta.ts'
 import { chatTokenLimit, chatToolsReasoning, sanitizeMetadata, serviceTierFor, stripBetas } from './bedrock-compat.ts'
 import { BodyError, dropArrayItems, readBody, spliceTopLevel, topLevelMembers } from './body.ts'
 import { mantleUrl, type RouterConfig } from './config.ts'
-import { failoverTargets, jitterMs } from './failover.ts'
+import { failoverTargets, jitterMs, rotationTarget } from './failover.ts'
 import { forward, upstreamHeaders, type Signer } from './forward.ts'
 import { applyBodyHints, coreHeaders } from './hints.ts'
 import { principalKey, type IdentityGate, type IdentityMode } from './identity.ts'
@@ -681,9 +681,7 @@ export function createRouter(deps: RouterDeps): Router {
     // Profiles are a Bedrock notion: no rotation from or to a registry model (core's sibling failover covers them).
     if (bedrock && failed(up) && rotatable(up) && !abort.signal.aborted && !deadline.signal.aborted && !chainLocked) {
       // ... and never between the Bedrock services (runtime vs mantle; the policy check refuses such a list too).
-      const service = serviceOf(entryOf(catalog, decision.model))
-      const to = failoverTargets(gen.policy, route.dialect, decision.model, decision.lane?.name)
-        .find((m) => universe.has(m) && providerOf(m) === BEDROCK_PROVIDER && serviceOf(entryOf(catalog, m)) === service)
+      const to = rotationTarget(failoverTargets(gen.policy, route.dialect, decision.model, decision.lane?.name), decision.model, universe, (id) => entryOf(catalog, id))
       if (to) {
         const status = up instanceof Response ? up.status : up.network
         if (up instanceof Response) await up.body?.cancel().catch(() => undefined)

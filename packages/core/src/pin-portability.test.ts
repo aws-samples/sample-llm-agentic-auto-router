@@ -87,3 +87,32 @@ describe('pins across providers', () => {
     expect((await h.step(R, body([user('q2')], SOL, { previous_response_id: 'resp_1' }), HDR, { at: T0 + 20 * SEC })).decision.model).toBe(SOL)
   })
 })
+
+describe('pins across Bedrock services (runtime → mantle)', () => {
+  // Same provider (bedrock), other Bedrock service: provider state does not carry over either.
+  const M_SONNET = 'anthropic.claude-sonnet-5-5'
+  const M_LUNA = 'openai.gpt-6-luna'
+  const mantle = (id: string, from: string) => ({ ...structuredClone(priceOf(from)), modelId: id, endpointScope: 'in-region' as const, service: 'mantle' as const, pathPrefix: '/v1' as const })
+  const mc = { ...fixtureCatalog, version: `${fixtureCatalog.version}+m1`, models: [...fixtureCatalog.models, mantle(M_SONNET, SONNET), mantle(M_LUNA, LUNA)] }
+  const mh = () => new Harness(testPolicy(), { catalog: mc })
+
+  it('encrypted reasoning is stripped on a pin to a Mantle model', async () => {
+    const h = mh()
+    const items = await onLuna(h)
+    const moved = await h.step(R, body(items, M_LUNA), HDR, { at: T0 + 10 * SEC })
+    expect(moved.decision).toMatchObject({ action: 'pin', model: M_LUNA, strip: { tag: 'openai-encrypted-reasoning', keys: [reasoningKey(reasoning('r1').encrypted_content)] } })
+  })
+
+  it('thinking signatures and a previous_response_id chain are refused: pin-not-portable', async () => {
+    const h = mh()
+    const conv = new Conversation().push(userText('q1'))
+    expect((await h.cc(conv.body())).decision.model).toBe(SONNET)
+    conv.push(assistantThinking('answer'), userText('q2'))
+    const err = await h.cc({ ...conv.body(), model: M_SONNET }, {}, { at: T0 + 10 * SEC }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ code: 'pin-not-portable', tags: ['anthropic-thinking-signature'] })
+    const h2 = mh()
+    await h2.step(R, body([user('q1')], 'auto'), { ...HDR, 'x-router-tier': 'fast' }, { responseId: 'resp_1' })
+    const chain = await h2.step(R, body([user('q2')], M_LUNA, { previous_response_id: 'resp_1' }), HDR, { at: T0 + 10 * SEC }).catch((e: unknown) => e)
+    expect(chain).toMatchObject({ code: 'pin-not-portable', tags: ['previous-response-id'] })
+  })
+})

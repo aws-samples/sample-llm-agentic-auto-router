@@ -2,12 +2,13 @@
 // sync of a confirmed Mantle model (bedrock-mantle:CreateInference on the default project, by model).
 import { createServer, type IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { catalogKeys, loadCatalog, publishPointer, seedModelsFile, shippedModelsFile, type PriceCatalog } from '@auto-router/pricing'
+import { catalogKeys, loadCatalog, publishPointer, readModelsFile, seedModelsFile, setModelState, shippedModelsFile, type PriceCatalog } from '@auto-router/pricing'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { listMantleModels, mantleEndpoint } from './capture-sdk.ts'
 import { configFromEnv } from './grant-handler.ts'
 import { desiredModels, syncFromStore } from './grant-sync.ts'
-import { FakeIam, MemoryStore, stepClock } from './test-helpers.ts'
+import { runRefresh, type RefreshDeps } from './refresh.ts'
+import { committedSnapshot, fakeCapture, FakeIam, MemoryStore, stepClock } from './test-helpers.ts'
 
 const ACCT = '1'.repeat(12)
 const REGION = 'us-west-2'
@@ -83,5 +84,31 @@ describe('grant sync of a Mantle model', () => {
       Resource: [`arn:aws:bedrock-mantle:${REGION}:${ACCT}:project/default`], Condition: { StringEquals: { 'bedrock-mantle:Model': ['openai.gpt-6-astra'] } } }])
     expect(store.json(catalogKeys.universe).models).toEqual([expect.objectContaining({ modelId: 'openai.gpt-6-astra',
       arns: [`arn:aws:bedrock-mantle:${REGION}:${ACCT}:project/default`] })])
+  })
+})
+
+describe('refresh with a Mantle listing', () => {
+  it('a much shorter Mantle listing changes nothing in the published catalog (review S1)', async () => {
+    const snap = committedSnapshot(REGION)
+    const astra = snap.foundationModels.find((f) => f.modelId === 'openai.gpt-6-astra')
+    if (astra) astra.modelName = 'GPT-6 Astra'
+    snap.mantleModelIds = ['openai.gpt-6-astra']
+    const store = new MemoryStore()
+    store.setJson('config/baked.json', { schemaVersion: 1, version: '0-baked.test', seq: 0, policy: {}, access: { groups: {} } })
+    const capture = fakeCapture(snap)
+    const deps: RefreshDeps = { store, capture, region: REGION, now: stepClock(), sleep: async () => {}, random: () => 0 }
+    await runRefresh(deps, { mode: 'manual' })
+    const file = readModelsFile(store.json(catalogKeys.models))
+    expect(file.models.find((m) => m.modelId === 'openai.gpt-6-astra')).toMatchObject({ state: 'pending', service: 'mantle' })
+    store.setJson(catalogKeys.models, setModelState(file, 'openai.gpt-6-astra', 'confirmed', NOW, 'admin'))
+    const published = await runRefresh(deps, { mode: 'manual' })
+    expect(published.outcome).toBe('published')
+    const inCatalog = () => (store.json(store.json(catalogKeys.current).key) as PriceCatalog).models.some((m) => m.modelId === 'openai.gpt-6-astra')
+    expect(inCatalog()).toBe(true)
+    capture.snapshot.mantleModelIds = ['xai.grok-4.3']
+    const short = await runRefresh(deps, { mode: 'manual' })
+    expect(short.mantle).toMatchObject({ listed: true, incomplete: { missing: ['openai.gpt-6-astra'] } })
+    expect(inCatalog()).toBe(true)
+    expect(readModelsFile(store.json(catalogKeys.models)).models.find((m) => m.modelId === 'openai.gpt-6-astra')).toMatchObject({ state: 'confirmed' })
   })
 })

@@ -527,7 +527,7 @@ export class RouterStack extends Stack {
       managedPolicyName: n('router-boundary'),
       description: 'llm-auto-router task role permissions boundary: Bedrock invoke and config reads only',
       statements: [
-        ...boundaryBedrockStatements(cfg.region, Aws.ACCOUNT_ID).map((b) => new iam.PolicyStatement({ sid: b.sid, actions: [...b.actions], resources: b.resources })),
+        ...boundaryBedrockStatements(cfg.region, Aws.ACCOUNT_ID, { mantle: cfg.mantle }).map((b) => new iam.PolicyStatement({ sid: b.sid, actions: [...b.actions], resources: b.resources })),
         new iam.PolicyStatement({ sid: 'ConfigRead', actions: ['s3:GetObject'],
           resources: [configBucket.arnForObjects(CONFIG_KEYS.document), configBucket.arnForObjects(`${CONFIG_KEYS.identityPrefix}*`)] }),
         new iam.PolicyStatement({ sid: 'ConfigList', actions: ['s3:ListBucket'], resources: [configBucket.bucketArn] }),

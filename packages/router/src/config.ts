@@ -211,9 +211,10 @@ export function loadConfig(env: NodeJS.ProcessEnv, readFile: (p: string) => stri
       const u = new URL(env.ROUTER_MANTLE_URL)
       // The same rule as ROUTER_UPSTREAM_URL: signed requests go to bedrock-mantle or to loopback only.
       const host = u.hostname.replace(/^\[|\]$/g, '')
-      const mantle = MANTLE_HOST.test(host)
+      // ... in ROUTER_REGION: the Mantle signer signs for that Region.
+      const mantle = MANTLE_HOST.test(host) && (host === `bedrock-mantle.${region}.api.aws` || host === `bedrock-mantle-fips.${region}.api.aws`)
       if ((u.protocol === 'https:' && (mantle || LOOPBACK.has(host))) || (u.protocol === 'http:' && LOOPBACK.has(host))) mantleUpstream = u
-      else issues.push('ROUTER_MANTLE_URL: https to bedrock-mantle.<region>.api.aws, or a loopback host (tests)')
+      else issues.push('ROUTER_MANTLE_URL: https to bedrock-mantle.<ROUTER_REGION>.api.aws, or a loopback host (tests)')
     } catch { issues.push('ROUTER_MANTLE_URL: URL required') }
   }
 

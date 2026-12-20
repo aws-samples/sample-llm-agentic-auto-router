@@ -85,7 +85,8 @@ export function discover(file: ModelsFileV2, snapshot: CatalogSnapshot, now: str
   const changes: ModelChange[] = []
   const listed = new Set([...file.models.map((m) => m.modelId), ...(file.excluded ?? []).map((e) => e.modelId)])
   const isLegacy = (id: string) => fms.get(lineOf(id).baseId)?.lifecycle?.status === 'LEGACY'
-  const suspicious = o.previous ? checkListing(file, splitSnapshot(o.previous).ids, ids, o.incompleteRatio ?? 0.2) : undefined
+  // The runtime guard counts runtime models only: a Mantle loss never freezes runtime changes (Mantle has its own guard).
+  const suspicious = o.previous ? checkListing({ ...file, models: file.models.filter((m) => m.service !== 'mantle') }, splitSnapshot(o.previous).ids, ids, o.incompleteRatio ?? 0.2) : undefined
   const accepted = suspicious !== undefined && o.acceptIncomplete === true
   const listingIncomplete = accepted ? undefined : suspicious
   const trustListing = listingIncomplete === undefined
@@ -203,11 +204,15 @@ export function addModel(file: ModelsFileV2, snapshot: CatalogSnapshot, modelId:
   const line = lineOf(modelId)
   if (file.models.some((m) => m.modelId === modelId)) throw new CatalogError(`${modelId} is already in the models file`)
   if ((file.excluded ?? []).some((e) => e.modelId === modelId)) throw new CatalogError(`${modelId} is a curated exclusion (models file 'excluded')`)
-  if (!isOffered({ modelId, endpointScope: line.scope }, splitSnapshot(snapshot).ids)) {
-    throw new CatalogError(`${modelId} is not offered in ${snapshot.region} (no ${line.scope === 'in-region' ? 'on-demand foundation model' : 'inference profile'} in the snapshot)`)
+  const runtimeOffered = isOffered({ modelId, endpointScope: line.scope }, splitSnapshot(snapshot).ids)
+  // A Mantle id (in the Mantle listing, not a bedrock-runtime id): added as a Mantle model, whatever its provider.
+  const mantle = !runtimeOffered && line.scope === 'in-region' && (snapshot.mantleModelIds ?? []).includes(modelId)
+    && !file.models.some((m) => m.modelId === modelId)
+  if (!runtimeOffered && !mantle) {
+    throw new CatalogError(`${modelId} is not offered in ${snapshot.region} (no ${line.scope === 'in-region' ? 'on-demand foundation model or Mantle model' : 'inference profile'} in the snapshot)`)
   }
   const fm = snapshot.foundationModels.find((f) => f.modelId === line.baseId)
-  const t = templateFor(modelId, file, now, defaults)
+  const t = templateFor(modelId, file, now, defaults, mantle ? 'mantle' : 'runtime')
   const m = applyApiFields(t.model, snapshot, fm, t.rule, t.schemeHint)
   const change: ModelChange = {
     kind: 'added', modelId, state: m.state, ...(m.stateReason ? { stateReason: m.stateReason } : {}),

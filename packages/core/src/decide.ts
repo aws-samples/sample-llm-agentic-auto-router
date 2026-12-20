@@ -521,6 +521,15 @@ function providerOfModel(ctx: DecideContext, model: string): string {
 }
 
 /**
+ * Where a model's provider state lives: its provider, and for Bedrock its Bedrock service (runtime, mantle). A pin
+ * between two of these crosses: thinking signatures, encrypted reasoning and a response chain do not carry over.
+ */
+function stateDomainOf(ctx: DecideContext, model: string): string {
+  const p = providerOfModel(ctx, model)
+  return p === 'bedrock' ? `bedrock/${ctx.catalog.get(model)?.service ?? 'runtime'}` : p
+}
+
+/**
  * A pin across providers (11-28 external providers): a pin may move a lineage anywhere, but conversation state never
  * crosses a provider. Same provider as the lineage's current model (or no current model): served as pinned. Another
  * provider: strippable state (STRIPPABLE_TAGS) is dropped like a strip-upgrade move, whatever policy.portability says
@@ -539,7 +548,7 @@ async function pinned(ctx: DecideContext, s: RequestSummary, d: Decision): Promi
   }
   if (d.lane === undefined) assertNotRetired(ctx.policy, state, s)
   const current = state?.current
-  const crosses = current !== undefined && providerOfModel(ctx, current) !== providerOfModel(ctx, d.model)
+  const crosses = current !== undefined && stateDomainOf(ctx, current) !== stateDomainOf(ctx, d.model)
   if (!crosses) {
     const kept = storedStrip(state)
     return kept ? { ...d, strip: kept } : d

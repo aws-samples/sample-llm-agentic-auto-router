@@ -47,7 +47,8 @@ describe('invokeStatements', () => {
   })
 
   it('the boundary: invoke on profiles, all foundation models and the project; nothing else', () => {
-    expect(boundaryBedrockStatements(R, ACCT)).toEqual([
+    expect(boundaryBedrockStatements(R, ACCT).map((b) => b.sid)).toEqual(['BedrockInvoke', 'BedrockResponsesProject']) // no Mantle by default
+    expect(boundaryBedrockStatements(R, ACCT, { mantle: true })).toEqual([
       { sid: 'BedrockInvoke', actions: INVOKE_ACTIONS, resources: [`arn:aws:bedrock:${R}:${ACCT}:inference-profile/*`,
         'arn:aws:bedrock:*::foundation-model/*', 'arn:aws:bedrock:::foundation-model/*'] },
       { sid: 'BedrockResponsesProject', actions: PROJECT_ACTIONS, resources: [`arn:aws:bedrock:${R}:${ACCT}:project/*`] },

@@ -297,7 +297,8 @@ export async function configState(deps: Deps): Promise<ConfigState> {
     catalog: {
       ...catalogRef(deps),
       models: routingCatalog(deps).models.map((m) => ({ modelId: m.modelId, tier: m.tier as ConfigState['catalog']['models'][number]['tier'], dialects: [...m.dialects], contextWindow: m.contextWindow,
-        price: { input: m.price.input, output: m.price.output }, ...(m.serviceTier ? { serviceTier: m.serviceTier } : {}), ...(m.provider ? { provider: m.provider } : {}) })),
+        price: { input: m.price.input, output: m.price.output }, ...(m.serviceTier ? { serviceTier: m.serviceTier } : {}), ...(m.provider ? { provider: m.provider } : {}),
+        ...(m.service ? { service: m.service } : {}), ...(m.pathPrefix ? { pathPrefix: m.pathPrefix } : {}) })),
     },
     ...(deps.rules ? { rulesTranslator: { model: deps.rules.model } } : {}),
   }

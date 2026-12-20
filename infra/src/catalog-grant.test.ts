@@ -76,7 +76,6 @@ describe('router task role permissions boundary', () => {
       { Sid: 'BedrockInvoke', Effect: 'Allow', Action: ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'],
         Resource: [`arn:aws:bedrock:${R}:${ACCOUNT}:inference-profile/*`, 'arn:aws:bedrock:*::foundation-model/*', 'arn:aws:bedrock:::foundation-model/*'] },
       { Sid: 'BedrockResponsesProject', Effect: 'Allow', Action: 'bedrock:InvokeModel', Resource: `arn:aws:bedrock:${R}:${ACCOUNT}:project/*` },
-      { Sid: 'BedrockMantleInference', Effect: 'Allow', Action: 'bedrock-mantle:CreateInference', Resource: `arn:aws:bedrock-mantle:${R}:${ACCOUNT}:project/default` },
       { Sid: 'ConfigRead', Effect: 'Allow', Action: 's3:GetObject', Resource: [`${BUCKET}/config/active.json`, `${BUCKET}/identity/*`] },
       { Sid: 'ConfigList', Effect: 'Allow', Action: 's3:ListBucket', Resource: BUCKET },
       { Sid: 'CatalogRead', Effect: 'Allow', Action: 's3:GetObject', Resource: [`${BUCKET}/catalog/current.json`, `${BUCKET}/catalog/universe.json`, `${BUCKET}/catalog/versions/*`] },
@@ -105,7 +104,16 @@ describe('router task role permissions boundary', () => {
     catalog.models.push({ ...structuredClone(astra), modelId: 'openai.gpt-6-astra', endpointScope: 'in-region', service: 'mantle', pathPrefix: '/v1' })
     const file = join(testTempDir('mantle-catalog'), 'catalog.json')
     writeFileSync(file, JSON.stringify(catalog))
-    const { resources: res } = build(settingsFor(region, 'catalog', { catalogFile: file }))
+    // Without -c mantle=on the policy may not name it and the universe leaves it out (no grant without its endpoint).
+    const off = build(settingsFor(region, 'catalog', { catalogFile: file })).resources
+    expect(JSON.stringify(roleStatements(off, taskRoleId(off)))).not.toContain('bedrock-mantle')
+    expect(JSON.stringify(boundaryOf(off).statements)).not.toContain('bedrock-mantle')
+    const policyFile = join(testTempDir('mantle-policy'), 'policy.json')
+    writeFileSync(policyFile, JSON.stringify({ schemaVersion: 1, version: 'p', mode: 'observe',
+      pools: { 'openai-chat': { defaultTier: 'standard', models: [{ model: 'openai.gpt-6-astra', tier: 'frontier' }, { model: 'global.openai.gpt-6.1-sol', tier: 'standard' }] } },
+      observeDefaults: { 'openai-chat': 'global.openai.gpt-6.1-sol' } }))
+    expect(() => deployModels({ ...settingsFor(region, 'catalog', { catalogFile: file }), policyFile })).toThrow(/is a Mantle model; deploy with -c mantle=on/)
+    const { resources: res } = build(settingsFor(region, 'catalog', { catalogFile: file, mantle: 'on' }))
     const own = roleStatements(res, taskRoleId(res))
     const mantle = own.filter((st) => JSON.stringify(st).includes('openai.gpt-6-astra') && !JSON.stringify(st).includes('global.openai.gpt-6-astra'))
     expect(mantle).toEqual([{ Sid: 'RouterMantleInference', Effect: 'Allow', Action: 'bedrock-mantle:CreateInference',

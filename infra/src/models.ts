@@ -218,7 +218,14 @@ export function deployModels(s: Settings, read: (p: string) => string = (p) => r
     try { checkPolicyAgainstCatalog(policy, meta) } catch (e) { issues.push(`policy vs the shipped model metadata: ${(e as Error).message}`) }
   }
   if (issues.length || !policy) throw new SettingsError(issues)
+  // Mantle models need -c mantle=on (its endpoint, DNS entry and discovery): without it the policy may not name one, and
+  // allowedModelUniverse leaves them out (a catalogFile may list them), so no Mantle grant exists without the endpoint.
+  const mantleIds = new Set(meta.models.filter((m) => m.service === 'mantle').map((m) => m.modelId))
+  if (!s.mantle) {
+    for (const id of allowedModels(policy, meta)) if (mantleIds.has(id)) issues.push(`policy: '${id}' is a Mantle model; deploy with -c mantle=on (its interface endpoint) to use it`)
+  }
   const routerModels = modelUniverse(s.modelUniverse, policy, meta, regionModelIds(s.region, meta, file), issues).filter(isBedrock)
+    .filter((id) => s.mantle || !mantleIds.has(id))
   // The default-project grant covers every router model that can serve the Responses API, so a console policy may
   // put any of them in its openai-responses pool (with the policy file's universe this is that pool's models).
   const resp = policy.pools['openai-responses']
