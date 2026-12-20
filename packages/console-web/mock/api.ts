@@ -4,7 +4,7 @@
 // token's sub (another principal's ids → 404). Bound to 127.0.0.1 by server.ts.
 
 import type {
-  ActivateRequest, ApiErrorBody, AuditQuery, Baseline, BudgetsPatch, BudgetStatus, Cap, ClientPatch, ConfigDocument, ConfigSectionName, ConfigState, CreateClientRequest, DeploymentSettings, ReportedConfig, RouterMode, SettingSource,
+  AccountsSectionDoc, AccountsView, ActivateRequest, ApiErrorBody, AuditQuery, Baseline, BudgetsPatch, BudgetStatus, Cap, ClientPatch, ConfigDocument, ConfigSectionName, ConfigState, CreateClientRequest, DeploymentSettings, ReportedConfig, RouterMode, SettingSource,
   DeploymentInfo, Dialect, HealthRange, HealthReport, InviteRequest, LaneBinding, Member, MemberDetail, MemberPatch, PrincipalKey, Profile, RecordQuery, Role,
   SaveDraftRequest, SavingsQuery, Series, SettingsPatch, SetupInfo, StatusClass, Tier, UsageDimension, UsageQuery, ValidateRequest, TranslateRulesRequest, TranslateRulesResponse,
 } from '@auto-router/console-contract'
@@ -15,6 +15,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { filterRecords, savingsReport, scope, session, summaryOf, usageReport } from './aggregate.ts'
 import { CatalogHttpError, createCatalogRoutes, currentCatalog, effectiveUniverse } from './catalog.ts'
 import { configVersion, PREFIX, REGION, rng, type MockDb } from './data.ts'
+
+/** The mock deployment's Account boundary (ADR 0007): one other AWS account and us-east-1. Fake ids. */
+export const MOCK_HOME_ACCOUNT = '000000000000'
+export const MOCK_ACCOUNT_BOUNDARY = { accountIds: ['222222222222'], orgIds: [], rolePrefix: 'llmar-bedrock-', regions: ['us-east-1'] }
 import { CustomRuleQueryError, customRuleEvidence } from './custom-rules.ts'
 import { FamilyQueryError, familyRules } from './families.ts'
 import { MOCK_ACCOUNTS } from './idp.ts'
@@ -117,7 +121,8 @@ export function createApi(o: ApiOptions) {
   const providerCtx = () => ({ boundary: db.boundary, allowedArns: allowedArns(db.baked) })
   const validatorFor = (doc: unknown, c = cat()) => {
     const d = (typeof doc === 'object' && doc !== null ? doc : undefined) as ConfigDocument | undefined
-    return interimValidator({ catalog: routed(c, d), universe: routable(d), packs: db.packs.packs, providers: providerCtx() })
+    return interimValidator({ catalog: routed(c, d), universe: routable(d), packs: db.packs.packs, providers: providerCtx(),
+      accounts: { boundary: MOCK_ACCOUNT_BOUNDARY, homeAccountId: MOCK_HOME_ACCOUNT, deployRegion: REGION } })
   }
   const validator = { validate: (doc: unknown) => validatorFor(doc).validate(doc),
     effects: (prev: ConfigDocument, next: ConfigDocument) => validatorFor(next).effects(prev, next) }
@@ -738,6 +743,11 @@ export function createApi(o: ApiOptions) {
         }]
       }
       case 'admin.gateway': return [200, db.gateway]
+      case 'admin.accounts.get': {
+        const section = (inForce() as { accounts?: AccountsSectionDoc }).accounts
+        return [200, { boundary: MOCK_ACCOUNT_BOUNDARY, home: { code: 'home', accountId: MOCK_HOME_ACCOUNT, region: REGION, weight: section?.homeWeight ?? 100 },
+          accounts: section?.accounts ?? [], source: section ? 'document' : 'none' } satisfies AccountsView]
+      }
       case 'admin.providers.get': {
         const s = sectionFor(inForce(), db.baked)
         return [200, registryView(registryOf(s.section, s.version), { source: s.source, boundary: db.boundary, managedKeys: db.secretPrefix !== undefined })]

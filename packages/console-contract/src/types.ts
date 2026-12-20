@@ -94,7 +94,7 @@ export interface ValidationIssue {
   path: string
   /** Validator text, English, shown verbatim as "Router detail". */
   message: string
-  code?: 'schema' | 'catalog' | 'universe' | 'assessor' | 'access' | 'identity' | 'providers'
+  code?: 'schema' | 'catalog' | 'universe' | 'assessor' | 'access' | 'identity' | 'providers' | 'accounts'
   /** The validator's specific code (e.g. validateAssessorSettings 'pack-version-drift'). */
   rule?: string
 }
@@ -759,6 +759,41 @@ export interface ConfigDocument {
    * (providersFile) applies; `{ providers: [] }` = none. Pools may reference its models as `<id>/<upstreamModel>`.
    */
   providers?: ProvidersSectionDoc
+  /**
+   * Bedrock Accounts (ADR 0006, 0007): Accounts beside the implicit Home account (the deploy account in the deploy
+   * Region), and the Home account's weight. Absent = the Home account only, weight 100.
+   */
+  accounts?: AccountsSectionDoc
+}
+
+// ---------------------------------------------------------------------------------------------------- Bedrock accounts
+// Mirrors @auto-router/pricing BedrockAccount / AccountsSection (accountsIssues is the validator).
+
+export interface BedrockAccountDoc {
+  /** Short name shown in logs and metrics instead of the account id. */
+  code: string
+  accountId: string
+  region: string
+  /** The role the router assumes; absent for an Account in the Home AWS account (the task role signs). */
+  roleArn?: string
+  externalId?: string
+  enabled: boolean
+  weight: number
+  models: string[]
+}
+export interface AccountsSectionDoc { homeWeight?: number; accounts: BedrockAccountDoc[] }
+
+/** The deployment's Account boundary (a deploy decision, read-only in the console). */
+export interface AccountBoundaryView { accountIds: string[]; orgIds: string[]; rolePrefix: string; regions: string[] }
+
+/** GET /api/admin/accounts: the Accounts in force and what they are checked against. */
+export interface AccountsView {
+  boundary: AccountBoundaryView
+  /** The Home account: the deploy account in the deploy Region; it serves every catalog model its Region offers. */
+  home: { code: 'home'; accountId: string; region: string; weight: number }
+  accounts: BedrockAccountDoc[]
+  /** Where the section came from: the active document, or none (Home only). */
+  source: 'document' | 'none'
 }
 
 // ---------------------------------------------------------------------------------------------------- provider registry

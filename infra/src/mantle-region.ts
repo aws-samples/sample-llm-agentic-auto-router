@@ -1,0 +1,99 @@
+// The private path to bedrock-mantle in another Region (ADR 0007 as amended 2026-12-20): cross-Region PrivateLink does
+// not offer bedrock-mantle, so each Account Region (-c accountRegions) gets
+//   <prefix>-mantle-<region>  (in that Region): a small isolated VPC (-c accountRegionCidrs, never the router VPC's
+//       CIDR), a bedrock-mantle interface endpoint whose policy applies the Account boundary and whose security group
+//       admits only the router subnets on 443, inter-Region VPC peering to the router VPC, routes back to it, and a
+//       Route 53 private hosted zone for bedrock-mantle.<region>.api.aws associated with the router VPC (an alias
+//       record to the endpoint), so the router resolves the real host name to the endpoint's private addresses;
+//   <prefix>-mantle-link-<region>  (in the deploy Region): the router subnets' routes to that VPC over the peering.
+// No NAT and no internet route anywhere. Deploy order: router stack, then these two (they look up the router VPC by
+// its Name tag); destroy them before the router stack. The router stack already opens 443 from its SG to the CIDR and
+// allows the name in the nat-dns DNS Firewall list.
+import { Aws, CfnOutput, Fn, RemovalPolicy, Stack, Tags, aws_ec2 as ec2, aws_iam as iam, aws_logs as logs, aws_route53 as route53, type StackProps } from 'aws-cdk-lib'
+import type { Construct } from 'constructs'
+import { MANTLE_ACTIONS } from '@auto-router/catalog-service'
+import type { AccountBoundary } from '@auto-router/pricing'
+import { ROUTER_SUBNET_CIDRS, ROUTER_VPC_CIDR } from './settings.ts'
+import { accountEndpointStatements } from './stack.ts'
+
+export interface MantleRegionProps extends StackProps {
+  prefix: string
+  /** The deploy Region (the router VPC's). */
+  homeRegion: string
+  /** This stack's Region (an Account Region) and its VPC CIDR. */
+  region: string
+  cidr: string
+  boundary: AccountBoundary
+  tags: Record<string, string>
+}
+
+export const mantleHostOf = (region: string): string => `bedrock-mantle.${region}.api.aws`
+export const mantleRegionStackName = (prefix: string, region: string): string => `${prefix}-mantle-${region}`
+export const mantleLinkStackName = (prefix: string, region: string): string => `${prefix}-mantle-link-${region}`
+
+/** The router VPC, looked up by its Name tag (`<prefix>-vpc`) in the deploy Region. */
+const routerVpc = (scope: Construct, prefix: string, homeRegion: string): ec2.IVpc =>
+  ec2.Vpc.fromLookup(scope, 'RouterVpc', { vpcName: `${prefix}-vpc`, region: homeRegion, subnetGroupNameTag: 'aws-cdk:subnet-name' })
+
+export class MantleRegionStack extends Stack {
+  readonly peering: ec2.CfnVPCPeeringConnection
+
+  constructor(scope: Construct, id: string, props: MantleRegionProps) {
+    super(scope, id, { ...props, crossRegionReferences: true })
+    const n = (x: string) => `${props.prefix}-${x}`
+    const router = routerVpc(this, props.prefix, props.homeRegion)
+    const vpc = new ec2.Vpc(this, 'Vpc', {
+      vpcName: n(`mantle-${props.region}`), ipAddresses: ec2.IpAddresses.cidr(props.cidr), maxAzs: 2, natGateways: 0,
+      subnetConfiguration: [{ name: 'endpoint', subnetType: ec2.SubnetType.PRIVATE_ISOLATED, cidrMask: 26 }], restrictDefaultSecurityGroup: true,
+    })
+    const flow = new logs.LogGroup(this, 'FlowLogs', { logGroupName: `/${props.prefix}/mantle-${props.region}-vpc-flow`, retention: logs.RetentionDays.ONE_WEEK, removalPolicy: RemovalPolicy.DESTROY })
+    vpc.addFlowLog('Flow', { destination: ec2.FlowLogDestination.toCloudWatchLogs(flow), trafficType: ec2.FlowLogTrafficType.REJECT })
+    const sg = new ec2.SecurityGroup(this, 'EndpointSg', { vpc, securityGroupName: n(`mantle-${props.region}-endpoint`), description: 'bedrock-mantle endpoint: 443 from the router subnets only', allowAllOutbound: false })
+    for (const c of ROUTER_SUBNET_CIDRS) sg.addIngressRule(ec2.Peer.ipv4(c), ec2.Port.tcp(443), 'router subnet (VPC peering)')
+    // Private DNS off: the router VPC resolves the name through the private hosted zone below, not this VPC.
+    const endpoint = vpc.addInterfaceEndpoint('BedrockMantle', {
+      service: new ec2.InterfaceVpcEndpointAwsService('bedrock-mantle'), subnets: { subnets: vpc.isolatedSubnets }, securityGroups: [sg], privateDnsEnabled: false, open: false,
+    })
+    // The task role (it signs for an Account of the Home AWS account here) and sessions of the boundary's roles.
+    endpoint.addToPolicy(new iam.PolicyStatement({
+      principals: [new iam.ArnPrincipal(`arn:${Aws.PARTITION}:iam::${Aws.ACCOUNT_ID}:role/${n('router-task')}`)], actions: [...MANTLE_ACTIONS], resources: ['*'],
+    }))
+    for (const st of accountEndpointStatements(props.boundary, [...MANTLE_ACTIONS])) endpoint.addToPolicy(new iam.PolicyStatement(st))
+
+    // Peering to the router VPC (same account; CloudFormation accepts it) and the routes back.
+    this.peering = new ec2.CfnVPCPeeringConnection(this, 'Peering', { vpcId: vpc.vpcId, peerVpcId: router.vpcId, peerRegion: props.homeRegion,
+      tags: [{ key: 'Name', value: n(`mantle-${props.region}`) }] })
+    vpc.isolatedSubnets.forEach((s, i) => new ec2.CfnRoute(this, `ToRouter${i}`, { routeTableId: s.routeTable.routeTableId, destinationCidrBlock: ROUTER_VPC_CIDR, vpcPeeringConnectionId: this.peering.ref }))
+
+    // bedrock-mantle.<region>.api.aws in the router VPC: the endpoint's private addresses.
+    const zone = new route53.CfnHostedZone(this, 'Zone', { name: mantleHostOf(props.region), vpcs: [{ vpcId: router.vpcId, vpcRegion: props.homeRegion }],
+      hostedZoneConfig: { comment: `${props.prefix}: bedrock-mantle in ${props.region} over VPC peering (router VPC only)` } })
+    // The endpoint's first DNS entry is `<hosted zone id>:<regional DNS name>`.
+    const entry = Fn.split(':', Fn.select(0, endpoint.vpcEndpointDnsEntries))
+    new route53.CfnRecordSet(this, 'Alias', { hostedZoneId: zone.ref, name: mantleHostOf(props.region), type: 'A',
+      aliasTarget: { dnsName: Fn.select(1, entry), hostedZoneId: Fn.select(0, entry), evaluateTargetHealth: false } })
+
+    new CfnOutput(this, 'PeeringId', { value: this.peering.ref })
+    new CfnOutput(this, 'EndpointId', { value: endpoint.vpcEndpointId })
+    for (const [k, v] of Object.entries(props.tags)) Tags.of(this).add(k, v)
+  }
+}
+
+export interface MantleLinkProps extends StackProps {
+  prefix: string
+  homeRegion: string
+  region: string
+  cidr: string
+  peeringId: string
+  tags: Record<string, string>
+}
+
+/** The router subnets' routes to an Account Region's VPC over the peering (deploy Region). */
+export class MantleLinkStack extends Stack {
+  constructor(scope: Construct, id: string, props: MantleLinkProps) {
+    super(scope, id, { ...props, crossRegionReferences: true })
+    const router = routerVpc(this, props.prefix, props.homeRegion)
+    router.isolatedSubnets.forEach((s, i) => new ec2.CfnRoute(this, `ToMantle${i}`, { routeTableId: s.routeTable.routeTableId, destinationCidrBlock: props.cidr, vpcPeeringConnectionId: props.peeringId }))
+    for (const [k, v] of Object.entries(props.tags)) Tags.of(this).add(k, v)
+  }
+}

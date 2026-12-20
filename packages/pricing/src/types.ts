@@ -54,6 +54,11 @@ export interface ModelPrice {
   service?: BedrockService
   /** additive: Mantle only, the prefix of its OpenAI-compatible routes (`/v1/chat/completions`, `/v1/responses`). */
   pathPrefix?: MantlePathPrefix
+  /**
+   * additive: Mantle only, the Regions whose bedrock-mantle lists the model (sorted; Accounts there can serve it).
+   * Absent = the catalog's Region only.
+   */
+  regions?: string[]
   contextWindow: number
   price: UsdPerMTok
   longContext?: { aboveTokens: number; price: UsdPerMTok } // whole request re-priced above threshold

@@ -580,7 +580,7 @@ describe('admin console identity (spike C1 decisions)', () => {
       // Deploy-time tokens (ARNs, ids) are not baked inputs: placeholders of a valid shape for loadConfig.
       const bootEnv: Record<string, string> = { ...literal, ROUTER_CONFIG_BUCKET: 'llmar-config-test',
         ROUTER_IDENTITY_ISSUER: 'https://cognito-idp.ap-southeast-1.amazonaws.com/ap-southeast-1_Example1', ROUTER_GATEWAY_ROLE_ARN: TEST_GATEWAY_ROLE,
-        ROUTER_GATEWAY_ARN: 'arn:aws:bedrock-agentcore:ap-southeast-1:000000000000:gateway/llmar-gw-abc123', ROUTER_API_VPCE_ID: 'vpce-0123456789abcdef0' } // gitleaks:allow
+        ROUTER_GATEWAY_ARN: 'arn:aws:bedrock-agentcore:ap-southeast-1:000000000000:gateway/llmar-gw-abc123', ROUTER_API_VPCE_ID: 'vpce-0123456789abcdef0', ROUTER_HOME_ACCOUNT: '000000000000' } // gitleaks:allow
       const config = loadConfig(bootEnv)
       return bakedConfigDocument({ policy: config.policy, env: bootEnv, packs: packInfos(config.packs ?? new Map()) }, (t) => createHash('sha256').update(t).digest('hex'))
     }

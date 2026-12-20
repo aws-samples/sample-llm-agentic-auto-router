@@ -1,0 +1,96 @@
+# The role an Account owner deploys so the llm-auto-router can serve Bedrock requests through their AWS account
+# (ADR 0006, 0007; docs/bedrock-accounts.md). Deploy it once per account (it is global; Regions are chosen per Account
+# in the console). The router's task role assumes it with the ExternalId; nothing else can.
+AWSTemplateFormatVersion: '2010-09-09'
+Description: llm-auto-router Bedrock Account role (trusts the router task role with an ExternalId)
+
+Parameters:
+  RouterAccountId:
+    Type: String
+    AllowedPattern: '^\d{12}$'
+    Description: The AWS account the router runs in (the Home account).
+  RouterTaskRoleName:
+    Type: String
+    Default: llmar-router-task
+    AllowedPattern: '^[\w+=,.@-]{1,64}$'
+    Description: The router's ECS task role name (<prefix>-router-task).
+  RoleName:
+    Type: String
+    Default: llmar-bedrock-invoke
+    AllowedPattern: '^[\w+=,.@-]{1,64}$'
+    Description: This role's name; it must start with the deployment's Account boundary prefix (accountRolePrefix, default <prefix>-bedrock-).
+  ExternalId:
+    Type: String
+    NoEcho: true
+    MinLength: 2
+    MaxLength: 1224
+    AllowedPattern: '^[\w+=,.@:/-]+$'
+    Description: The ExternalId the router presents (enter the same value in the console's Bedrock accounts page).
+  AllowedRegions:
+    Type: CommaDelimitedList
+    Default: us-west-2,us-east-1
+    Description: Regions the router may call Bedrock in through this account (the Account Regions you configure).
+
+Resources:
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: llm-auto-router Bedrock Account role
+      # A role chain (task role -> this role) is capped at one hour anyway.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !Sub 'arn:${AWS::Partition}:iam::${RouterAccountId}:role/${RouterTaskRoleName}' }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'sts:ExternalId': !Ref ExternalId }
+      Policies:
+        - PolicyName: bedrock-invoke
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # bedrock-runtime: foundation models and system inference profiles in the allowed Regions.
+              - Sid: RuntimeInvoke
+                Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/*'
+                  - !Sub 'arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*'
+                Condition:
+                  StringEquals: { 'aws:RequestedRegion': !Ref AllowedRegions }
+              # Global cross-Region profiles authorize the model with aws:RequestedRegion = unspecified.
+              - Sid: RuntimeInvokeGlobal
+                Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Resource: !Sub 'arn:${AWS::Partition}:bedrock:::foundation-model/*'
+                Condition:
+                  StringEquals: { 'aws:RequestedRegion': unspecified }
+              # The Responses API on bedrock-runtime also authorizes the account's default project.
+              - Sid: RuntimeResponsesProject
+                Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: !Sub 'arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:project/*'
+                Condition:
+                  StringEquals: { 'aws:RequestedRegion': !Ref AllowedRegions }
+              # bedrock-mantle: inference on the default project of the allowed Regions.
+              - Sid: MantleInference
+                Effect: Allow
+                Action: bedrock-mantle:CreateInference
+                Resource: !Sub 'arn:${AWS::Partition}:bedrock-mantle:*:${AWS::AccountId}:project/default'
+                Condition:
+                  StringEquals: { 'aws:RequestedRegion': !Ref AllowedRegions }
+              # First use of a third-party model subscribes the account through AWS Marketplace (Bedrock does it).
+              - Sid: MarketplaceForBedrock
+                Effect: Allow
+                Action: [aws-marketplace:Subscribe, aws-marketplace:Unsubscribe, aws-marketplace:ViewSubscriptions]
+                Resource: '*'
+                Condition:
+                  StringEquals: { 'aws:CalledViaLast': [bedrock.amazonaws.com, bedrock-mantle.amazonaws.com] }
+
+Outputs:
+  RoleArn:
+    Description: Enter this as the Account's role ARN in the console (Bedrock accounts).
+    Value: !GetAtt Role.Arn

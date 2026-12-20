@@ -46,7 +46,7 @@ export interface CaptureClients {
    * bedrock-mantle `GET /v1/models` in the deploy Region (Home account), ids with status `available`. Optional: absent,
    * or a call that throws, leaves the snapshot without `mantleModelIds` (Mantle availability unknown).
    */
-  listMantleModels?(): Promise<string[]>
+  listMantleModels?(region: string): Promise<string[]>
 }
 
 export interface CaptureOptions {
@@ -60,6 +60,8 @@ export interface CaptureOptions {
   providers?: RegExp
   /** ISO timestamp recorded as capturedAt (default now). */
   capturedAt?: string
+  /** Other Regions whose Mantle models to list (Accounts there), priced from that Region's Price List. */
+  mantleRegions?: readonly string[]
 }
 
 /** Merged snapshot (parent design §1: catalog/snapshots/<capturedAt>.json): price rows plus ids. */
@@ -81,6 +83,10 @@ export interface CatalogSnapshot {
   mantleListingError?: string
   /** `mantleModelIds` are the last trusted listing's, carried over a failed or untrusted one (catalog-refresh). */
   mantleModelIdsCarried?: true
+  /** Other Regions' Mantle listings (IdsSnapshot.mantleRegionModelIds); a failed Region has no key. */
+  mantleRegionModelIds?: Record<string, string[]>
+  /** Price rows of other Regions (PriceListSnapshot.regionRows). */
+  regionRows?: Record<string, Record<string, Record<string, number>>>
 }
 
 /**
@@ -107,9 +113,17 @@ export async function captureSnapshot(clients: CaptureClients, o: CaptureOptions
   let mantleModelIds: string[] | undefined
   let mantleListingError: string | undefined
   if (clients.listMantleModels) {
-    try { mantleModelIds = [...new Set((await clients.listMantleModels()).filter((id) => providers.test(id)))].sort(byCodePoint) } catch (e) {
+    try { mantleModelIds = [...new Set((await clients.listMantleModels(o.region)).filter((id) => providers.test(id)))].sort(byCodePoint) } catch (e) {
       mantleModelIds = undefined
       mantleListingError = String((e as Error)?.message ?? e).replace(/[^\x20-\x7e]/g, '?').slice(0, 120)
+    }
+  }
+  // Other Regions (Accounts there): each listing on its own, a failed one leaves no key (unknown).
+  const mantleRegionModelIds: Record<string, string[]> = {}
+  if (clients.listMantleModels) {
+    for (const r of [...new Set(o.mantleRegions ?? [])].filter((x) => x !== o.region).sort(byCodePoint)) {
+      if (!/^[a-z]{2}(-[a-z]+)+-\d$/.test(r)) continue
+      try { mantleRegionModelIds[r] = [...new Set((await clients.listMantleModels(r)).filter((id) => providers.test(id)))].sort(byCodePoint) } catch { /* unknown */ }
     }
   }
 
@@ -133,10 +147,19 @@ export async function captureSnapshot(clients: CaptureClients, o: CaptureOptions
       if (Object.keys(glob).length > 0) fallback[name] = { region: fallbackRegion, rows: glob }
     }
   }
+  // Their prices: that Region's rows for the SKU names of the models it lists, and the stored SKU names.
+  const regionRows: Record<string, Record<string, Record<string, number>>> = {}
+  const modelName = new Map(foundationModels.map((f) => [f.modelId, f.modelName]))
+  for (const [r, list] of Object.entries(mantleRegionModelIds)) {
+    const want = new Set(skuNames)
+    for (const id of list) for (const n of skuNameCandidates(id, modelName.get(id))) want.add(n)
+    if (list.length > 0 && want.size > 0) regionRows[r] = await priceRows(clients, r, want)
+  }
   return {
     schemaVersion: 1, capturedAt: o.capturedAt ?? new Date().toISOString(), region: o.region, rows, fallback,
     missing: missing.filter((n) => skuNames.has(n) && !(n in fallback)), tierRows: true,
     inferenceProfileIds: profiles, foundationModels, ...(mantleModelIds ? { mantleModelIds } : {}), ...(mantleListingError ? { mantleListingError } : {}),
+    ...(Object.keys(mantleRegionModelIds).length ? { mantleRegionModelIds } : {}), ...(Object.keys(regionRows).length ? { regionRows } : {}),
   }
 }
 
@@ -199,14 +222,18 @@ export function mergeSnapshots(prices: PriceListSnapshot & { missing?: string[] 
     ...(prices.tierRows ? { tierRows: true as const } : {}),
     inferenceProfileIds: [...ids.inferenceProfileIds], foundationModels: structuredClone(ids.foundationModels),
     ...(ids.mantleModelIds ? { mantleModelIds: [...ids.mantleModelIds] } : {}),
+    ...(ids.mantleRegionModelIds ? { mantleRegionModelIds: structuredClone(ids.mantleRegionModelIds) } : {}),
+    ...(prices.regionRows ? { regionRows: structuredClone(prices.regionRows) } : {}),
   })
 }
 
 /** The buildCatalog inputs for a merged snapshot. `capturedAt` becomes the date (the catalog's default asOf). */
 export function splitSnapshot(s: CatalogSnapshot): { prices: PriceListSnapshot; ids: IdsSnapshot } {
   return {
-    prices: { capturedAt: s.capturedAt.slice(0, 10), region: s.region, rows: s.rows, fallback: s.fallback, ...(s.tierRows ? { tierRows: true as const } : {}) },
-    ids: { region: s.region, inferenceProfileIds: s.inferenceProfileIds, foundationModels: s.foundationModels, ...(s.mantleModelIds ? { mantleModelIds: s.mantleModelIds } : {}) },
+    prices: { capturedAt: s.capturedAt.slice(0, 10), region: s.region, rows: s.rows, fallback: s.fallback, ...(s.tierRows ? { tierRows: true as const } : {}),
+      ...(s.regionRows ? { regionRows: s.regionRows } : {}) },
+    ids: { region: s.region, inferenceProfileIds: s.inferenceProfileIds, foundationModels: s.foundationModels, ...(s.mantleModelIds ? { mantleModelIds: s.mantleModelIds } : {}),
+      ...(s.mantleRegionModelIds ? { mantleRegionModelIds: s.mantleRegionModelIds } : {}) },
   }
 }
 
@@ -234,6 +261,15 @@ export function validateSnapshot(value: unknown): CatalogSnapshot {
   if (s.mantleListingError !== undefined && typeof s.mantleListingError !== 'string') errors.push('mantleListingError: string or absent')
   if (s.mantleModelIdsCarried !== undefined && s.mantleModelIdsCarried !== true) errors.push('mantleModelIdsCarried: true or absent')
   if (s.mantleModelIds !== undefined && (!Array.isArray(s.mantleModelIds) || !s.mantleModelIds.every((x) => typeof x === 'string'))) errors.push('mantleModelIds: string array or absent')
+  if (s.mantleRegionModelIds !== undefined && (!isObject(s.mantleRegionModelIds)
+    || !Object.values(s.mantleRegionModelIds).every((l) => Array.isArray(l) && l.every((x) => typeof x === 'string')))) errors.push('mantleRegionModelIds: Region -> string array, or absent')
+  if (s.regionRows !== undefined) {
+    if (!isObject(s.regionRows)) errors.push('regionRows: object or absent')
+    else for (const [r, byName] of Object.entries(s.regionRows)) {
+      if (!isObject(byName)) { errors.push(`regionRows['${r}']: object required`); continue }
+      for (const [n, rr] of Object.entries(byName)) checkRows(rr, `regionRows['${r}']['${n}']`)
+    }
+  }
   if (!Array.isArray(s.foundationModels)) errors.push('foundationModels: array required')
   else for (const [i, m] of s.foundationModels.entries()) {
     if (!isObject(m) || typeof m.modelId !== 'string' || !Array.isArray(m.inferenceTypesSupported)) errors.push(`foundationModels[${i}]: { modelId, inferenceTypesSupported } required`)

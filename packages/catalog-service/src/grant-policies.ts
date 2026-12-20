@@ -1,6 +1,6 @@
 // Dynamic grant policies: names, documents, size limit, and the sticky assignment of models to policy slots. Pure.
 import { assertGrantModel, type GrantModel } from './grant-input.ts'
-import { INVOKE_ACTIONS, invokeStatements, MANTLE_ACTIONS, mantleIds, mantleStatement, PROJECT_ACTIONS, responsesProjectStatement } from './statements.ts'
+import { INVOKE_ACTIONS, invokeStatements, MANTLE_ACTIONS, mantleIds, mantleRegionsFor, mantleStatement, PROJECT_ACTIONS, responsesProjectStatement } from './statements.ts'
 
 /** Customer-managed policies per deployment (the task role's managed-policy quota is 10; CDK may add overflow policies). */
 export const DYN_POLICY_SLOTS = 4
@@ -27,13 +27,14 @@ export function policyDocument(models: readonly GrantModel[], region: string, ac
   for (const m of models) assertGrantModel(m)
   const sorted = [...models].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   const ids = sorted.map((m) => m.id)
-  const catalog = { models: sorted.map((m) => ({ modelId: m.id, endpointScope: m.endpointScope, ...(m.service ? { service: m.service } : {}) })) }
+  const catalog = { models: sorted.map((m) => ({ modelId: m.id, endpointScope: m.endpointScope, ...(m.service ? { service: m.service } : {}), ...(m.regions ? { regions: m.regions } : {}) })) }
   const st = (sid: string, actions: readonly string[], resources: string[], conditions?: PolicyStatementJson['Condition']): PolicyStatementJson =>
     ({ Sid: `${SID_PREFIX}${sid}`, Effect: 'Allow', Action: [...actions], Resource: resources, ...(conditions ? { Condition: conditions } : {}) })
   const out = invokeStatements(ids, catalog, region, account).map((s) => st(s.sid, INVOKE_ACTIONS, s.resources, s.conditions))
   const project = responsesProjectStatement(sorted.filter((m) => m.service !== 'mantle' && m.dialects.includes('openai-responses')).map((m) => m.id), region, account)
   if (project) out.push(st(project.sid, PROJECT_ACTIONS, project.resources, project.conditions))
-  const mantle = mantleStatement(mantleIds(ids, catalog), region, account)
+  const mIds = mantleIds(ids, catalog)
+  const mantle = mantleStatement(mIds, mantleRegionsFor(mIds, catalog, region), account)
   if (mantle) out.push(st(mantle.sid, MANTLE_ACTIONS, mantle.resources, mantle.conditions))
   return { Version: '2012-10-17', Statement: out }
 }

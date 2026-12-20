@@ -48,6 +48,7 @@ export async function validateDraft(deps: Deps, raw: unknown): Promise<DocResult
   const r = validateConfigDocument(raw, {
     catalog: deps.catalog, packs: running.packs.map(packInfo), universe: new Set(deps.env.modelUniverse), hasAdapter: hasAssessorAdapter,
     boundary: boundaryOf(deps), ...(baked ? { bakedRegistry: baked } : {}),
+    ...(deps.env.accounts ? { accounts: { ...deps.env.accounts, deployRegion: deps.env.region } } : {}),
   })
   r.warnings.push(...running.warnings)
   return r

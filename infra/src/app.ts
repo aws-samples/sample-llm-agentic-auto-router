@@ -5,6 +5,8 @@
 //                 [-c routerDesiredCount=0 | -c routerAutoscale=<min>,<max> [-c routerScaleCpu=60]]
 //                 [-c stateStore=memory|dynamodb] [-c throttle=1000,2000]
 //                 [-c console=true [-c adminEmail=<e-mail>] [-c consoleBundle=true] [-c ingest=true]]
+//                 [-c mantle=on] [-c accountIds=<id>,... | -c accountOrgIds=<o-…>,...] [-c accountRolePrefix=<p>]
+//                 [-c accountRegions=<region>,... [-c accountRegionCidrs=<region>:<10.x.y.0/24>,...]]
 // Bring the router up with -c routerDesiredCount=1 only after the anonymous-denial checks (E0) pass.
 import { App, Tags, Validations } from 'aws-cdk-lib'
 import { AwsSolutionsChecks } from 'cdk-nag'
@@ -12,6 +14,7 @@ import { ConsoleStack, resolveConsoleSettings } from './console-stack.ts'
 import { DEFAULT_POLICY_FILE, deployModels } from './models.ts'
 import { stagePacksArchive } from './packs.ts'
 import { resolveSettings } from './settings.ts'
+import { MantleLinkStack, mantleLinkStackName, MantleRegionStack, mantleRegionStackName } from './mantle-region.ts'
 import { RouterStack } from './stack.ts'
 
 const app = new App()
@@ -23,6 +26,19 @@ new RouterStack(app, `${settings.prefix}-router`, {
   env: { account: settings.account, region: settings.region }, settings, models, description: 'llm-auto-router data plane. Delete after use.',
   ...(packsOff ? {} : { packsArchiveDir: stagePacksArchive() }),
 })
+// Accounts in other Regions (-c accountRegions, ADR 0007): per Region a small VPC with a bedrock-mantle endpoint there,
+// peered to the router VPC, and the router subnets' routes to it. Deployed after the router stack (they look up its VPC).
+for (const region of settings.accounts.boundary.regions) {
+  const cidr = settings.accounts.regionCidrs[region] as string
+  const remote = new MantleRegionStack(app, mantleRegionStackName(settings.prefix, region), {
+    env: { account: settings.account, region }, prefix: settings.prefix, homeRegion: settings.region, region, cidr, boundary: settings.accounts.boundary, tags: settings.tags,
+    description: `llm-auto-router: bedrock-mantle in ${region} over VPC peering. Delete before the router stack.`,
+  })
+  new MantleLinkStack(app, mantleLinkStackName(settings.prefix, region), {
+    env: { account: settings.account, region: settings.region }, prefix: settings.prefix, homeRegion: settings.region, region, cidr, peeringId: remote.peering.ref, tags: settings.tags,
+    description: `llm-auto-router: router routes to bedrock-mantle in ${region}. Delete before the router stack.`,
+  })
+}
 // Admin console (-c console=true): deployed after the router stack, destroyed before it; see console-stack.ts for the
 // deploy order (-c consoleBundle / -c ingest / -c adminEmail).
 if (['true', '1', 'on'].includes(String(app.node.tryGetContext('console') ?? ''))) {

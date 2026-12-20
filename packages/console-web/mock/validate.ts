@@ -7,7 +7,7 @@
 
 import type { ConfigDocument, EgressBoundaryView, GroupName, SwapEffect, Tier, ValidationIssue } from '@auto-router/console-contract'
 import { checkPolicyAgainstCatalog, failoverOtherModel, PolicyError, policySwapEffects, validatePolicy, type Policy } from '@auto-router/core'
-import type { PriceCatalog } from '@auto-router/pricing'
+import { accountsIssues, type AccountsContext, type PriceCatalog } from '@auto-router/pricing'
 import { validateCustomRules } from '@auto-router/assessor/custom'
 import { providerIssues } from './providers.ts'
 
@@ -25,6 +25,8 @@ export interface ValidationContext {
    * providersIssues, deployed). `catalog` and `universe` already hold the registry models that apply to the document.
    */
   providers?: { boundary: EgressBoundaryView; allowedArns: readonly string[] }
+  /** ADR 0007: an accounts section is checked against the deployment's Account boundary (pricing accountsIssues). */
+  accounts?: AccountsContext
 }
 
 const TIERS: readonly Tier[] = ['fast', 'standard', 'frontier']
@@ -38,7 +40,13 @@ export function interimValidator(ctx: ValidationContext): DocumentValidator {
       const issues: ValidationIssue[] = []
       const add = (path: string, message: string, code: ValidationIssue['code'], rule?: string) => issues.push(rule ? { path, message, code, rule } : { path, message, code })
       if (!isObj(doc)) return [{ path: '', message: 'document: object required', code: 'schema' }]
-      for (const k of Object.keys(doc)) if (!['schemaVersion', 'version', 'policy', 'assessor', 'identity', 'access', 'providers'].includes(k)) add(`/${k}`, `${k}: unknown field`, 'schema')
+      for (const k of Object.keys(doc)) if (!['schemaVersion', 'version', 'policy', 'assessor', 'identity', 'access', 'providers', ...(ctx.accounts ? ['accounts'] : [])].includes(k)) add(`/${k}`, `${k}: unknown field`, 'schema')
+      if (doc.accounts !== undefined && ctx.accounts) {
+        for (const m of accountsIssues(doc.accounts, { ...ctx.accounts, catalog: ctx.catalog })) {
+          const i = m.indexOf(': ')
+          add(`/${m.slice(0, i).replace(/ \([^)]*\)/g, '').split(/[.[\]]+/).filter(Boolean).join('/')}`, m.slice(i + 2), 'accounts')
+        }
+      }
       if (doc.providers !== undefined && ctx.providers) issues.push(...providerIssues(doc.providers, ctx.providers.boundary, ctx.providers.allowedArns))
       if (doc.schemaVersion !== 1) add('/schemaVersion', 'schemaVersion: 1 required', 'schema')
       if (typeof doc.version !== 'string' || !VERSION.test(doc.version)) add('/version', `version: "<n>-<suffix>" required, got ${JSON.stringify(doc.version)?.slice(0, 80)}`, 'schema')

@@ -33,9 +33,12 @@ export async function handler(event: unknown): Promise<RefreshResult> {
     const region = regionFromEnv(env)
     const grantFunction = grantFunctionFromEnv(env)
     const lambda = new LambdaClient({ region })
-    // Mantle discovery takes the Region as a parameter (Accounts in other Regions come later); today the deploy Region.
-    const mantle = mantleRegionsFromEnv(env).includes(region) ? () => listMantleModels(region) : undefined
+    // Mantle discovery per Region: the deploy Region (-c mantle=on) and the Regions of Accounts (-c accountRegions), in
+    // the Home AWS account; a Region outside MANTLE_REGIONS is never listed.
+    const regions = mantleRegionsFromEnv(env)
+    const mantle = regions.length ? (r: string) => (regions.includes(r) ? listMantleModels(r) : Promise.reject(new Error('not a Mantle Region'))) : undefined
     deps = {
+      mantleRegions: regions.filter((r) => r !== region),
       store: s3Store(new S3Client({ region }), bucketFromEnv(env)), capture: sdkCaptureClients(pricingClient(), bedrockClient(region), mantle), region, now: () => new Date(),
       baseUniverse: (env.BASE_UNIVERSE ?? '').split(',').map((x) => x.trim()).filter(Boolean),
       ...(env.DEPLOY_INPUTS && /^[0-9a-f]{8,64}$/.test(env.DEPLOY_INPUTS) ? { deployInputs: env.DEPLOY_INPUTS } : {}),

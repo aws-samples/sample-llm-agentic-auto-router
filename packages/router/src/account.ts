@@ -42,6 +42,11 @@ export interface RequestLog {
   provider?: string
   /** The Bedrock service of the served model when it is not bedrock-runtime: 'mantle' (absent = runtime). A code. */
   bedrockService?: 'mantle'
+  /** The Account that served a Bedrock request (its code, never an account id); `accountFallback`: a Home account at weight 0. */
+  account?: string
+  accountFallback?: true
+  /** AssumeRole into the Account failed: the STS error code (e.g. AccessDenied), never its message. */
+  accountError?: string
   stream?: boolean
   usage?: NormalizedUsage
   costUsd?: CostBreakdown

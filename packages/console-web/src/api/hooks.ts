@@ -6,7 +6,7 @@ import type {
   ConfigState, ConfigVersionMeta, CreateClientRequest, DeploymentSettings, GatewayInfo, HealthRange, HealthReport, InviteRequest, LatestResponse,
   Member, MemberAction, MemberDetail, MemberPatch, PackEntry, PacksResponse, Page, Profile, RecordDetail, RecordLookup, RecordQuery, RecordSummary, SavingsQuery,
   SavingsReport, ServiceClient, SessionDetail, SettingsPatch, SetupInfo, UsageQuery, TranslateRulesRequest, TranslateRulesResponse, UsageReport, ValidateResponse,
-  CatalogRefreshBody, CatalogRefreshResponse, CustomRulesEvidenceResponse, FamilyRulesResponse, CatalogRollbackBody, CatalogVersionsResponse, ModelAddBody, ModelEditBody, ModelMutationResponse, ModelsResponse, ProviderKeyStatus, ProviderRegistryView,
+  CatalogRefreshBody, CatalogRefreshResponse, CustomRulesEvidenceResponse, FamilyRulesResponse, CatalogRollbackBody, CatalogVersionsResponse, ModelAddBody, ModelEditBody, ModelMutationResponse, ModelsResponse, ProviderKeyStatus, AccountsView, ProviderRegistryView,
 } from '@auto-router/console-contract'
 import { pathOf, toQuery } from '@auto-router/console-contract'
 import { keepPreviousData, QueryClient, useMutation, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query'
@@ -97,6 +97,8 @@ export const useBudgets = () => useGet<BudgetsResponse>(['budgets'], '/api/admin
 export const useSettings = () => useGet<DeploymentSettings>(['settings'], '/api/admin/settings')
 /** Dynamic catalog (C3/C4). `pollMs` while a grant sync or a refresh is outstanding. */
 export const useModels = (pollMs?: number | false) => useGet<ModelsResponse>(['models'], '/api/admin/models', { refetchInterval: pollMs ?? false })
+/** The Bedrock Accounts in force and the deployment's Account boundary (ADR 0007). */
+export const useAccounts = () => useGet<AccountsView>(['accounts'], '/api/admin/accounts')
 /** The provider registry in force, the egress boundary and whether keys can be stored (ADR 0002). */
 export const useProviders = () => useGet<ProviderRegistryView>(['providers'], '/api/admin/providers')
 /** Whether a provider key is stored (never the key); off while `enabled` is false (no secret prefix). */

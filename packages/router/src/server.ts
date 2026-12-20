@@ -14,6 +14,7 @@ import { chatTokenLimit, chatToolsReasoning, sanitizeMetadata, serviceTierFor, s
 import { BodyError, dropArrayItems, readBody, spliceTopLevel, topLevelMembers } from './body.ts'
 import { mantleUrl, type RouterConfig } from './config.ts'
 import { failoverTargets, jitterMs, rotationTarget } from './failover.ts'
+import { AccountCredentialsError, createAccountSigners, pickAccount, type AccountSigners } from './accounts.ts'
 import { forward, upstreamHeaders, type Signer } from './forward.ts'
 import { applyBodyHints, coreHeaders } from './hints.ts'
 import { principalKey, type IdentityGate, type IdentityMode } from './identity.ts'
@@ -49,6 +50,13 @@ export interface RouterDeps {
    * `mantle`. Absent: `signer` (tests with a fake signer; main always passes one).
    */
   mantleSigner?: Signer
+  /**
+   * Signers of Accounts other than the Home account in the deploy Region (ADR 0006): default, built from config.accounts
+   * and config.stsUrl (task-role credentials; AssumeRole for other AWS accounts). Tests inject fakes.
+   */
+  accountSigners?: AccountSigners
+  /** bedrock-mantle of another Region (tests: a fake). Default https://bedrock-mantle.<region>.api.aws. */
+  mantleUpstreamFor?: (region: string) => URL
   /**
    * Registry provider upstreams of generations that carry none (Generation.providers: main's runtime builds one set per
    * generation). Default: built from config.providers with process.env and no Secrets Manager reader.
@@ -200,6 +208,11 @@ export function createRouter(deps: RouterDeps): Router {
   const { config, store, signer } = deps
   const mantleSigner = deps.mantleSigner ?? signer
   const mantleUpstream = config.mantleUpstream ?? mantleUrl(config.region)
+  const accountSigners = deps.accountSigners ?? (config.accounts
+    ? createAccountSigners({ region: config.region, homeAccountId: config.accounts.homeAccountId, stsUrl: config.stsUrl ?? new URL(`https://sts.${config.region}.amazonaws.com`),
+      ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) })
+    : undefined)
+  const mantleFor = (region: string): URL => (region === config.region ? mantleUpstream : deps.mantleUpstreamFor?.(region) ?? mantleUrl(region))
   // The Bedrock service of a model, per generation catalog (an id → entry map, built once per catalog).
   const entries = new WeakMap<PriceCatalog, Map<string, ModelPrice>>()
   const entryOf = (catalog: PriceCatalog, model: string): ModelPrice | undefined => {
@@ -568,6 +581,20 @@ export function createRouter(deps: RouterDeps): Router {
       await finishSettled(502, { error: 'upstream unavailable' })
       return
     }
+    // The Account that serves a Bedrock request (ADR 0006; PR 3: the first that serves the model, the Home account first).
+    const choice = bedrock ? pickAccount(decision.model, entryOf(catalog, decision.model), gen.document.accounts, config.region) : undefined
+    const homeHere = choice !== undefined && choice.account === undefined && choice.region === config.region
+    if (bedrock && (!choice || (!homeHere && !accountSigners))) {
+      log.reason = 'no-account'
+      await finishSettled(503, { error: 'no Account serves this model', code: 'no-account' })
+      return
+    }
+    if (choice) { log.account = choice.code; if (choice.fallback) log.accountFallback = true }
+    const signerOf = (model: string): Signer => {
+      const svc = serviceOf(entryOf(catalog, model)) === 'mantle' ? 'bedrock-mantle' : 'bedrock'
+      if (homeHere) return svc === 'bedrock-mantle' ? mantleSigner : signer
+      return accountSigners!.signerFor(choice!, svc)
+    }
     // External Chat streams always ask for usage (it is the only usage there is), stripped again unless the deploy
     // chose `inject` for every client.
     const hints = ext && route.dialect === 'openai-chat' && config.hints.chatIncludeUsage === 'off' ? { ...config.hints, chatIncludeUsage: 'inject-strip' as const } : config.hints
@@ -658,13 +685,15 @@ export function createRouter(deps: RouterDeps): Router {
       if (faultAt && ++upstreamAttempts === faultAt) { return new Response('{"message":"fault-inject"}', { status: 503, headers: { 'content-type': 'application/json' } }) }
       if (deadline.signal.aborted) return { network: 'timeout' }
       if (noSecret) return { network: 'secret' }
-      const url = upstreamUrl(model, route.dialect, { runtime: config.upstream, mantle: mantleUpstream, entry: (id) => entryOf(catalog, id) }, providers.get)
+      const url = upstreamUrl(model, route.dialect, { runtime: config.upstream, mantle: mantleFor(choice?.region ?? config.region), entry: (id) => entryOf(catalog, id) }, providers.get)
       if (!url) return { network: 'network' } // not reachable: the request's provider was resolved above
       try {
-        return await forward({ url, body: b, headers, ...(bedrock ? { signer: serviceOf(entryOf(catalog, model)) === 'mantle' ? mantleSigner : signer } : {}),
+        return await forward({ url, body: b, headers, ...(bedrock ? { signer: signerOf(model) } : {}),
           signal: AbortSignal.any([abort.signal, deadline.signal]), ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) })
       } catch (e) {
         if (abort.signal.aborted) return { network: 'aborted' }
+        // The Account's credentials could not be had (AssumeRole): its STS error code only (ADR 0006).
+        if (e instanceof AccountCredentialsError) { log.accountError = e.code; return { network: 'account-credentials' } }
         return { network: deadline.signal.aborted ? 'timeout' : 'network' }
       }
     }
@@ -681,7 +710,9 @@ export function createRouter(deps: RouterDeps): Router {
     // Profiles are a Bedrock notion: no rotation from or to a registry model (core's sibling failover covers them).
     if (bedrock && failed(up) && rotatable(up) && !abort.signal.aborted && !deadline.signal.aborted && !chainLocked) {
       // ... and never between the Bedrock services (runtime vs mantle; the policy check refuses such a list too).
-      const to = rotationTarget(failoverTargets(gen.policy, route.dialect, decision.model, decision.lane?.name), decision.model, universe, (id) => entryOf(catalog, id))
+      // ... and an Account other than the Home account rotates only to profiles it lists.
+      const to = rotationTarget(failoverTargets(gen.policy, route.dialect, decision.model, decision.lane?.name)
+        .filter((m) => choice?.account === undefined || choice.account.models.includes(m)), decision.model, universe, (id) => entryOf(catalog, id))
       if (to) {
         const status = up instanceof Response ? up.status : up.network
         if (up instanceof Response) await up.body?.cancel().catch(() => undefined)

@@ -316,7 +316,7 @@ const dnsDecision = (rules: readonly DnsFirewallRule[], runtime: readonly string
 }
 
 describe('DNS Firewall rules of nat-dns (synth-level; verified against the DNS Firewall docs only, not deployed)', () => {
-  const rules = dnsFirewallRules('ap-southeast-1', true)
+  const rules = dnsFirewallRules(['ap-southeast-1'])
   // What provider-dns-sync puts in the provider list: the configured providers' exact hosts (never the ceiling).
   const runtime = providerDnsHosts({ providers: { providers: [{ baseUrl: 'https://api.provider.example/v1' }, { baseUrl: 'https://eu.openai.azure.com' }] } }, undefined, ['*']).hosts
   it('AWS service names first, then the provider list (content at runtime), then BLOCK everything', () => {
@@ -327,7 +327,7 @@ describe('DNS Firewall rules of nat-dns (synth-level; verified against the DNS F
     ])
     expect(AWS_SERVICE_DOMAINS).toEqual(['*.amazonaws.com'])
     // Without -c mantle=on the Mantle name is not allowed (there is no endpoint for it to resolve to).
-    expect(dnsFirewallRules('ap-southeast-1', false)[0]?.domains).toEqual(['*.amazonaws.com'])
+    expect(dnsFirewallRules([])[0]?.domains).toEqual(['*.amazonaws.com'])
     expect(runtime).toEqual(['api.provider.example', 'eu.openai.azure.com'])
   })
   it('resolves exactly the configured provider hosts and AWS service names, even under a `*` ceiling', () => {
@@ -419,7 +419,7 @@ describe('router stack: providerEgressMode=nat-dns', () => {
     for (const other of [fw, priv, build({}, null).resources]) expect(Object.values(other).filter((x) => x.Type.startsWith('AWS::Route53Resolver::'))).toEqual([])
   })
   it('every VPC endpoint\'s names and the router\'s own AWS calls stay resolvable; anything else is NXDOMAIN', () => {
-    const rules = dnsFirewallRules('ap-southeast-1', true)
+    const rules = dnsFirewallRules(['ap-southeast-1'])
     const r = build({ ...NAT_DNS, mantle: 'on' }).resources
     // The deploy-time sync with no console activation: the baked registry's hosts (here the providersFile's).
     const runtime = providerDnsHosts(undefined, { providers: { providers: REGISTRY.providers } }, two.models.boundary.hosts).hosts

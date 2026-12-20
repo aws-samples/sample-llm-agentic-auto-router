@@ -45,7 +45,7 @@ export async function listMantleModels(region: string, o: { fetchImpl?: typeof f
   })
 }
 
-export function sdkCaptureClients(pricing: PricingClient, bedrock: BedrockClient, mantle?: () => Promise<string[]>): CaptureClients {
+export function sdkCaptureClients(pricing: PricingClient, bedrock: BedrockClient, mantle?: (region: string) => Promise<string[]>): CaptureClients {
   return {
     ...(mantle ? { listMantleModels: mantle } : {}),
     async *getProducts({ serviceCode, regionCode }) {

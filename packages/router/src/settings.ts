@@ -7,7 +7,7 @@
 // Image-dependent inputs (the packs the image bundles, the assessor adapter check) are passed in by the caller:
 // router = what its image bundles; console = the manifest of the image ECS reports as running.
 import { checkPolicyAgainstCatalog, isLaneName, PolicyError, validateCap, validatePolicy, type Cap, type Policy } from '@auto-router/core/policy'
-import { findModel, mergeRegistry, providersIssues, REGISTRY_VERSION_PATTERN, type EgressBoundary, type ModelPrice, type PriceCatalog, type ProviderRegistry, type ProvidersSection } from '@auto-router/pricing'
+import { accountsIssues, findModel, mergeRegistry, providersIssues, REGISTRY_VERSION_PATTERN, type AccountsContext, type AccountsSection, type EgressBoundary, type ModelPrice, type PriceCatalog, type ProviderRegistry, type ProvidersSection } from '@auto-router/pricing'
 import { CUSTOM_RULE_LIMITS, PRESET_CUSTOM_RULES, validateCustomRules, type CustomRule } from '@auto-router/assessor/custom'
 
 export type { CustomRule, CustomRuleState } from '@auto-router/assessor/custom'
@@ -209,7 +209,15 @@ export interface ConfigDocument {
    * Bedrock only. Validated only when the caller gives a ProvidersContext.
    */
   providers?: ProvidersSection
+  /**
+   * Bedrock Accounts (ADR 0006, 0007): the Accounts besides the implicit Home account, and the Home account's weight.
+   * Absent: the Home account only. Validated only when the caller gives an accounts context (the deployment's boundary).
+   */
+  accounts?: AccountsSection
 }
+
+/** What an accounts section is checked against: the deployment's Account boundary, Home account and Region. */
+export type AccountsDocContext = Omit<AccountsContext, 'catalog'>
 
 /** What a providers section is checked against (validateConfigDocument `opts.providers`). */
 export interface ProvidersContext {
@@ -275,12 +283,12 @@ function unknownPolicyKeys(policy: unknown): string[] {
  * baked policy on the next image.
  */
 export function validateConfigDocument(raw: unknown, bedrockOrEffective: PriceCatalog,
-  opts: { assessor?: AssessorSettingsContext; unknownPolicyKeys?: 'reject' | 'warn'; providers?: ProvidersContext } = {}): Checked<ConfigDocument> {
+  opts: { assessor?: AssessorSettingsContext; unknownPolicyKeys?: 'reject' | 'warn'; providers?: ProvidersContext; accounts?: AccountsDocContext } = {}): Checked<ConfigDocument> {
   const issues: string[] = []
   const warnings: string[] = []
   if (!isObj(raw)) return { ok: false, issues: ['document: object required'] }
   const pctx = opts.providers
-  for (const k of Object.keys(raw)) if (!DOC_KEYS.includes(k) && !(k === 'providers' && pctx)) issues.push(`${k}: unknown field`)
+  for (const k of Object.keys(raw)) if (!DOC_KEYS.includes(k) && !(k === 'providers' && pctx) && !(k === 'accounts' && opts.accounts)) issues.push(`${k}: unknown field`)
   if (raw.schemaVersion !== 1) issues.push('schemaVersion: 1 required')
   const seq = parseConfigVersion(raw.version)
   if (seq === undefined) issues.push(`version: "<n>-<suffix>" required, got ${JSON.stringify(raw.version)?.slice(0, 80)}`)
@@ -359,8 +367,16 @@ export function validateConfigDocument(raw: unknown, bedrockOrEffective: PriceCa
   if (policy && Object.values(policy.lanes ?? {}).some((l) => l.sealed) && identity !== undefined && identity.mode !== 'require') {
     warnings.push(`identity.mode: lane-binding-unenforced: sealed lanes bind callers only under 'require' (got '${identity.mode}')`)
   }
+  // Accounts (ADR 0006, 0007): inside the deployment's Account boundary, models from the effective catalog.
+  let accounts: AccountsSection | undefined
+  if (raw.accounts !== undefined && opts.accounts) {
+    const ai = accountsIssues(raw.accounts, { ...opts.accounts, ...(catalog ? { catalog } : {}) })
+    if (ai.length > 0) issues.push(...ai)
+    else accounts = structuredClone(raw.accounts) as AccountsSection
+  }
   if (issues.length > 0 || !policy || seq === undefined) return { ok: false, issues }
   const doc: ConfigDocument = { schemaVersion: 1, version: raw.version as string, seq, policy, access }
+  if (accounts) doc.accounts = accounts
   if (assessor) doc.assessor = assessor
   if (identity) doc.identity = identity
   if (providers) doc.providers = providers

@@ -10,7 +10,7 @@ export const PROJECT_ACTIONS = ['bedrock:InvokeModel'] as const
 export const MANTLE_ACTIONS = ['bedrock-mantle:CreateInference'] as const
 
 /** What the statements need from a catalog entry: a `PriceCatalog` satisfies `ScopeCatalog`. */
-export type ScopeEntry = Pick<ModelPrice, 'modelId' | 'endpointScope' | 'service'>
+export type ScopeEntry = Pick<ModelPrice, 'modelId' | 'endpointScope' | 'service' | 'regions'>
 export interface ScopeCatalog { readonly models: readonly ScopeEntry[] }
 
 /** `global.anthropic.claude-haiku-5-5` -> `anthropic.claude-haiku-5-5` (the foundation model behind a profile). */
@@ -74,13 +74,20 @@ export const mantleProjectArn = (region: string, account: string): string => `ar
 export const mantleIds = (ids: readonly string[], catalog: ScopeCatalog): string[] =>
   ids.filter((id) => catalog.models.some((m) => m.modelId === id && m.service === 'mantle')).sort()
 
+/** The Regions of the Mantle models among `ids` (their catalog `regions`, else `region`), sorted. */
+export const mantleRegionsFor = (ids: readonly string[], catalog: ScopeCatalog, region: string): string[] =>
+  [...new Set(ids.flatMap((id) => { const m = catalog.models.find((x) => x.modelId === id); return m?.service === 'mantle' ? (m.regions?.length ? m.regions : [region]) : [] }))].sort()
+
 /**
- * bedrock-mantle:CreateInference on the default project, limited to these models with the bedrock-mantle:Model
- * condition key (Service Authorization Reference, Amazon Bedrock Powered by AWS Mantle). Undefined for none.
+ * bedrock-mantle:CreateInference on the default project of each Region (the deploy Region, or the Home AWS account's
+ * Accounts in other Regions, which the task role signs for itself), limited to these models with the
+ * bedrock-mantle:Model condition key (Service Authorization Reference, Amazon Bedrock Powered by AWS Mantle).
+ * Undefined for none. `regions` may be one Region (a string) for the deploy Region alone.
  */
-export function mantleStatement(ids: readonly string[], region: string, account: string): InvokeStatement | undefined {
+export function mantleStatement(ids: readonly string[], regions: string | readonly string[], account: string): InvokeStatement | undefined {
   if (!ids.length) return undefined
-  return { sid: 'MantleInference', resources: [mantleProjectArn(region, account)], conditions: { StringEquals: { 'bedrock-mantle:Model': [...ids].sort() } } }
+  const rs = typeof regions === 'string' ? [regions] : [...new Set(regions)].sort()
+  return { sid: 'MantleInference', resources: rs.map((r) => mantleProjectArn(r, account)), conditions: { StringEquals: { 'bedrock-mantle:Model': [...ids].sort() } } }
 }
 
 /**
@@ -89,12 +96,14 @@ export function mantleStatement(ids: readonly string[], region: string, account:
  * The foundation-model ARN without a Region is listed on its own (not left to `*` matching an empty segment).
  */
 export interface BoundaryStatement { sid: string; actions: readonly string[]; resources: string[] }
-export function boundaryBedrockStatements(region: string, account: string, opts: { mantle?: boolean } = {}): BoundaryStatement[] {
+export function boundaryBedrockStatements(region: string, account: string, opts: { mantle?: boolean; mantleRegions?: readonly string[] } = {}): BoundaryStatement[] {
+  // The deploy Region with -c mantle=on, plus the Regions of Accounts in the Home AWS account (-c accountRegions).
+  const mantle = [...(opts.mantle ? [region] : []), ...(opts.mantleRegions ?? [])]
   return [
     { sid: 'BedrockInvoke', actions: INVOKE_ACTIONS, resources: [`arn:aws:bedrock:${region}:${account}:inference-profile/*`,
       'arn:aws:bedrock:*::foundation-model/*', 'arn:aws:bedrock:::foundation-model/*'] },
     { sid: 'BedrockResponsesProject', actions: PROJECT_ACTIONS, resources: [`arn:aws:bedrock:${region}:${account}:project/*`] },
-    // Only for a deployment with the Mantle service (-c mantle=on): without it the boundary allows no Mantle inference.
-    ...(opts.mantle ? [{ sid: 'BedrockMantleInference', actions: MANTLE_ACTIONS, resources: [mantleProjectArn(region, account)] }] : []),
+    // Without -c mantle=on and without Account Regions the boundary allows no Mantle inference.
+    ...(mantle.length ? [{ sid: 'BedrockMantleInference', actions: MANTLE_ACTIONS, resources: [...new Set(mantle)].sort().map((r) => mantleProjectArn(r, account)) }] : []),
   ]
 }

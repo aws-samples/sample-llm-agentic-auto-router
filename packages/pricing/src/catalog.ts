@@ -27,6 +27,12 @@ export function serviceProblems(m: Record<string, any>, p: string): string[] {
     if (m.endpointScope !== 'in-region') errors.push(`${p}endpointScope: a mantle model is in-region (Mantle has no inference profiles)`)
     if (m.provider !== undefined || (typeof m.modelId === 'string' && m.modelId.includes('/'))) errors.push(`${p}service: a mantle model is a Bedrock model (no provider)`)
   } else if (m.pathPrefix !== undefined) errors.push(`${p}pathPrefix: only for a mantle model`)
+  if (m.regions !== undefined) {
+    const r = m.regions
+    if (m.service !== 'mantle') errors.push(`${p}regions: only for a mantle model`)
+    else if (!Array.isArray(r) || r.length === 0 || r.length > 8 || !r.every((x: unknown) => typeof x === 'string' && /^[a-z]{2}(-[a-z]+)+-\d$/.test(x))
+      || new Set(r).size !== r.length || [...r].sort().join() !== r.join()) errors.push(`${p}regions: 1-8 distinct AWS Regions, sorted`)
+  }
   return errors
 }
 
