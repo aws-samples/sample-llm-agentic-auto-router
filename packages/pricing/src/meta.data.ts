@@ -843,7 +843,8 @@ export const FAMILY_DEFAULTS: FamilyDefaults = {
           ],
           "defaultTtl": "30m"
         },
-        "longContextAboveTokens": 272000
+        "longContextAboveTokens": 272000,
+        "mantlePathPrefix": "/openai/v1"
       },
       "sku": {
         "schemes": [
@@ -889,7 +890,8 @@ export const FAMILY_DEFAULTS: FamilyDefaults = {
         "prefixes": {
           "global": "{baseId}-mantle",
           "geo": "{baseId}-mantle",
-          "in-region": "{baseId}"
+          "in-region": "{baseId}",
+          "mantle": "{baseId}-mantle"
         }
       }
     },
@@ -925,7 +927,8 @@ export const FAMILY_DEFAULTS: FamilyDefaults = {
         "prefixes": {
           "global": "{baseId}-mantle",
           "geo": "{baseId}-mantle",
-          "in-region": "{baseId}"
+          "in-region": "{baseId}",
+          "mantle": "{baseId}-mantle"
         }
       }
     }

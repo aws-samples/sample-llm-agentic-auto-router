@@ -133,7 +133,7 @@ V9d 验证结果（hop 形态，router 位置为 echo stub，无 Bedrock 调用�
 2. **body 校验**：≤ 10 MiB（413）、合法 JSON（400）、无重复顶层 key（400）；具体模型 id 必须在 catalog ∩（pool ∪ failover ∪ observe 默认 ∪ lane 模型）内，否则 400 `pin-not-allowed`。
 3. **决策**：解析调用方的 lane 绑定（绑定的 lane 不可用时 403 `lane-unavailable`，在读 body 之前）→ `summarize` → `decide`（可选 assessor；lane 先于一切，§6.7）→ beta 兼容性 veto（目标模型已知不接受某个 `anthropic-beta` 时，不切过去；在 lane 里只在 lane 的模型之间换）。
 4. **改写**：用最小的顶层 JSON 扫描器只替换 `model` 的值，其余字节不动（有 property test 保证）。可选 hint：Chat 流式请求注入 `stream_options.include_usage` 再把 usage 剥掉（`inject-strip`），否则 Bedrock 不返回 usage。剥的方式：丢掉只装 usage 的 chunk，其余每个 chunk 删掉顶层 `usage` 字段，不论它的值是什么（Bedrock 给的是 `null`；有些 OpenAI 兼容的提供方在每个 chunk 都给一个累计的 usage 对象，也没有单独的 usage chunk）。计费在剥之前读取每个 chunk。另有四处 Bedrock 兼容性修正（`bedrock-compat.ts`，默认开启，没有需要修正的内容时请求原样转发，每次修正都记入日志的 `sanitized` / `bodyEdits`）：去掉 Bedrock 会以 400 拒绝的 `anthropic-beta` 值（只动 header）；Messages 的 `metadata.user_id` 不符合 Bedrock 接受的字符集时换成它的 sha256；Chat 请求发往 GPT 模型时把 `max_tokens` 改名为 `max_completion_tokens`；Chat 请求带 function tools 发往 GPT 模型、且没有 `reasoning_effort` 时插入 `"reasoning_effort":"none"`（否则 Bedrock 返回 400）。
-5. **转发**：SigV4（service `bedrock`）调用 `bedrock-runtime.<region>.amazonaws.com`。首字节前遇到的状态在 `failover.profileRotateOn` 里（默认只有 429；网络错误按 502 计），并且 policy 给该模型配置了 failover profile 时，换 profile 重试一次（在 lane 里只用 lane 条目自己的 `failover` 列表）。5xx 默认不重试，直接返回客户端；网关没有 fallback，下一次请求的 core failover 仍按原策略执行。
+5. **转发**：SigV4（service `bedrock`）调用 `bedrock-runtime.<region>.amazonaws.com`；catalog 里 `service: "mantle"` 的模型（Bedrock service 为 Mantle）改用 SigV4（service `bedrock-mantle`）调用 `bedrock-mantle.<region>.api.aws`，OpenAI 两种接口走该模型的 `pathPrefix`（`/v1` 或 `/openai/v1`），Messages 走 `/anthropic/v1/messages`，经 VPC 内的 bedrock-mantle interface endpoint（部署时 `-c mantle=on`）。两种 Bedrock service 之间不做 profile failover。首字节前遇到的状态在 `failover.profileRotateOn` 里（默认只有 429；网络错误按 502 计），并且 policy 给该模型配置了 failover profile 时，换 profile 重试一次（在 lane 里只用 lane 条目自己的 `failover` 列表）。5xx 默认不重试，直接返回客户端；网关没有 fallback，下一次请求的 core failover 仍按原策略执行。
 6. **回传**：响应头先写 `x-router-decision: <action>;<point>;<mode>`、`x-router-model`、`x-router-reason`，然后边收边转发；tee 出一路 SSE 解析器累计 usage。针对 hop 的流限制：
    - 上游静默期间，每隔 `ROUTER_SSE_HEARTBEAT_MS`（默认 60 s，0 表示关闭）在完整帧之间写一个 SSE comment（`: keepalive`），覆盖 60–240 s 的静默，避免被 API Gateway 5 分钟的 idle timeout 切断。SDK 会忽略 SSE comment。
    - 上游静默达到 240 s 时视为上游已死（`idle-timeout`，记为 `mid-stream`）。
@@ -467,7 +467,7 @@ npx cdk deploy -c region=<region> -c account=<account> -c tags='{"Owner":"team-x
 
 | 组成 | 数量 | 单价 | 每月（730 小时） |
 |---|---|---|---|
-| Interface VPC endpoint（bedrock-runtime、ecr.api、ecr.dkr、logs、execute-api） | 5 个 × 2 AZ | $0.013 / endpoint-AZ-小时 | ≈ $94.90 |
+| Interface VPC endpoint（bedrock-runtime、ecr.api、ecr.dkr、logs、execute-api；`-c mantle=on` 时再加 bedrock-mantle，约多 $19） | 5 个 × 2 AZ | $0.013 / endpoint-AZ-小时 | ≈ $94.90 |
 | Network Load Balancer | 1 | $0.0252 / 小时 | ≈ $18.40 |
 | **合计** | | | **≈ $113** |
 

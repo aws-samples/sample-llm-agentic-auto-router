@@ -1,7 +1,7 @@
 import { CATALOGS } from './catalog.data.ts'
 import { CatalogError } from './errors.ts'
 import { providerIdProblems } from './providers.ts'
-import type { CacheTtl, Dialect, ModelPrice, PriceCatalog, PricedServiceTier, ServiceTier, UsdPerMTok } from './types.ts'
+import type { BedrockService, CacheTtl, Dialect, MantlePathPrefix, ModelPrice, PriceCatalog, PricedServiceTier, ServiceTier, UsdPerMTok } from './types.ts'
 
 // Enumerations shared with the models-file validator (meta.ts). Internal: not re-exported from index.ts.
 export const DIALECTS: readonly Dialect[] = ['anthropic-messages', 'openai-chat', 'openai-responses']
@@ -12,6 +12,23 @@ export const SCOPES = ['global', 'geo', 'in-region'] as const
 export const CACHE_MODES = ['explicit', 'implicit', 'both', 'none'] as const
 export const SERVICE_TIERS: readonly ServiceTier[] = ['default', 'flex', 'priority']
 export const PRICED_SERVICE_TIERS: readonly PricedServiceTier[] = ['flex', 'priority']
+export const BEDROCK_SERVICES: readonly BedrockService[] = ['runtime', 'mantle']
+export const MANTLE_PATH_PREFIXES: readonly MantlePathPrefix[] = ['/v1', '/openai/v1']
+
+/** The Bedrock service of a catalog entry (absent = `runtime`). */
+export const serviceOf = (m: Pick<ModelPrice, 'service'> | undefined): BedrockService => m?.service ?? 'runtime'
+
+/** Problems of the Bedrock service fields of one entry (catalog entries and stored models share them). */
+export function serviceProblems(m: Record<string, any>, p: string): string[] {
+  const errors: string[] = []
+  if (m.service !== undefined && !BEDROCK_SERVICES.includes(m.service)) errors.push(`${p}service: invalid '${String(m.service)}' (${BEDROCK_SERVICES.join('|')})`)
+  if (m.service === 'mantle') {
+    if (m.pathPrefix === undefined || !MANTLE_PATH_PREFIXES.includes(m.pathPrefix)) errors.push(`${p}pathPrefix: ${MANTLE_PATH_PREFIXES.join('|')} required for a mantle model`)
+    if (m.endpointScope !== 'in-region') errors.push(`${p}endpointScope: a mantle model is in-region (Mantle has no inference profiles)`)
+    if (m.provider !== undefined || (typeof m.modelId === 'string' && m.modelId.includes('/'))) errors.push(`${p}service: a mantle model is a Bedrock model (no provider)`)
+  } else if (m.pathPrefix !== undefined) errors.push(`${p}pathPrefix: only for a mantle model`)
+  return errors
+}
 
 const cached = new Map<string, PriceCatalog>()
 
@@ -104,6 +121,7 @@ function checkModelPrice(value: unknown, at: string, errors: string[]): void {
     if (isObject(lc)) checkPrice(lc.price, `${at}.longContext.price`, errors)
   }
   if (m.serviceTier !== undefined && !SERVICE_TIERS.includes(m.serviceTier)) errors.push(`${at}.serviceTier: invalid '${String(m.serviceTier)}'`)
+  errors.push(...serviceProblems(m, `${at}.`))
   const cache = m.cache
   if (!isObject(cache)) {
     errors.push(`${at}.cache: required`)

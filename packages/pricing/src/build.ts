@@ -46,7 +46,11 @@ export interface ModelLifecycle { status: string; startOfLifeTime?: string; endO
 /** One ListFoundationModels entry. `modelName` and `lifecycle` are recorded by the TypeScript capture only. */
 export interface SnapshotFoundationModel { modelId: string; inferenceTypesSupported: string[]; modelName?: string; lifecycle?: ModelLifecycle }
 
-export interface IdsSnapshot { region: string; inferenceProfileIds: string[]; foundationModels: SnapshotFoundationModel[] }
+/**
+ * `mantleModelIds`: the ids Mantle's `GET /v1/models` lists as available in the Region (Home account). Absent = the
+ * listing was not taken or failed: Mantle availability is then unknown, and nothing about it changes.
+ */
+export interface IdsSnapshot { region: string; inferenceProfileIds: string[]; foundationModels: SnapshotFoundationModel[]; mantleModelIds?: string[] }
 
 export interface BuildOptions { version?: string; asOf?: string }
 
@@ -59,11 +63,13 @@ export type PriceField = 'input' | 'output' | 'cacheRead' | `write:${CacheTtl}`
  * tier (`_global_flex`, `-global-flex`, `-flex`; mantle in-Region `-flex`); the claude-legacy scheme has none. Every
  * bundled catalog is rebuilt in the tests.
  */
-export function usageKey(meta: Pick<ModelMeta, 'sku' | 'endpointScope'>, field: PriceField, long: boolean, tier: ServiceTier = 'default'): string | undefined {
+export function usageKey(meta: Pick<ModelMeta, 'sku' | 'endpointScope' | 'service'>, field: PriceField, long: boolean, tier: ServiceTier = 'default'): string | undefined {
   const sku = meta.sku
   if (!sku) return undefined
   const global = meta.endpointScope === 'global'
-  const inRegion = meta.endpointScope === 'in-region'
+  // A Mantle model is in-Region, but its mantle-scheme rows are the `-mantle-…-standard` ones (the bare in-Region rows
+  // are bedrock-runtime's); claude/gpt rows are the regional `_standard` ones either way.
+  const inRegion = meta.endpointScope === 'in-region' && meta.service !== 'mantle'
   const lc = long ? '_long_ctx' : ''
   const tierName = tier === 'default' ? 'standard' : tier
   if (sku.scheme === 'claude' || sku.scheme === 'gpt') {
@@ -85,15 +91,20 @@ export function usageKey(meta: Pick<ModelMeta, 'sku' | 'endpointScope'>, field: 
   return base && `${sku.prefix}-${base}${suffix}`
 }
 
-/** Whether the Region offers the id: an inference profile, or an on-demand foundation model for in-Region ids. */
-export function isOffered(meta: Pick<ModelMeta, 'modelId' | 'endpointScope'>, ids: IdsSnapshot): boolean {
+/**
+ * Whether the Region offers the id: an inference profile, an on-demand foundation model for in-Region ids, or a Mantle
+ * model in the Mantle listing (true while the listing is unknown: see IdsSnapshot.mantleModelIds).
+ */
+export function isOffered(meta: Pick<ModelMeta, 'modelId' | 'endpointScope' | 'service'>, ids: IdsSnapshot): boolean {
+  if (meta.service === 'mantle') return ids.mantleModelIds === undefined || ids.mantleModelIds.includes(meta.modelId)
   return meta.endpointScope === 'in-region'
     ? ids.foundationModels.some((f) => f.modelId === meta.modelId && f.inferenceTypesSupported.includes('ON_DEMAND'))
     : ids.inferenceProfileIds.includes(meta.modelId)
 }
 
 /** The `excluded` reason buildCatalog records for a model the Region does not offer. */
-export function notOfferedReason(meta: Pick<ModelMeta, 'endpointScope'>, region: string): string {
+export function notOfferedReason(meta: Pick<ModelMeta, 'endpointScope' | 'service'>, region: string): string {
+  if (meta.service === 'mantle') return `not offered in ${region} (not in the bedrock-mantle model list)`
   return `not offered in ${region} (no ${meta.endpointScope === 'in-region' ? 'on-demand foundation model' : 'inference profile'})`
 }
 
@@ -176,13 +187,10 @@ function toEntry(meta: ModelMeta, price: UsdPerMTok, longPrice: UsdPerMTok | und
 export function buildCatalog(models: ModelsFile, prices: PriceListSnapshot, ids: IdsSnapshot, o: BuildOptions = {}): PriceCatalog {
   if (prices.region !== ids.region) throw new Error(`snapshot regions differ: ${prices.region} vs ${ids.region}`)
   const region = prices.region
-  const profiles = new Set(ids.inferenceProfileIds)
-  const onDemand = new Set(ids.foundationModels.filter((f) => f.inferenceTypesSupported.includes('ON_DEMAND')).map((f) => f.modelId))
   const out: ModelPrice[] = []
   const excluded = [...(models.excluded ?? [])]
   for (const meta of models.models) {
-    const available = meta.endpointScope === 'in-region' ? onDemand.has(meta.modelId) : profiles.has(meta.modelId)
-    if (!available) { excluded.push({ modelId: meta.modelId, reason: notOfferedReason(meta, region) }); continue }
+    if (!isOffered(meta, ids)) { excluded.push({ modelId: meta.modelId, reason: notOfferedReason(meta, region) }); continue }
     if (!meta.sku) {
       const card = modelCardEntry(meta)
       if ('reason' in card) excluded.push({ modelId: meta.modelId, reason: card.reason })

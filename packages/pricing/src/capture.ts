@@ -42,6 +42,11 @@ export interface CaptureClients {
   listInferenceProfiles(): Promise<InferenceProfileInfo[]>
   /** bedrock:ListFoundationModels in the deploy Region. */
   listFoundationModels(): Promise<FoundationModelInfo[]>
+  /**
+   * bedrock-mantle `GET /v1/models` in the deploy Region (Home account), ids with status `available`. Optional: absent,
+   * or a call that throws, leaves the snapshot without `mantleModelIds` (Mantle availability unknown).
+   */
+  listMantleModels?(): Promise<string[]>
 }
 
 export interface CaptureOptions {
@@ -70,6 +75,12 @@ export interface CatalogSnapshot {
   tierRows?: true
   inferenceProfileIds: string[]
   foundationModels: SnapshotFoundationModel[]
+  /** Mantle model ids (IdsSnapshot.mantleModelIds); absent when Mantle was not listed or its listing failed. */
+  mantleModelIds?: string[]
+  /** Why the Mantle listing failed (the lister's error message: an HTTP status or a shape problem, never a body). */
+  mantleListingError?: string
+  /** `mantleModelIds` are the last trusted listing's, carried over a failed or untrusted one (catalog-refresh). */
+  mantleModelIdsCarried?: true
 }
 
 /**
@@ -92,6 +103,15 @@ export async function captureSnapshot(clients: CaptureClients, o: CaptureOptions
     .filter((m) => providers.test(m.modelId))
     .map(toSnapshotModel)
     .sort((a, b) => byCodePoint(a.modelId, b.modelId))
+  // A failed Mantle listing must not look like "Mantle offers nothing" (that would retire every Mantle model).
+  let mantleModelIds: string[] | undefined
+  let mantleListingError: string | undefined
+  if (clients.listMantleModels) {
+    try { mantleModelIds = [...new Set((await clients.listMantleModels()).filter((id) => providers.test(id)))].sort(byCodePoint) } catch (e) {
+      mantleModelIds = undefined
+      mantleListingError = String((e as Error)?.message ?? e).replace(/[^\x20-\x7e]/g, '?').slice(0, 120)
+    }
+  }
 
   const skuNames = new Set(o.skuNames)
   const names = new Set(skuNames)
@@ -116,7 +136,7 @@ export async function captureSnapshot(clients: CaptureClients, o: CaptureOptions
   return {
     schemaVersion: 1, capturedAt: o.capturedAt ?? new Date().toISOString(), region: o.region, rows, fallback,
     missing: missing.filter((n) => skuNames.has(n) && !(n in fallback)), tierRows: true,
-    inferenceProfileIds: profiles, foundationModels,
+    inferenceProfileIds: profiles, foundationModels, ...(mantleModelIds ? { mantleModelIds } : {}), ...(mantleListingError ? { mantleListingError } : {}),
   }
 }
 
@@ -178,6 +198,7 @@ export function mergeSnapshots(prices: PriceListSnapshot & { missing?: string[] 
     fallback: structuredClone(prices.fallback ?? {}), missing: [...(prices.missing ?? [])],
     ...(prices.tierRows ? { tierRows: true as const } : {}),
     inferenceProfileIds: [...ids.inferenceProfileIds], foundationModels: structuredClone(ids.foundationModels),
+    ...(ids.mantleModelIds ? { mantleModelIds: [...ids.mantleModelIds] } : {}),
   })
 }
 
@@ -185,7 +206,7 @@ export function mergeSnapshots(prices: PriceListSnapshot & { missing?: string[] 
 export function splitSnapshot(s: CatalogSnapshot): { prices: PriceListSnapshot; ids: IdsSnapshot } {
   return {
     prices: { capturedAt: s.capturedAt.slice(0, 10), region: s.region, rows: s.rows, fallback: s.fallback, ...(s.tierRows ? { tierRows: true as const } : {}) },
-    ids: { region: s.region, inferenceProfileIds: s.inferenceProfileIds, foundationModels: s.foundationModels },
+    ids: { region: s.region, inferenceProfileIds: s.inferenceProfileIds, foundationModels: s.foundationModels, ...(s.mantleModelIds ? { mantleModelIds: s.mantleModelIds } : {}) },
   }
 }
 
@@ -210,6 +231,9 @@ export function validateSnapshot(value: unknown): CatalogSnapshot {
   if (!Array.isArray(s.missing) || !s.missing.every((x) => typeof x === 'string')) errors.push('missing: string array required')
   if (s.tierRows !== undefined && s.tierRows !== true) errors.push('tierRows: true or absent')
   if (!Array.isArray(s.inferenceProfileIds) || !s.inferenceProfileIds.every((x) => typeof x === 'string')) errors.push('inferenceProfileIds: string array required')
+  if (s.mantleListingError !== undefined && typeof s.mantleListingError !== 'string') errors.push('mantleListingError: string or absent')
+  if (s.mantleModelIdsCarried !== undefined && s.mantleModelIdsCarried !== true) errors.push('mantleModelIdsCarried: true or absent')
+  if (s.mantleModelIds !== undefined && (!Array.isArray(s.mantleModelIds) || !s.mantleModelIds.every((x) => typeof x === 'string'))) errors.push('mantleModelIds: string array or absent')
   if (!Array.isArray(s.foundationModels)) errors.push('foundationModels: array required')
   else for (const [i, m] of s.foundationModels.entries()) {
     if (!isObject(m) || typeof m.modelId !== 'string' || !Array.isArray(m.inferenceTypesSupported)) errors.push(`foundationModels[${i}]: { modelId, inferenceTypesSupported } required`)

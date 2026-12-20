@@ -2,11 +2,11 @@
 // v1 is the shipped data/models.json (curated, no states). v2 adds per model a state, the source of every metadata
 // field, the Bedrock display name and lifecycle, and timestamps. Pure: no I/O, no clock unless a default `now`.
 import { modelCardEntry, type ModelLifecycle, type ModelMeta, type ModelsFile, type SkuScheme } from './build.ts'
-import { CACHE_MODES, checkPrice, checkTierPrices, DIALECTS, FAMILIES, isObject, modelPriceProblems, SCOPES, SERVICE_TIERS, TIERS, TTLS } from './catalog.ts'
+import { CACHE_MODES, checkPrice, checkTierPrices, DIALECTS, FAMILIES, isObject, modelPriceProblems, SCOPES, SERVICE_TIERS, serviceProblems, TIERS, TTLS } from './catalog.ts'
 import { CatalogError } from './errors.ts'
 import { SHIPPED_MODELS } from './meta.data.ts'
 import { lineOf } from './templates.ts'
-import type { CacheTtl, ServiceTier } from './types.ts'
+import type { CacheTtl, MantlePathPrefix, ServiceTier } from './types.ts'
 
 export type ModelState = 'confirmed' | 'pending' | 'unclassified' | 'retired'
 export const MODEL_STATES: readonly ModelState[] = ['confirmed', 'pending', 'unclassified', 'retired']
@@ -26,7 +26,7 @@ export type FieldSource = 'shipped' | 'api' | 'admin' | `template:${string}`
 export const META_FIELDS = [
   'family', 'tier', 'dialects', 'endpointScope', 'contextWindow',
   'cache.mode', 'cache.minTokens', 'cache.ttls', 'cache.defaultTtl',
-  'longContextAboveTokens', 'sku', 'modelCardPrice', 'serviceTier',
+  'longContextAboveTokens', 'sku', 'modelCardPrice', 'serviceTier', 'pathPrefix',
 ] as const
 export type MetaField = (typeof META_FIELDS)[number]
 
@@ -99,6 +99,8 @@ export function toModelMeta(m: StoredModel): ModelMeta {
   if (m.sku !== undefined) out.sku = { ...m.sku }
   if (m.modelCardPrice !== undefined) out.modelCardPrice = structuredClone(m.modelCardPrice)
   if (m.serviceTier !== undefined) out.serviceTier = m.serviceTier
+  if (m.service !== undefined) out.service = m.service
+  if (m.pathPrefix !== undefined) out.pathPrefix = m.pathPrefix
   return out
 }
 
@@ -147,6 +149,8 @@ export interface ModelEdit {
   modelCardPrice?: NonNullable<ModelMeta['modelCardPrice']> | null
   /** The service tier the router asks for when the client sends none; `null` removes it (= `default`). */
   serviceTier?: ServiceTier | null
+  /** A Mantle model's route prefix (a wrong one gets Mantle's 400 "isn't supported on this route"). Mantle models only. */
+  pathPrefix?: MantlePathPrefix
   notes?: string | null
 }
 
@@ -170,6 +174,7 @@ export function editModel(file: ModelsFileV2, modelId: string, edit: ModelEdit, 
     if (edit.sku !== undefined) { setOptional(out, 'sku', edit.sku && { ...edit.sku }); mark('sku') }
     if (edit.modelCardPrice !== undefined) { setOptional(out, 'modelCardPrice', edit.modelCardPrice && structuredClone(edit.modelCardPrice)); mark('modelCardPrice') }
     if (edit.serviceTier !== undefined) { setOptional(out, 'serviceTier', edit.serviceTier); mark('serviceTier') }
+    if (edit.pathPrefix !== undefined) { out.pathPrefix = edit.pathPrefix; mark('pathPrefix') }
     // An admin who sets a family classifies the model.
     if (out.state === 'unclassified' && edit.family !== undefined) { out.state = 'pending'; delete out.stateReason }
     if (out.state === 'pending') {
@@ -299,6 +304,7 @@ function checkMeta(m: Record<string, any>, at: string, errors: string[]): void {
     }
   }
   if (m.serviceTier !== undefined && !SERVICE_TIERS.includes(m.serviceTier)) errors.push(`${p}serviceTier: invalid '${String(m.serviceTier)}' (${SERVICE_TIERS.join('|')})`)
+  errors.push(...serviceProblems(m, p))
 }
 
 /** Value of a tracked field (undefined when absent). */

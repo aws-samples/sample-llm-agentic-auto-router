@@ -1,6 +1,6 @@
 // Test-only helpers: a fake bedrock-runtime on 127.0.0.1 that replays the pricing fixtures, a fake compatible upstream
-// (a registry provider: OpenAI Chat/Responses + Anthropic Messages), and a router started on 127.0.0.1:0 with a fake
-// signer. Excluded from the build.
+// (a registry provider: OpenAI Chat/Responses + Anthropic Messages), a fake bedrock-mantle, and a router started on
+// 127.0.0.1:0 with fake signers. Excluded from the build.
 import { readFileSync } from 'node:fs'
 import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -244,6 +244,33 @@ export function testRegistry(base: URL | string, over: Partial<ProviderRegistry[
   }
 }
 
+// ---------------------------------------------------------------- fake bedrock-mantle
+
+/** A fake signer for the Mantle service: marks the signing name so tests see which signer signed. */
+export const fakeMantleSigner: Signer = {
+  async sign({ headers }) { return { ...headers, authorization: 'AWS4-HMAC-SHA256 FAKE-SIG bedrock-mantle', 'x-amz-date': '20261220T000000Z' } },
+}
+
+/**
+ * A local bedrock-mantle on 127.0.0.1: POST <prefix>/chat/completions and <prefix>/responses for the models in
+ * `prefixes` (model id → `/v1` or `/openai/v1`), and /anthropic/v1/messages. A model on the wrong prefix gets Mantle's
+ * 400 "isn't supported on this route". Default answers are compatReply; `script` may answer first.
+ */
+export async function startFakeMantle(prefixes: Record<string, '/v1' | '/openai/v1'>, script?: (r: Recorded, dialect: Dialect) => Reply | undefined): Promise<FakeCompatible> {
+  const failures: number[] = []
+  const fake = await startFakeBedrock((r) => {
+    const dialect = compatDialect(r.path)
+    const model = typeof r.json.model === 'string' ? r.json.model : ''
+    const prefix = dialect === 'anthropic-messages' ? '/anthropic/v1' : prefixes[model]
+    const ok = dialect !== undefined && prefix !== undefined && r.path.split('?', 1)[0] === `${prefix}${dialect === 'anthropic-messages' ? '/messages' : dialect === 'openai-chat' ? '/chat/completions' : '/responses'}`
+    if (!ok) return { status: 400, chunks: [JSON.stringify({ error: { message: `model ${model} isn't supported on this route`, type: 'invalid_request_error', code: 'model_not_supported' } })] }
+    const status = failures.shift()
+    if (status !== undefined) return { status, chunks: [compatError(dialect, status)] }
+    return script?.(r, dialect) ?? compatReply(dialect, r.json)
+  })
+  return { url: fake.url, requests: fake.requests, failNext: (status, times = 1) => { for (let i = 0; i < times; i++) failures.push(status) }, close: fake.close }
+}
+
 // ---------------------------------------------------------------- router under test
 
 export interface TestRouter { url: string; logs: Record<string, unknown>[]; lines: string[]; engine: Engine; close(): Promise<void>; drain(maxMs?: number): Promise<void>
@@ -257,6 +284,8 @@ export async function startRouter(upstream: URL, opts: { hopAuth?: HopAuth; hint
   catalog?: RouterConfig['catalog']
   /** config.modelUniverse (ROUTER_MODEL_UNIVERSE: the Bedrock IAM grant). */
   modelUniverse?: ReadonlySet<string>
+  /** config.mantleUpstream (a fake bedrock-mantle); the router signs Mantle calls with fakeMantleSigner. */
+  mantle?: URL
   /** A provider registry (config.providers); the router's provider upstreams read env secrets from `env`. */
   providers?: ProviderRegistry
   /** Options of the router's createProviders (default env: { [COMPAT_KEY_ENV]: COMPAT_KEY }). */
@@ -270,7 +299,7 @@ export async function startRouter(upstream: URL, opts: { hopAuth?: HopAuth; hint
     bind: '127.0.0.1', port: 0, maxBodyBytes: opts.maxBodyBytes ?? 16 * 1024 * 1024, region, upstream,
     hopAuth: opts.hopAuth ?? { kind: 'apigw-iam', gatewayRoleArn: TEST_ROLE_ARN, gatewayArn: TEST_GATEWAY_ARN, vpceId: TEST_VPCE },
     hints: { chatIncludeUsage: 'off', claudeAutoCache: false, claudeCacheTtl: 'keep', ...opts.hints },
-    policy, catalog, ...(opts.providers ? { providers: opts.providers } : {}), ...(opts.modelUniverse ? { modelUniverse: opts.modelUniverse } : {}), fault: opts.fault ?? 'none', timeouts: { ...DEFAULT_TIMEOUTS, ...opts.timeouts }, assessor: { mode: 'off' },
+    policy, catalog, ...(opts.mantle ? { mantleUpstream: opts.mantle } : {}), ...(opts.providers ? { providers: opts.providers } : {}), ...(opts.modelUniverse ? { modelUniverse: opts.modelUniverse } : {}), fault: opts.fault ?? 'none', timeouts: { ...DEFAULT_TIMEOUTS, ...opts.timeouts }, assessor: { mode: 'off' },
   }
   const store = opts.store ?? new InMemoryStateStore()
   const lines: string[] = []
@@ -281,7 +310,7 @@ export async function startRouter(upstream: URL, opts: { hopAuth?: HopAuth; hint
   const providers = createProviders(opts.providers, { env: { [COMPAT_KEY_ENV]: COMPAT_KEY }, sink, ...opts.providerOptions })
   const engine = opts.wrapEngine ? opts.wrapEngine(real) : real
   const { server, drain, shutdown } = createRouter({
-    config, ...(runtime ? { runtime } : { engine }), store, signer: fakeSigner, providers, sleep: async () => undefined, sink,
+    config, ...(runtime ? { runtime } : { engine }), store, signer: fakeSigner, mantleSigner: fakeMantleSigner, providers, sleep: async () => undefined, sink,
     ...opts.deps,
   })
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))

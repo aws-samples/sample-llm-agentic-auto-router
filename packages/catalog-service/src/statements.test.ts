@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { baseModelId, boundaryBedrockStatements, INVOKE_ACTIONS, invokeStatements, PROJECT_ACTIONS, responsesProjectStatement } from './statements.ts'
+import { baseModelId, boundaryBedrockStatements, INVOKE_ACTIONS, invokeStatements, MANTLE_ACTIONS, mantleIds, mantleStatement, PROJECT_ACTIONS, responsesProjectStatement } from './statements.ts'
 
 const ACCT = '1'.repeat(12)
 const R = 'ap-northeast-1'
@@ -7,6 +7,7 @@ const cat = { models: [
   { modelId: 'global.anthropic.claude-opus-5-5', endpointScope: 'global' as const },
   { modelId: 'jp.anthropic.claude-opus-5-5', endpointScope: 'geo' as const },
   { modelId: 'moonshotai.kimi-k2.5', endpointScope: 'in-region' as const },
+  { modelId: 'openai.gpt-6-astra', endpointScope: 'in-region' as const, service: 'mantle' as const },
 ] }
 const profile = (id: string) => `arn:aws:bedrock:${R}:${ACCT}:inference-profile/${id}`
 
@@ -46,10 +47,20 @@ describe('invokeStatements', () => {
   })
 
   it('the boundary: invoke on profiles, all foundation models and the project; nothing else', () => {
-    expect(boundaryBedrockStatements(R, ACCT)).toEqual([
+    expect(boundaryBedrockStatements(R, ACCT).map((b) => b.sid)).toEqual(['BedrockInvoke', 'BedrockResponsesProject']) // no Mantle by default
+    expect(boundaryBedrockStatements(R, ACCT, { mantle: true })).toEqual([
       { sid: 'BedrockInvoke', actions: INVOKE_ACTIONS, resources: [`arn:aws:bedrock:${R}:${ACCT}:inference-profile/*`,
         'arn:aws:bedrock:*::foundation-model/*', 'arn:aws:bedrock:::foundation-model/*'] },
       { sid: 'BedrockResponsesProject', actions: PROJECT_ACTIONS, resources: [`arn:aws:bedrock:${R}:${ACCT}:project/*`] },
+      { sid: 'BedrockMantleInference', actions: MANTLE_ACTIONS, resources: [`arn:aws:bedrock-mantle:${R}:${ACCT}:project/default`] },
     ])
+  })
+
+  it('Mantle: CreateInference on the default project, limited by bedrock-mantle:Model; never a bedrock-runtime resource', () => {
+    expect(invokeStatements(['openai.gpt-6-astra'], cat, R, ACCT)).toEqual([])
+    expect(mantleIds(['moonshotai.kimi-k2.5', 'openai.gpt-6-astra'], cat)).toEqual(['openai.gpt-6-astra'])
+    expect(mantleStatement([], R, ACCT)).toBeUndefined()
+    expect(mantleStatement(['openai.gpt-6-astra'], R, ACCT)).toEqual({ sid: 'MantleInference', resources: [`arn:aws:bedrock-mantle:${R}:${ACCT}:project/default`],
+      conditions: { StringEquals: { 'bedrock-mantle:Model': ['openai.gpt-6-astra'] } } })
   })
 })

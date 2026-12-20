@@ -125,7 +125,7 @@ export interface CatalogDiff {
   alertThresholdPercent: number
 }
 
-const META_KEYS = ['family', 'tier', 'dialects', 'endpointScope', 'contextWindow', 'cache', 'serviceTier', 'priceSource'] as const
+const META_KEYS = ['family', 'tier', 'dialects', 'endpointScope', 'contextWindow', 'cache', 'serviceTier', 'service', 'pathPrefix', 'priceSource'] as const
 
 /** Differences from `prev` (undefined: first version) to `next`. Alert when any price field moves by > threshold %. */
 export function diffCatalogs(prev: PriceCatalog | undefined, next: PriceCatalog, o: { alertThresholdPercent?: number } = {}): CatalogDiff {

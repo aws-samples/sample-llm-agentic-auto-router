@@ -1,6 +1,6 @@
 // Dynamic grant policies: names, documents, size limit, and the sticky assignment of models to policy slots. Pure.
 import { assertGrantModel, type GrantModel } from './grant-input.ts'
-import { INVOKE_ACTIONS, invokeStatements, PROJECT_ACTIONS, responsesProjectStatement } from './statements.ts'
+import { INVOKE_ACTIONS, invokeStatements, MANTLE_ACTIONS, mantleIds, mantleStatement, PROJECT_ACTIONS, responsesProjectStatement } from './statements.ts'
 
 /** Customer-managed policies per deployment (the task role's managed-policy quota is 10; CDK may add overflow policies). */
 export const DYN_POLICY_SLOTS = 4
@@ -20,27 +20,30 @@ export interface PolicyStatementJson {
 export interface PolicyDocumentJson { Version: '2012-10-17'; Statement: PolicyStatementJson[] }
 
 /**
- * The document for one slot: invokeStatements + the default-project statement for its Responses-capable models,
- * with the same actions as RouterStack's grants. Every model is re-validated here (last line of defence).
+ * The document for one slot: invokeStatements + the default-project statement for its Responses-capable runtime models
+ * + the Mantle statement for its Mantle models, with the same actions as RouterStack's grants. Every model is re-validated here (last line of defence).
  */
 export function policyDocument(models: readonly GrantModel[], region: string, account: string): PolicyDocumentJson {
   for (const m of models) assertGrantModel(m)
   const sorted = [...models].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   const ids = sorted.map((m) => m.id)
-  const catalog = { models: sorted.map((m) => ({ modelId: m.id, endpointScope: m.endpointScope })) }
+  const catalog = { models: sorted.map((m) => ({ modelId: m.id, endpointScope: m.endpointScope, ...(m.service ? { service: m.service } : {}) })) }
   const st = (sid: string, actions: readonly string[], resources: string[], conditions?: PolicyStatementJson['Condition']): PolicyStatementJson =>
     ({ Sid: `${SID_PREFIX}${sid}`, Effect: 'Allow', Action: [...actions], Resource: resources, ...(conditions ? { Condition: conditions } : {}) })
   const out = invokeStatements(ids, catalog, region, account).map((s) => st(s.sid, INVOKE_ACTIONS, s.resources, s.conditions))
-  const project = responsesProjectStatement(sorted.filter((m) => m.dialects.includes('openai-responses')).map((m) => m.id), region, account)
+  const project = responsesProjectStatement(sorted.filter((m) => m.service !== 'mantle' && m.dialects.includes('openai-responses')).map((m) => m.id), region, account)
   if (project) out.push(st(project.sid, PROJECT_ACTIONS, project.resources, project.conditions))
+  const mantle = mantleStatement(mantleIds(ids, catalog), region, account)
+  if (mantle) out.push(st(mantle.sid, MANTLE_ACTIONS, mantle.resources, mantle.conditions))
   return { Version: '2012-10-17', Statement: out }
 }
 
 export const documentText = (doc: PolicyDocumentJson): string => JSON.stringify(doc)
 
 /**
- * Model ids a dynamic document grants (profile ids from the profile statement, in-Region ids from theirs). Anything
- * unparseable yields no ids: its slot is then rewritten from the desired set.
+ * Model ids a dynamic document grants (profile ids from the profile statement, in-Region ids from theirs, Mantle ids
+ * from the Mantle statement's bedrock-mantle:Model condition). Anything unparseable yields no ids: its slot is then
+ * rewritten from the desired set.
  */
 export function documentModelIds(text: string): string[] {
   let doc: unknown
@@ -48,7 +51,12 @@ export function documentModelIds(text: string): string[] {
   const statements = (doc as { Statement?: unknown })?.Statement
   if (!Array.isArray(statements)) return []
   const ids = new Set<string>()
-  for (const s of statements as Array<{ Sid?: unknown; Resource?: unknown }>) {
+  for (const s of statements as Array<{ Sid?: unknown; Resource?: unknown; Condition?: unknown }>) {
+    if (s?.Sid === `${SID_PREFIX}MantleInference`) {
+      const v = (s.Condition as { StringEquals?: Record<string, unknown> } | undefined)?.StringEquals?.['bedrock-mantle:Model']
+      for (const id of Array.isArray(v) ? v : typeof v === 'string' ? [v] : []) if (typeof id === 'string') ids.add(id)
+      continue
+    }
     const res = Array.isArray(s?.Resource) ? s.Resource : typeof s?.Resource === 'string' ? [s.Resource] : []
     const marker = s?.Sid === `${SID_PREFIX}InferenceProfiles` ? ':inference-profile/' : s?.Sid === `${SID_PREFIX}InRegionModels` ? '::foundation-model/' : undefined
     if (!marker) continue

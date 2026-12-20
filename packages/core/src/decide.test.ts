@@ -161,6 +161,31 @@ describe('decide: families are scoped to one provider (external providers)', () 
   })
 })
 
+describe('decide: the Bedrock services (runtime, mantle) do not share provider state', () => {
+  // The same Claude line on bedrock-mantle (task 12-20 multi-account-mantle): same family, other Bedrock service.
+  const MANTLE_OPUS = 'anthropic.claude-opus-5-5'
+  const mantle = { ...structuredClone(priceOf(OPUS)), modelId: MANTLE_OPUS, endpointScope: 'in-region' as const, service: 'mantle' as const, pathPrefix: '/v1' as const }
+  const catalog = { ...fixtureCatalog, version: `${fixtureCatalog.version}+m1`, models: [...fixtureCatalog.models, mantle] }
+  const pool = (models: string[]) => testPolicy({
+    pools: {
+      'anthropic-messages': { defaultTier: 'standard', models: models.map((model) => ({ model })) },
+      'openai-chat': { defaultTier: 'standard', models: [{ model: SOL }] },
+      'openai-responses': { defaultTier: 'standard', models: [{ model: SOL }] },
+    },
+  })
+  const thinkingThenFrontier = async (hz: Harness, portable = false) => {
+    const conv = new Conversation().push(userText(big(2000)))
+    await hz.cc(conv.body())
+    conv.push(portable ? assistantText('answer') : assistantThinking('answer'), userText('next'))
+    return (await hz.cc(conv.body(), FRONTIER, { at: T0 + 10 * SEC })).decision
+  }
+
+  it('thinking signatures do not move from runtime to a Mantle model of the same family; portable state does', async () => {
+    expect(await thinkingThenFrontier(new Harness(pool([MANTLE_OPUS, SONNET]), { catalog }))).toMatchObject({ action: 'retain', model: SONNET, point: 'hard-lock-state' })
+    expect(await thinkingThenFrontier(new Harness(pool([MANTLE_OPUS, SONNET]), { catalog }), true)).toMatchObject({ action: 'switch', model: MANTLE_OPUS })
+  })
+})
+
 describe('decide: free break points', () => {
   it('scenario 7: idle > TTL is a free switch to the desired tier', async () => {
     const hz = new Harness()

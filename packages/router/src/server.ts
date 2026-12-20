@@ -6,14 +6,14 @@ import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Cap, CardContext, Decision, DecisionPatch, DeferredField, Engine, RequestSummary, StateStore } from '@auto-router/core'
 import { AccessCapError, LaneError, PinNotPortableError, pinAllowedByCap, RETRYABLE_STATUS, tierOfPoolModel, tierWithinCap } from '@auto-router/core'
-import { BEDROCK_PROVIDER, providerOf, splitModelId } from '@auto-router/pricing'
+import { BEDROCK_PROVIDER, providerOf, serviceOf, splitModelId, type ModelPrice, type PriceCatalog } from '@auto-router/pricing'
 import { ASSESSOR_GRACE_MS, type AssessorTrace, type RouterAssessor } from './assessor.ts'
 import { costBound, costFor, emit, hitRate, hopTokenOf, lineageLabel, loggedHeaders, stdoutSink, type LogSink, type RequestLog } from './account.ts'
 import { betaVeto, parseBetas, type BetaTable } from './beta.ts'
 import { chatTokenLimit, chatToolsReasoning, sanitizeMetadata, serviceTierFor, stripBetas } from './bedrock-compat.ts'
 import { BodyError, dropArrayItems, readBody, spliceTopLevel, topLevelMembers } from './body.ts'
-import type { RouterConfig } from './config.ts'
-import { failoverTargets, jitterMs } from './failover.ts'
+import { mantleUrl, type RouterConfig } from './config.ts'
+import { failoverTargets, jitterMs, rotationTarget } from './failover.ts'
 import { forward, upstreamHeaders, type Signer } from './forward.ts'
 import { applyBodyHints, coreHeaders } from './hints.ts'
 import { principalKey, type IdentityGate, type IdentityMode } from './identity.ts'
@@ -42,7 +42,13 @@ export interface RouterDeps {
   /** Engine for the fixed generation (ignored when `runtime` is given). */
   engine?: Engine
   store: StateStore
+  /** SigV4 signer for bedrock-runtime (signing name `bedrock`). */
   signer: Signer
+  /**
+   * SigV4 signer for the Mantle Bedrock service (signing name `bedrock-mantle`), used for catalog models with service
+   * `mantle`. Absent: `signer` (tests with a fake signer; main always passes one).
+   */
+  mantleSigner?: Signer
   /**
    * Registry provider upstreams of generations that carry none (Generation.providers: main's runtime builds one set per
    * generation). Default: built from config.providers with process.env and no Secrets Manager reader.
@@ -192,6 +198,15 @@ const headerSafe = (v: string, max = 256): string => v.slice(0, max).replace(/[^
 
 export function createRouter(deps: RouterDeps): Router {
   const { config, store, signer } = deps
+  const mantleSigner = deps.mantleSigner ?? signer
+  const mantleUpstream = config.mantleUpstream ?? mantleUrl(config.region)
+  // The Bedrock service of a model, per generation catalog (an id → entry map, built once per catalog).
+  const entries = new WeakMap<PriceCatalog, Map<string, ModelPrice>>()
+  const entryOf = (catalog: PriceCatalog, model: string): ModelPrice | undefined => {
+    let m = entries.get(catalog)
+    if (!m) { m = new Map(catalog.models.map((x) => [x.modelId, x])); entries.set(catalog, m) }
+    return m.get(model)
+  }
   const inbound = deps.inbound ?? createInboundCheck(config.hopAuth)
   const sink = deps.sink ?? stdoutSink
   const now = deps.now ?? Date.now
@@ -592,7 +607,9 @@ export function createRouter(deps: RouterDeps): Router {
     // The body for one attempt's model: the model splice, then the per-model edits: Chat token limit, Chat tools
     // reasoning effort, service tier (a failover to another model gets its own body). The edits of the attempt that is
     // relayed are logged; `tier` is the service tier it asks for (priced when the response reports none).
-    // A registry model gets its upstream name and no edits (they are Bedrock compatibility).
+    // A registry model gets its upstream name and no edits (they are Bedrock compatibility). Mantle models get the same
+    // edits as bedrock-runtime ones: the runtime 400s they work around name Mantle's own routes (/v1/chat/completions),
+    // so they come from the same OpenAI-compatible engine (unverified on Mantle itself; live fixtures in PR 4).
     const bodyFor = (model: string): { body: Buffer; edits: string[]; tier?: string } => {
       if (providerOf(model) !== BEDROCK_PROVIDER) return { body: spliceTopLevel(baseBody, 'model', JSON.stringify(splitModelId(model).upstreamModel)), edits: [] }
       const b = spliceTopLevel(baseBody, 'model', JSON.stringify(model))
@@ -641,10 +658,10 @@ export function createRouter(deps: RouterDeps): Router {
       if (faultAt && ++upstreamAttempts === faultAt) { return new Response('{"message":"fault-inject"}', { status: 503, headers: { 'content-type': 'application/json' } }) }
       if (deadline.signal.aborted) return { network: 'timeout' }
       if (noSecret) return { network: 'secret' }
-      const url = upstreamUrl(model, route.dialect, config.upstream, providers.get)
+      const url = upstreamUrl(model, route.dialect, { runtime: config.upstream, mantle: mantleUpstream, entry: (id) => entryOf(catalog, id) }, providers.get)
       if (!url) return { network: 'network' } // not reachable: the request's provider was resolved above
       try {
-        return await forward({ url, body: b, headers, ...(bedrock ? { signer } : {}),
+        return await forward({ url, body: b, headers, ...(bedrock ? { signer: serviceOf(entryOf(catalog, model)) === 'mantle' ? mantleSigner : signer } : {}),
           signal: AbortSignal.any([abort.signal, deadline.signal]), ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) })
       } catch (e) {
         if (abort.signal.aborted) return { network: 'aborted' }
@@ -663,7 +680,8 @@ export function createRouter(deps: RouterDeps): Router {
     const rotatable = (r: Response | { network: string }) => gen.policy.failover.profileRotateOn.includes(r instanceof Response ? r.status : 502)
     // Profiles are a Bedrock notion: no rotation from or to a registry model (core's sibling failover covers them).
     if (bedrock && failed(up) && rotatable(up) && !abort.signal.aborted && !deadline.signal.aborted && !chainLocked) {
-      const to = failoverTargets(gen.policy, route.dialect, decision.model, decision.lane?.name).find((m) => universe.has(m) && providerOf(m) === BEDROCK_PROVIDER)
+      // ... and never between the Bedrock services (runtime vs mantle; the policy check refuses such a list too).
+      const to = rotationTarget(failoverTargets(gen.policy, route.dialect, decision.model, decision.lane?.name), decision.model, universe, (id) => entryOf(catalog, id))
       if (to) {
         const status = up instanceof Response ? up.status : up.network
         if (up instanceof Response) await up.body?.cancel().catch(() => undefined)
@@ -680,6 +698,7 @@ export function createRouter(deps: RouterDeps): Router {
     }
     clearTimeout(deadlineTimer) // headers arrived (or every attempt failed): the body is governed by the idle timeout
     log.servedModel = served
+    if (bedrock && serviceOf(entryOf(catalog, served)) === 'mantle') log.bedrockService = 'mantle'
     if (edits.length) log.bodyEdits = edits
     if (!(up instanceof Response)) {
       // Nothing was served: no usage, and no failure to record (the model did not fail).

@@ -413,7 +413,8 @@ describe('console-managed providers (ADR 0002)', () => {
       expect(r.issues).toContainEqual(expect.objectContaining({ path: '/providers/providers/0/baseUrl', code: 'providers', rule: 'provider-outside-boundary' }))
       const env = { ...doc, providers: { providers: [{ ...newProvider('https://api.acme.internal.example'), auth: { scheme: 'bearer', secret: { env: 'ACME_KEY' } } }] } }
       const e = (await call(s, '/api/admin/config/validate', { method: 'POST', body: JSON.stringify({ document: env }) })).body
-      expect(e.issues.map((i: any) => i.path)).toContain('/providers/providers/0/auth/secret/env')
+      // The env secret is refused on the secret field (as console-api reports it: a path under auth/secret).
+      expect(e.issues).toContainEqual(expect.objectContaining({ path: '/providers/providers/0/auth/secret', code: 'providers', rule: 'provider-secret-not-allowed' }))
     } finally { await s.close() }
     const n = await startMock({ apiPort: 0, idpPort: 0, appOrigins: [APP], noBoundary: true })
     try {

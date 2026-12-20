@@ -1,5 +1,6 @@
-// Upstream call (design §2.1 forward.ts): bedrock-runtime with SigV4 (service bedrock, signed payload), or a registry
-// provider (providers.ts) unsigned, with its own auth header already in `headers`.
+// Upstream call (design §2.1 forward.ts): bedrock-runtime with SigV4 (service bedrock, signed payload), bedrock-mantle
+// with SigV4 (service bedrock-mantle), or a registry provider (providers.ts) unsigned, with its own auth header already
+// in `headers`.
 import { createHash, createHmac, type Hash, type Hmac } from 'node:crypto'
 import { defaultProvider } from '@aws-sdk/credential-provider-node'
 import { HttpRequest } from '@smithy/protocol-http'
@@ -30,8 +31,11 @@ class NodeSha256 {
   reset(): void { this.h = this.secret === undefined ? createHash('sha256') : createHmac('sha256', this.secret) }
 }
 
-/** Task-role credentials through the default provider chain (ECS container endpoint in the task), with refresh. */
-export function createSigV4Signer(region: string, credentials = defaultProvider(), service: 'bedrock' | 's3' | 'dynamodb' | 'secretsmanager' = 'bedrock'): Signer {
+/**
+ * Task-role credentials through the default provider chain (ECS container endpoint in the task), with refresh.
+ * `service` is the SigV4 signing name: `bedrock` for bedrock-runtime, `bedrock-mantle` for the Mantle service.
+ */
+export function createSigV4Signer(region: string, credentials = defaultProvider(), service: 'bedrock' | 'bedrock-mantle' | 's3' | 'dynamodb' | 'secretsmanager' = 'bedrock'): Signer {
   // S3 signs the path as is (no double URI escaping); its payload hash travels in x-amz-content-sha256.
   const sig = new SignatureV4({ service, region, credentials, sha256: NodeSha256, ...(service === 's3' ? { uriEscapePath: false } : {}) })
   return {
@@ -68,7 +72,11 @@ export interface ForwardOptions {
   fetchImpl?: typeof fetch
 }
 
-/** Signs (when a signer is given) and sends one attempt. Rejects on network errors; the caller decides about failover. */
+/**
+ * Signs (when a signer is given) and sends one attempt. Rejects on network errors; the caller decides about failover.
+ * TCP keep-alive: Node's fetch enables SO_KEEPALIVE with a 60 s idle time on every connection, so a quiet stream
+ * through an interface endpoint (which drops flows idle for 350 s) keeps its socket (keepalive.test.ts pins it).
+ */
 export async function forward(o: ForwardOptions): Promise<Response> {
   const signed = o.signer ? await o.signer.sign({ method: 'POST', url: o.url, headers: o.headers, body: o.body }) : o.headers
   const headers: Record<string, string> = {}

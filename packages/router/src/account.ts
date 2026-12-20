@@ -40,6 +40,8 @@ export interface RequestLog {
    * EMF property, never a dimension. Never the provider's baseUrl or key.
    */
   provider?: string
+  /** The Bedrock service of the served model when it is not bedrock-runtime: 'mantle' (absent = runtime). A code. */
+  bedrockService?: 'mantle'
   stream?: boolean
   usage?: NormalizedUsage
   costUsd?: CostBreakdown

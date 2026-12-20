@@ -11,7 +11,7 @@
 // Console-managed providers (11-28-console-providers §3): every generation has its own upstream set (createProviderSets),
 // over one secret cache shared by all of them and keyed by provider id + secret reference, so a configuration swap
 // keeps every cached key; a key new in the incoming generation is read at once when it becomes the active one.
-import { BEDROCK_PROVIDER, managedSecretName, type Dialect, type ProviderDef, type ProviderRegistry } from '@auto-router/pricing'
+import { BEDROCK_PROVIDER, managedSecretName, type Dialect, type MantlePathPrefix, type ProviderDef, type ProviderRegistry } from '@auto-router/pricing'
 import type { LogSink } from './account.ts'
 import type { Timeouts } from './config.ts'
 import type { Signer } from './forward.ts'
@@ -21,6 +21,13 @@ export const BEDROCK_PATHS: Readonly<Record<Dialect, string>> = {
   'anthropic-messages': '/anthropic/v1/messages',
   'openai-chat': '/openai/v1/chat/completions',
   'openai-responses': '/openai/v1/responses',
+}
+/**
+ * bedrock-mantle paths per dialect: the OpenAI-compatible routes under the model's path prefix (`/v1` or
+ * `/openai/v1`), Anthropic Messages under `/anthropic/v1` (Claude models only).
+ */
+export function mantlePath(dialect: Dialect, pathPrefix: MantlePathPrefix): string {
+  return dialect === 'anthropic-messages' ? '/anthropic/v1/messages' : `${pathPrefix}${dialect === 'openai-chat' ? '/chat/completions' : '/responses'}`
 }
 /** A registry provider's paths when its `paths` does not name one (appended to baseUrl). */
 export const DEFAULT_PROVIDER_PATHS: Readonly<Record<Dialect, string>> = {

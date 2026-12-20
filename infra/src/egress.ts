@@ -165,7 +165,8 @@ export class EgressFirewall extends Construct {
 // Hostname filtering is by Route 53 Resolver DNS Firewall, one rule group associated with the VPC (rules evaluated from
 // the lowest priority number up; the first match decides):
 //   100  ALLOW  <prefix>-egress-aws        *.amazonaws.com    every AWS service name the VPC resolves (endpoints' private
-//                                                             DNS, S3/DynamoDB gateway names, ECR layer buckets, ...)
+//                                          bedrock-mantle.<region>.api.aws   DNS, S3/DynamoDB gateway names, ECR layer
+//                                                             buckets, ...; the Mantle endpoint's private DNS is under api.aws)
 //   200  ALLOW  <prefix>-egress-providers  (runtime)          the exact hosts of the effective configuration's providers
 //   300  BLOCK  <prefix>-egress-all        *                  NXDOMAIN for everything else
 // The provider list has no Domains in the template: CloudFormation never manages its content, so a deploy never wipes
@@ -177,6 +178,11 @@ export class EgressFirewall extends Construct {
 
 /** The AWS service names every mode must keep resolvable (DNS Firewall domain syntax): first rule, highest priority. */
 export const AWS_SERVICE_DOMAINS: readonly string[] = ['*.amazonaws.com']
+/**
+ * AWS_SERVICE_DOMAINS plus the Mantle Bedrock service's name in `region` (its interface endpoint's private DNS name is
+ * not under amazonaws.com). Exact, not `*.api.aws`: no other api.aws name needs to resolve.
+ */
+export const awsServiceDomains = (region: string, mantle: boolean): string[] => [...AWS_SERVICE_DOMAINS, ...(mantle ? [`bedrock-mantle.${region}.api.aws`] : [])]
 /** The association's priority among DNS Firewall rule groups on the VPC (valid 101-9899; others may go before or after). */
 export const DNS_FIREWALL_ASSOCIATION_PRIORITY = 1000
 
@@ -189,10 +195,10 @@ export interface DnsFirewallRule {
   priority: number
 }
 
-/** The DNS Firewall rules of nat-dns, in priority order. Pure, for tests and README. */
-export function dnsFirewallRules(): DnsFirewallRule[] {
+/** The DNS Firewall rules of nat-dns in `region` (with the Mantle endpoint's name when `mantle`), in priority order. Pure. */
+export function dnsFirewallRules(region: string, mantle: boolean): DnsFirewallRule[] {
   return [
-    { list: 'aws', domains: [...AWS_SERVICE_DOMAINS], action: 'ALLOW', priority: 100 },
+    { list: 'aws', domains: awsServiceDomains(region, mantle), action: 'ALLOW', priority: 100 },
     { list: 'providers', domains: 'runtime', action: 'ALLOW', priority: 200 },
     { list: 'all', domains: ['*'], action: 'BLOCK', priority: 300 },
   ]
@@ -200,6 +206,10 @@ export function dnsFirewallRules(): DnsFirewallRule[] {
 
 export interface EgressNatDnsProps {
   prefix: string
+  /** The deploy Region (the Mantle endpoint's name in the AWS allow list). */
+  region: string
+  /** -c mantle=on: the bedrock-mantle endpoint's name is allowed too. */
+  mantle: boolean
   vpc: ec2.IVpc
   /** The router subnets (the VPC construct's isolated subnets), one per AZ, in azIds order. */
   routerSubnets: readonly ec2.ISubnet[]
@@ -220,7 +230,7 @@ export class EgressNatDns extends Construct {
     const { vpc, prefix } = props
     const n = (x: string) => `${prefix}-${x}`
     const tag = (name: string) => [{ key: 'Name', value: n(name) }]
-    const rules = dnsFirewallRules()
+    const rules = dnsFirewallRules(props.region, props.mantle)
 
     const lists = rules.map((r) => new r53r.CfnFirewallDomainList(this, `DomainList-${r.list}`, {
       name: n(`egress-${r.list}`), ...(r.domains === 'runtime' ? {} : { domains: r.domains }) }))

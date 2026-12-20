@@ -412,7 +412,7 @@ async function decideLane(ctx: DecideContext, s: RequestSummary, entry: LaneEntr
   const fitsPhysically = (p: ModelPrice): boolean => est + maxOut <= p.contextWindow
   const inputRate = (p: ModelPrice): number => tierPrice(p, requestedServiceTier(p, s.dialect)).price.input
   const sameFamily = (c: Candidate): boolean => currentPrice !== undefined && c.price.family === currentPrice.family
-    && (c.price.provider ?? 'bedrock') === (currentPrice.provider ?? 'bedrock')
+    && (c.price.provider ?? 'bedrock') === (currentPrice.provider ?? 'bedrock') && sameService(c.price, currentPrice)
 
   // Where the conversation's state lets it go.
   let portable: Candidate[]
@@ -521,6 +521,20 @@ function providerOfModel(ctx: DecideContext, model: string): string {
 }
 
 /**
+ * Where a model's provider state lives: its provider, and for Bedrock its Bedrock service (runtime, mantle). A pin
+ * between two of these crosses: thinking signatures, encrypted reasoning and a response chain do not carry over.
+ * A Bedrock model the catalog no longer lists is a domain of its own.
+ */
+function stateDomainOf(ctx: DecideContext, model: string): string {
+  const p = providerOfModel(ctx, model)
+  if (p !== 'bedrock') return p
+  const m = ctx.catalog.get(model)
+  // A Bedrock model that has left the catalog: its service is unknown, so a pin away from it counts as crossing
+  // (review R2), and only the same model stays in its domain.
+  return m ? `bedrock/${m.service ?? 'runtime'}` : `bedrock/unknown:${model}`
+}
+
+/**
  * A pin across providers (11-28 external providers): a pin may move a lineage anywhere, but conversation state never
  * crosses a provider. Same provider as the lineage's current model (or no current model): served as pinned. Another
  * provider: strippable state (STRIPPABLE_TAGS) is dropped like a strip-upgrade move, whatever policy.portability says
@@ -539,7 +553,7 @@ async function pinned(ctx: DecideContext, s: RequestSummary, d: Decision): Promi
   }
   if (d.lane === undefined) assertNotRetired(ctx.policy, state, s)
   const current = state?.current
-  const crosses = current !== undefined && providerOfModel(ctx, current) !== providerOfModel(ctx, d.model)
+  const crosses = current !== undefined && stateDomainOf(ctx, current) !== stateDomainOf(ctx, d.model)
   if (!crosses) {
     const kept = storedStrip(state)
     return kept ? { ...d, strip: kept } : d
@@ -653,9 +667,11 @@ function evaluateSteps(
   // a gate fallback never lands on a model that cannot take the history).
   const restricted = current !== undefined && s.nonPortableState.length > 0
   const rule = restricted ? strictest(s.nonPortableState, policy.portability) : undefined
-  // A family is scoped to one provider (ADR 0001): the same model line from two providers is two families.
+  // A family is scoped to one provider (ADR 0001): the same model line from two providers is two families. Its
+  // provider state (thinking signatures, encrypted reasoning) is also not assumed to carry over between the two
+  // Bedrock services (runtime and mantle): unverified, so the conservative reading.
   const sameFamily = (c: Candidate): boolean => currentPrice !== undefined && c.price.family === currentPrice.family
-    && (c.price.provider ?? 'bedrock') === (currentPrice.provider ?? 'bedrock')
+    && (c.price.provider ?? 'bedrock') === (currentPrice.provider ?? 'bedrock') && sameService(c.price, currentPrice)
   const strict = restricted ? inPool.filter((c) => c === currentEntry || (rule === 'same-family' && sameFamily(c))) : inPool
   // 'strip-upgrade' (task 11-20, decision A): a strictly higher tier is reachable too, outside tool loops and response
   // chains, when the strip set stays within its cap; the router then drops the stripped tag's items. A tag that is not
@@ -1010,6 +1026,9 @@ function ruleMatches(r: PolicyRule, s: RequestSummary, family: string, kind: Lin
   if (w.maxPromptTokens !== undefined && s.prefix.estPromptTokens > w.maxPromptTokens) return false
   return true
 }
+
+/** Whether two catalog entries are on the same Bedrock service (absent = runtime). */
+const sameService = (a: Pick<ModelPrice, 'service'>, b: Pick<ModelPrice, 'service'>): boolean => (a.service ?? 'runtime') === (b.service ?? 'runtime')
 
 /**
  * Strictest portability among the tags: same-model > strip-upgrade > same-family. Unknown tags are treated as

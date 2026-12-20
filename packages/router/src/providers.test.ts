@@ -84,7 +84,15 @@ describe('provider resolution and header rules', () => {
     expect(providerUrl({ ...def, baseUrl: 'https://api.example.org' }, 'openai-chat').href).toBe(`https://api.example.org${DEFAULT_PROVIDER_PATHS['openai-chat']}`)
     expect(providerUrl({ ...def, baseUrl: 'https://api.example.org/v1beta' }, 'openai-chat').href).toBe('https://api.example.org/v1beta/v1/chat/completions')
     const get = (id: string) => (id === 'compat' ? { def, url: (d: Dialect) => providerUrl(def, d), auth: () => ({}) } : undefined)
-    const bedrock = new URL('https://bedrock-runtime.ap-northeast-1.amazonaws.com')
+    const entries: Record<string, { service: 'mantle'; pathPrefix: '/v1' | '/openai/v1' }> = {
+      'openai.gpt-6-astra': { service: 'mantle', pathPrefix: '/v1' }, 'openai.gpt-oss-120b': { service: 'mantle', pathPrefix: '/openai/v1' },
+      'anthropic.claude-haiku-4-5': { service: 'mantle', pathPrefix: '/v1' } }
+    const bedrock = { runtime: new URL('https://bedrock-runtime.ap-northeast-1.amazonaws.com'), mantle: new URL('https://bedrock-mantle.ap-northeast-1.api.aws'),
+      entry: (m: string) => entries[m] }
+    expect(upstreamUrl('openai.gpt-6-astra', 'openai-chat', bedrock, get)?.href).toBe('https://bedrock-mantle.ap-northeast-1.api.aws/v1/chat/completions')
+    expect(upstreamUrl('openai.gpt-6-astra', 'openai-responses', bedrock, get)?.href).toBe('https://bedrock-mantle.ap-northeast-1.api.aws/v1/responses')
+    expect(upstreamUrl('openai.gpt-oss-120b', 'openai-responses', bedrock, get)?.href).toBe('https://bedrock-mantle.ap-northeast-1.api.aws/openai/v1/responses')
+    expect(upstreamUrl('anthropic.claude-haiku-4-5', 'anthropic-messages', bedrock, get)?.href).toBe('https://bedrock-mantle.ap-northeast-1.api.aws/anthropic/v1/messages')
     expect(upstreamUrl(LUNA, 'openai-chat', bedrock, get)?.href).toBe('https://bedrock-runtime.ap-northeast-1.amazonaws.com/openai/v1/chat/completions')
     expect(upstreamUrl(HAIKU, 'anthropic-messages', bedrock, get)?.href).toBe('https://bedrock-runtime.ap-northeast-1.amazonaws.com/anthropic/v1/messages')
     expect(upstreamUrl('compat/luna-x', 'openai-responses', bedrock, get)?.href).toBe('http://127.0.0.1:9/api/v1/responses')

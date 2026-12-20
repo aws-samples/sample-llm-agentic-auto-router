@@ -256,6 +256,34 @@ describe('llmar-mvp stack', () => {
     })])
   })
 
+  it('bedrock-mantle interface endpoint (-c mantle=on): private DNS, the endpoints SG, a policy admitting only the task role; none by default', () => {
+    expect(JSON.stringify(Object.values(resources).filter((r) => r.Type === 'AWS::EC2::VPCEndpoint'))).not.toContain('bedrock-mantle')
+    const on = resolveSettings(ctx({ region: 'ap-southeast-1', account: '000000000000', tags: '{"Owner":"test-owner"}', mantle: 'on' }), {}, DEFAULT_POLICY_FILE)
+    expect(() => resolveSettings(ctx({ region: 'ap-southeast-1', account: '000000000000', mantle: 'yes' }), {}, DEFAULT_POLICY_FILE)).toThrow(/mantle: 'on' \| 'off'/)
+    const { app, template: t } = build(true, on)
+    app.synth()
+    const res = t.toJSON().Resources as typeof resources
+    const ofType = (type: string) => Object.entries(res).filter(([, r]) => r.Type === type)
+    const [, ep] = ofType('AWS::EC2::VPCEndpoint').find(([, r]) => JSON.stringify(r.Properties?.ServiceName).includes('bedrock-mantle')) ?? []
+    const p = ep?.Properties
+    expect(JSON.stringify(p?.ServiceName)).toContain('.bedrock-mantle')
+    expect(p).toMatchObject({ VpcEndpointType: 'Interface', PrivateDnsEnabled: true })
+    const runtime = ofType('AWS::EC2::VPCEndpoint').find(([, r]) => JSON.stringify(r.Properties?.ServiceName).includes('bedrock-runtime'))?.[1].Properties
+    expect(p?.SecurityGroupIds).toEqual(runtime?.SecurityGroupIds)
+    expect(p?.SubnetIds).toEqual(runtime?.SubnetIds)
+    expect(p?.PolicyDocument.Statement).toEqual([{
+      Effect: 'Allow', Action: 'bedrock-mantle:CreateInference', Resource: '*', Principal: { AWS: { 'Fn::GetAtt': [expect.stringMatching(/^TaskRole/), 'Arn'] } },
+    }])
+    // The shipped universe has no Mantle model: no Mantle grant on the role until one is confirmed (dynamic grant).
+    // The permissions boundary allows Mantle inference only with -c mantle=on (review S5).
+    const boundaryOf = (r: typeof resources) => JSON.stringify(Object.values(r).find((x) => x.Type === 'AWS::IAM::ManagedPolicy' && x.Properties?.ManagedPolicyName === 'llmar-router-boundary')?.Properties?.PolicyDocument)
+    expect(boundaryOf(resources)).not.toContain('bedrock-mantle')
+    expect(boundaryOf(res)).toContain('bedrock-mantle:CreateInference')
+    const taskPolicies = ofType('AWS::IAM::Policy').filter(([, r]) => JSON.stringify(r.Properties?.Roles ?? []).includes('TaskRole'))
+    expect(taskPolicies.length).toBeGreaterThan(0)
+    expect(JSON.stringify(taskPolicies.map(([, r]) => r.Properties?.PolicyDocument))).not.toContain('bedrock-mantle')
+  })
+
   it('e2e context keys only add the fault and idle env to the router (and are validated)', () => {
     const e2e = resolveSettings(ctx({ region: 'ap-southeast-1', account: '000000000000', e2eFault: 'pause-after-first-frame:330000', e2eIdleTimeoutMs: '420000' }), {}, DEFAULT_POLICY_FILE)
     const { template: t } = build(false, e2e)

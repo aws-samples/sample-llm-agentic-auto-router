@@ -4,8 +4,8 @@
 import type { Dialect, ModelPrice } from '@auto-router/pricing'
 import { baseModelId } from './statements.ts'
 
-/** What a grant needs from a catalog entry. */
-export interface GrantModel { id: string; endpointScope: ModelPrice['endpointScope']; dialects: Dialect[] }
+/** What a grant needs from a catalog entry. `service` 'mantle': a Mantle model (absent = bedrock-runtime). */
+export interface GrantModel { id: string; endpointScope: ModelPrice['endpointScope']; dialects: Dialect[]; service?: 'mantle' }
 
 /**
  * A Bedrock model or inference profile id: optional `global.` / geo prefix, provider, model segments of lowercase
@@ -31,7 +31,9 @@ export function grantModelIssues(m: unknown, at = 'model'): string[] {
   if (typeof m !== 'object' || m === null || Array.isArray(m)) return [`${at}: not an object`]
   const o = m as Record<string, unknown>
   const out: string[] = []
-  for (const k of Object.keys(o)) if (!['id', 'endpointScope', 'dialects'].includes(k)) out.push(`${at}: unknown key '${k.slice(0, 40)}'`)
+  for (const k of Object.keys(o)) if (!['id', 'endpointScope', 'dialects', 'service'].includes(k)) out.push(`${at}: unknown key '${k.slice(0, 40)}'`)
+  if (o.service !== undefined && o.service !== 'mantle') out.push(`${at}: service must be 'mantle' or absent`)
+  if (o.service === 'mantle' && o.endpointScope !== 'in-region') out.push(`${at}: a mantle model is in-region`)
   const id = o.id
   if (typeof id !== 'string' || id.length > MAX_MODEL_ID || !MODEL_ID.test(id)) {
     out.push(`${at}: id ${typeof id === 'string' ? JSON.stringify(id.slice(0, 60)) : typeof id} is not a Bedrock model id`)

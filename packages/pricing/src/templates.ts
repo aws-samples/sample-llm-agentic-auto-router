@@ -4,11 +4,11 @@
 // `unclassified`. API fields (availability, lifecycle, SKU name, billed cache TTLs, long-context presence, prices)
 // are never templated: discover.ts fills them from the snapshot. Pure.
 import type { ModelMeta, SkuScheme } from './build.ts'
-import { CACHE_MODES, DIALECTS, FAMILIES, isObject, SERVICE_TIERS, TIERS, TTLS } from './catalog.ts'
+import { CACHE_MODES, DIALECTS, FAMILIES, isObject, MANTLE_PATH_PREFIXES, SERVICE_TIERS, serviceOf, TIERS, TTLS } from './catalog.ts'
 import { CatalogError } from './errors.ts'
 import { FAMILY_DEFAULTS } from './meta.data.ts'
 import type { FieldSource, MetaField, ModelsFileV2, StoredModel } from './meta.ts'
-import type { ModelPrice } from './types.ts'
+import type { BedrockService, MantlePathPrefix, ModelPrice } from './types.ts'
 
 export type EndpointScope = ModelPrice['endpointScope']
 
@@ -16,14 +16,17 @@ export interface FamilyRule {
   family: ModelPrice['family']
   /** Matches when the provider is listed, the line starts with `linePrefix` and with none of `excludeLinePrefixes`. */
   match: { providers: string[]; linePrefix: string; excludeLinePrefixes?: string[] }
-  /** `serviceTier`: the tier the router asks for on the family's models (absent = default). */
-  defaults: Pick<ModelMeta, 'dialects' | 'contextWindow' | 'cache'> & { longContextAboveTokens?: number; serviceTier?: ModelMeta['serviceTier'] }
+  /**
+   * `serviceTier`: the tier the router asks for on the family's models (absent = default). `mantlePathPrefix`: the
+   * route prefix of the family's Mantle models (absent = `/v1`).
+   */
+  defaults: Pick<ModelMeta, 'dialects' | 'contextWindow' | 'cache'> & { longContextAboveTokens?: number; serviceTier?: ModelMeta['serviceTier']; mantlePathPrefix?: MantlePathPrefix }
   /**
    * How to find the model's Price List SKU: candidate `model` names (`{modelName}` = the foundation model's
-   * modelName), usagetype schemes to try, and for the mantle scheme the usagetype prefix per scope (`{baseId}` = the
-   * foundation model id).
+   * modelName), usagetype schemes to try, and for the mantle scheme the usagetype prefix per scope, plus `mantle` for
+   * models on the Mantle service (`{baseId}` = the foundation model id).
    */
-  sku?: { schemes: SkuScheme[]; names: string[]; prefixes?: Partial<Record<EndpointScope, string>> }
+  sku?: { schemes: SkuScheme[]; names: string[]; prefixes?: Partial<Record<EndpointScope | 'mantle', string>> }
 }
 
 export interface FamilyDefaults {
@@ -121,6 +124,7 @@ export function validateFamilyDefaults(value: unknown): FamilyDefaults {
       errors.push(`${at}.longContextAboveTokens: positive integer below contextWindow required`)
     }
     if (x.serviceTier !== undefined && !SERVICE_TIERS.includes(x.serviceTier)) errors.push(`${at}.serviceTier: ${SERVICE_TIERS.join('|')} required`)
+    if (x.mantlePathPrefix !== undefined && !MANTLE_PATH_PREFIXES.includes(x.mantlePathPrefix)) errors.push(`${at}.mantlePathPrefix: ${MANTLE_PATH_PREFIXES.join('|')} required`)
   }
   for (const [i, f] of (Array.isArray(d.families) ? d.families : []).entries()) {
     const at = `families[${i}]`
@@ -165,13 +169,13 @@ export function skuNameCandidates(modelId: string, modelName: string | undefined
 }
 
 /**
- * The predecessor of `modelId`: among confirmed models with the same provider, line and endpoint scope, the newest
- * one not newer than it; if all are newer, the oldest of those.
+ * The predecessor of `modelId`: among confirmed models on the same Bedrock service with the same provider, line and
+ * endpoint scope, the newest one not newer than it; if all are newer, the oldest of those.
  */
-export function findPredecessor(modelId: string, models: readonly StoredModel[]): StoredModel | undefined {
+export function findPredecessor(modelId: string, models: readonly StoredModel[], service: BedrockService = 'runtime'): StoredModel | undefined {
   const me = lineOf(modelId)
   const same = models
-    .filter((m) => m.state === 'confirmed' && m.modelId !== modelId)
+    .filter((m) => m.state === 'confirmed' && m.modelId !== modelId && serviceOf(m) === service)
     .map((m) => ({ m, l: lineOf(m.modelId) }))
     .filter(({ l }) => l.provider === me.provider && l.line === me.line && l.scope === me.scope)
     .sort((a, b) => compareVersions(a.l.version, b.l.version))
@@ -188,11 +192,15 @@ export interface TemplateResult {
   schemeHint?: SkuScheme
 }
 
-/** Template metadata for a model id that the models file does not list yet. */
-export function templateFor(modelId: string, file: Pick<ModelsFileV2, 'models'>, now: string, defaults: FamilyDefaults = familyDefaults()): TemplateResult {
+/**
+ * Template metadata for a model id that the models file does not list yet. A Mantle model (`service` 'mantle') takes
+ * its predecessor among Mantle models only, and its path prefix from the predecessor, else the family rule, else `/v1`.
+ */
+export function templateFor(modelId: string, file: Pick<ModelsFileV2, 'models'>, now: string, defaults: FamilyDefaults = familyDefaults(),
+  service: BedrockService = 'runtime'): TemplateResult {
   const line = lineOf(modelId)
   const rule = familyRuleFor(line, defaults)
-  const pred = findPredecessor(modelId, file.models)
+  const pred = findPredecessor(modelId, file.models, service)
   const fieldSources: StoredModel['fieldSources'] = { endpointScope: 'api' }
   const set = (fields: readonly MetaField[], src: FieldSource) => { for (const f of fields) fieldSources[f] = src }
   const CACHE: readonly MetaField[] = ['cache.mode', 'cache.minTokens', 'cache.ttls', 'cache.defaultTtl']
@@ -224,6 +232,11 @@ export function templateFor(modelId: string, file: Pick<ModelsFileV2, 'models'>,
   }
   if (model.longContextAboveTokens === undefined) delete fieldSources.longContextAboveTokens
   if (model.serviceTier === undefined) delete fieldSources.serviceTier
+  if (service === 'mantle') {
+    model.service = 'mantle'
+    model.pathPrefix = pred?.pathPrefix ?? rule?.defaults.mantlePathPrefix ?? '/v1'
+    fieldSources.pathPrefix = pred?.pathPrefix ? `template:${pred.modelId}` : rule?.defaults.mantlePathPrefix ? `template:${rule.family}` : 'template:default-path-prefix'
+  }
   return {
     model,
     ...(pred ? { predecessor: pred.modelId } : {}),

@@ -4,7 +4,7 @@
 import {
   buildFromStore, canonicalJson, CATALOG_PREFIX, captureSnapshot, catalogKeys, catalogRegions, compareCatalogVersions, contentHash, diffCatalogs, discover, nextPointerVersion, nextVersion,
   publishPointer, readModelsFile, seedModelsFile, shippedModelsFile, structuralGuards, validateCatalog, validatePointer, validateSnapshot,
-  type CaptureClients, type CatalogDiff, type CatalogPointer, type CatalogSnapshot, type ChangeLog, type ModelsFileV2, type Notice,
+  type CaptureClients, type ListingIncomplete, type CatalogDiff, type CatalogPointer, type CatalogSnapshot, type ChangeLog, type ModelsFileV2, type Notice,
   loadCatalog, type NoticesObject, type PriceCatalog, type RefreshMode, type RefreshOutcome,
 } from '@auto-router/pricing'
 import { bakedGuarded, CONFIG_OBJECTS, guardedModels, unionGuarded } from './config-models.ts'
@@ -65,6 +65,11 @@ export interface RefreshResult {
    * catalog in force lacks, and whether that fails the deploy (only for inputs not accepted before).
    */
   deploy?: { missing: string[]; fails: boolean; inputsKnown: boolean }
+  /**
+   * The Mantle listing (bedrock-mantle GET /v1/models): `listed` false when it failed (Mantle models then keep their
+   * state), the number of ids it listed, and the ids refused because bedrock-runtime uses them too.
+   */
+  mantle?: { listed: boolean; models: number; clashes: string[]; error?: string; incomplete?: ListingIncomplete; carried?: true }
 }
 
 /** catalog/deploy-inputs.json: deploy inputs (DEPLOY_INPUTS hashes) whose deploy-time refresh passed, newest first. */
@@ -158,11 +163,16 @@ export async function runRefresh(deps: RefreshDeps, input: RefreshInput): Promis
   const previous = await publishedSnapshot(store, current?.catalog)
 
   const skuNames = models.file.models.flatMap((m) => (m.sku ? [m.sku.name] : []))
-  const snapshot = await captureSnapshot(deps.capture, { region, skuNames, providers: ALL_PROVIDERS, capturedAt: at })
-  try { await putJson(store, catalogKeys.snapshot(snapshot.capturedAt), snapshot, { ifNoneMatch: '*' }) } catch (e) { if (!(e instanceof PreconditionFailed)) throw e }
+  const captured = await captureSnapshot(deps.capture, { region, skuNames, providers: ALL_PROVIDERS, capturedAt: at })
 
   // discover on the file that is actually written: a lost If-Match re-reads and re-runs it (same snapshot).
-  let found = discover(models.file, snapshot, at, { ...(previous ? { previous } : {}), ...(input.acceptIncomplete ? { acceptIncomplete: true } : {}) })
+  let found = discover(models.file, captured, at, { ...(previous ? { previous } : {}), ...(input.acceptIncomplete ? { acceptIncomplete: true } : {}) })
+  // The stored snapshot is the baseline of the next refresh (and the build input here). An untrusted Mantle listing
+  // (failed, or much shorter than the last trusted one) keeps the last trusted Mantle ids, so a refresh that publishes
+  // for another reason never makes a failed or short listing the next baseline (review R1).
+  const untrustedMantle = (captured.mantleModelIds === undefined || found.mantleListingIncomplete !== undefined) && previous?.mantleModelIds !== undefined
+  const snapshot: CatalogSnapshot = untrustedMantle ? { ...captured, mantleModelIds: [...previous!.mantleModelIds!], mantleModelIdsCarried: true } : captured
+  try { await putJson(store, catalogKeys.snapshot(snapshot.capturedAt), snapshot, { ifNoneMatch: '*' }) } catch (e) { if (!(e instanceof PreconditionFailed)) throw e }
   for (let attempt = 1; ; attempt++) {
     if (canonicalJson(found.file) === canonicalJson(models.file)) break
     try { models = { file: found.file, etag: await putJson(store, catalogKeys.models, found.file, { ifMatch: models.etag }) }; break } catch (e) {
@@ -170,7 +180,7 @@ export async function runRefresh(deps: RefreshDeps, input: RefreshInput): Promis
       if (attempt >= MODELS_ATTEMPTS) throw new RefreshConflictError('models-conflict', `catalog/models.json changed during ${MODELS_ATTEMPTS} attempts`)
       await sleep(200 + Math.floor(random() * 600))
       models = await loadModels(store, at)
-      found = discover(models.file, snapshot, at, { ...(previous ? { previous } : {}), ...(input.acceptIncomplete ? { acceptIncomplete: true } : {}) })
+      found = discover(models.file, captured, at, { ...(previous ? { previous } : {}), ...(input.acceptIncomplete ? { acceptIncomplete: true } : {}) })
     }
   }
   const file = models.file
@@ -183,7 +193,10 @@ export async function runRefresh(deps: RefreshDeps, input: RefreshInput): Promis
 
   const floor = bundledVersion(region)
   const attemptedVersion = nextPublishVersion(current?.pointer, today, floor)
-  const build = (version: string) => buildFromStore(file, snapshot, { version, asOf: at })
+  // An untrusted Mantle listing changes nothing about Mantle models in the catalog either: the build sees the last
+  // trusted listing (carried above), or none at all, so every recorded Mantle model it offered counts as offered.
+  const buildSnapshot: CatalogSnapshot = found.mantleListingIncomplete && !untrustedMantle ? { ...snapshot, mantleModelIds: undefined } : snapshot
+  const build = (version: string) => buildFromStore(file, buildSnapshot, { version, asOf: at })
   let next = build(attemptedVersion)
   const guards = structuralGuards({
     ...(current ? { prev: current.catalog } : {}), next, policyModels: guarded, file,
@@ -277,5 +290,8 @@ export async function runRefresh(deps: RefreshDeps, input: RefreshInput): Promis
     outcome, mode: input.mode, ...(version ? { version } : {}), attemptedVersion,
     counts: { models: file.models.length, catalogModels: next.models.length, changes: found.changes.length, notices: notices.length },
     notices, changes: found.changes.map((c) => ({ kind: c.kind, modelId: c.modelId })), ...(deploy ? { deploy } : {}),
+    ...(deps.capture.listMantleModels ? { mantle: { listed: captured.mantleModelIds !== undefined, models: captured.mantleModelIds?.length ?? 0,
+      ...(untrustedMantle ? { carried: true } : {}), clashes: found.mantleClashes ?? [],
+      ...(captured.mantleListingError ? { error: captured.mantleListingError } : {}), ...(found.mantleListingIncomplete ? { incomplete: found.mantleListingIncomplete } : {}) } } : {}),
   }
 }

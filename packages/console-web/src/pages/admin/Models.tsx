@@ -202,6 +202,7 @@ function ModelsTable({ d, sync, onAction }: { d: ModelsResponse; sync: ReadonlyM
               <Link onFollow={(e) => { e.preventDefault(); onAction('edit', m) }} href="#" ariaLabel={`${t('common.edit')} ${m.modelId}`}><Mono>{m.modelId}</Mono></Link>
               {m.displayName && <Box variant="small" color="text-body-secondary">{m.displayName}</Box>}
               <Box variant="small" color="text-body-secondary">{t(`models.scope.${m.endpointScope}`)}</Box>
+              {m.service === 'mantle' && <Box variant="small" color="text-body-secondary"><span data-testid={`service-${m.modelId}`}>{t('models.service.mantle', { prefix: m.pathPrefix ?? '/v1' })}</span></Box>}
             </SpaceBetween>
           ) },
           { id: 'state', header: t('models.col.state'), minWidth: 144, cell: (m) => <StateCell m={m} /> },

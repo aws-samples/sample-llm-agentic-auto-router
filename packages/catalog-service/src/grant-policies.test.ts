@@ -11,6 +11,7 @@ const glob = (n: string, dialects: GrantModel['dialects'] = ['anthropic-messages
 const geo: GrantModel = { id: 'jp.anthropic.claude-opus-5-5', endpointScope: 'geo', dialects: ['anthropic-messages'] }
 const local: GrantModel = { id: 'moonshotai.kimi-k2.5', endpointScope: 'in-region', dialects: ['openai-chat'] }
 const resp: GrantModel = { id: 'global.openai.gpt-6.1-sol', endpointScope: 'global', dialects: ['openai-chat', 'openai-responses'] }
+const mantle: GrantModel = { id: 'openai.gpt-6-astra', endpointScope: 'in-region', dialects: ['openai-chat', 'openai-responses'], service: 'mantle' }
 const size = (ms: readonly GrantModel[]) => documentText(policyDocument(ms, R, ACCT)).length
 const many = (n: number) => Array.from({ length: n }, (_, i) => glob(`model-${String(i).padStart(3, '0')}`, ['openai-responses']))
 
@@ -39,9 +40,20 @@ describe('dynamic policy documents', () => {
     expect(policyDocument([glob('opus-5-5')], R, ACCT).Statement.map((s) => s.Sid)).not.toContain('DynResponsesDefaultProject')
   })
 
+  it('a Mantle model: CreateInference on the default project limited to it; no bedrock-runtime statement, no Responses project', () => {
+    const doc = policyDocument([mantle, local], R, ACCT)
+    expect(doc.Statement.map((s) => s.Sid)).toEqual(['DynInRegionModels', 'DynMantleInference'])
+    expect(doc.Statement[0]!.Resource).toEqual([`arn:aws:bedrock:${R}::foundation-model/${local.id}`])
+    expect(doc.Statement[1]).toEqual({ Sid: 'DynMantleInference', Effect: 'Allow', Action: ['bedrock-mantle:CreateInference'],
+      Resource: [`arn:aws:bedrock-mantle:${R}:${ACCT}:project/default`], Condition: { StringEquals: { 'bedrock-mantle:Model': [mantle.id] } } })
+    expect(documentModelIds(documentText(doc))).toEqual([local.id, mantle.id].sort())
+    expect(() => policyDocument([{ ...mantle, endpointScope: 'global', id: 'global.openai.gpt-6-astra' }], R, ACCT)).toThrow(/a mantle model is in-region/)
+    expect(() => policyDocument([{ ...mantle, service: 'other' as never }], R, ACCT)).toThrow(/service must be 'mantle'/)
+  })
+
   it('every resource of a generated document is inside the router boundary', () => {
-    const boundary = boundaryBedrockStatements(R, ACCT)
-    const doc = policyDocument([resp, geo, local, ...many(5)], R, ACCT)
+    const boundary = boundaryBedrockStatements(R, ACCT, { mantle: true })
+    const doc = policyDocument([resp, geo, local, mantle, ...many(5)], R, ACCT)
     for (const s of doc.Statement) for (const a of s.Action) for (const r of s.Resource) {
       expect(boundary.some((b) => b.actions.includes(a) && b.resources.some((p) => glob2re(p).test(r))), `${a} ${r}`).toBe(true)
     }

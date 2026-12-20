@@ -13,7 +13,10 @@ import { NAT_EGRESS_MODES, SettingsError, type Settings } from './settings.ts'
 
 // The Bedrock statement builders live in @auto-router/catalog-service: the catalog-grant Lambda writes the dynamic
 // grants with the same code as these CloudFormation grants.
-export { baseModelId, INVOKE_ACTIONS, invokeStatements, PROJECT_ACTIONS, responsesProjectStatement, type InvokeStatement } from '@auto-router/catalog-service'
+export {
+  baseModelId, INVOKE_ACTIONS, invokeStatements, MANTLE_ACTIONS, mantleIds, mantleProjectArn, mantleStatement, PROJECT_ACTIONS, responsesProjectStatement,
+  type InvokeStatement,
+} from '@auto-router/catalog-service'
 
 /** Shipped assessor prompt packs (one directory per pack name). */
 export const ASSESSOR_PACKS_DIR = new URL('../../packages/assessor/prompts/assessor/', import.meta.url).pathname
@@ -28,7 +31,7 @@ export const DEFAULT_POLICY_FILE = new URL('../../packages/router/config/policy.
 export interface MetaCatalog {
   version: string
   region: string
-  models: Array<Pick<ModelPrice, 'modelId' | 'dialects' | 'endpointScope'> & { cache: Pick<ModelPrice['cache'], 'ttls'> }>
+  models: Array<Pick<ModelPrice, 'modelId' | 'dialects' | 'endpointScope'> & Partial<Pick<ModelPrice, 'service'>> & { cache: Pick<ModelPrice['cache'], 'ttls'> }>
 }
 
 export interface DeployModels {
@@ -168,7 +171,8 @@ export function egressHostsFor(s: Pick<Settings, 'providerEgressMode' | 'provide
 export function metadataCatalog(region: string, extra?: PriceCatalog, registry?: ProviderRegistry): MetaCatalog {
   const byId = new Map<string, MetaCatalog['models'][number]>()
   for (const m of [...shippedModelsFile().models, ...(extra?.models ?? [])]) {
-    byId.set(m.modelId, { modelId: m.modelId, dialects: [...m.dialects], endpointScope: m.endpointScope, cache: { ttls: [...m.cache.ttls] } })
+    byId.set(m.modelId, { modelId: m.modelId, dialects: [...m.dialects], endpointScope: m.endpointScope, ...(m.service ? { service: m.service } : {}),
+      cache: { ttls: [...m.cache.ttls] } })
   }
   // Registry models: policy checks only (ids carry the provider prefix, so they never collide with Bedrock ids).
   for (const p of registry?.providers ?? []) for (const m of p.models) {
@@ -214,7 +218,14 @@ export function deployModels(s: Settings, read: (p: string) => string = (p) => r
     try { checkPolicyAgainstCatalog(policy, meta) } catch (e) { issues.push(`policy vs the shipped model metadata: ${(e as Error).message}`) }
   }
   if (issues.length || !policy) throw new SettingsError(issues)
+  // Mantle models need -c mantle=on (its endpoint, DNS entry and discovery): without it the policy may not name one, and
+  // allowedModelUniverse leaves them out (a catalogFile may list them), so no Mantle grant exists without the endpoint.
+  const mantleIds = new Set(meta.models.filter((m) => m.service === 'mantle').map((m) => m.modelId))
+  if (!s.mantle) {
+    for (const id of allowedModels(policy, meta)) if (mantleIds.has(id)) issues.push(`policy: '${id}' is a Mantle model; deploy with -c mantle=on (its interface endpoint) to use it`)
+  }
   const routerModels = modelUniverse(s.modelUniverse, policy, meta, regionModelIds(s.region, meta, file), issues).filter(isBedrock)
+    .filter((id) => s.mantle || !mantleIds.has(id))
   // The default-project grant covers every router model that can serve the Responses API, so a console policy may
   // put any of them in its openai-responses pool (with the policy file's universe this is that pool's models).
   const resp = policy.pools['openai-responses']
@@ -262,6 +273,7 @@ function checkAssessor(a: NonNullable<Settings['assessor']>, catalog: MetaCatalo
   const model = a.model ?? ASSESSOR_DEFAULT_MODEL
   const price = catalog.models.find((m) => m.modelId === model)
   if (!price) issues.push(`assessorModel '${model}' is not in the shipped model metadata`)
+  else if (price.service === 'mantle') issues.push(`assessorModel '${model}' is a Mantle model; the assessor calls bedrock-runtime only`)
   else if (!routerModels.includes(model)) issues.push(`assessorModel '${model}' is not one of the router's policy models (the task role may invoke only those; no extra grant is made)`)
   else if (!price.dialects.includes('anthropic-messages') && price.dialects.includes('openai-responses') && !responsesModels.includes(model)) {
     issues.push(`assessorModel '${model}' calls the Responses API but is not in the policy's openai-responses pool (no default-project grant)`)
