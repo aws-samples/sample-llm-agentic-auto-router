@@ -22,7 +22,7 @@ import type { RouterAssessor } from './assessor.ts'
 import { allowedModels } from './models.ts'
 import type { ProviderSets, Providers } from './providers.ts'
 import {
-  documentRegistry, registryArns, SECTIONS, validateConfigDocument, validatePrincipals,
+  documentRegistry, registryArns, SECTIONS, validateConfigDocument, validatePrincipals, type AccountsDocContext,
   type ConfigDocument, type IdentityMode, type Principals, type ProvidersContext, type Section, type SectionSource,
 } from './settings.ts'
 
@@ -94,6 +94,8 @@ export interface RuntimeOptions {
   registry?: ProviderRegistry
   /** ROUTER_PROVIDER_BOUNDARY (validated). Default: mode none (no providers section may name a provider). */
   boundary?: EgressBoundary
+  /** ROUTER_ACCOUNT_BOUNDARY with the Home account and Region (ADR 0007). Absent: a document may not have an accounts section. */
+  accounts?: AccountsDocContext
   /** Not the loopback test bypass: a providers section may hold no env secrets and only the baked registry's ARNs. Default true. */
   deployed?: boolean
   /** Upstream sets per generation over one shared secret cache (main). Absent: generations carry no upstreams. */
@@ -227,7 +229,7 @@ export function createRuntime(boot: ConfigDocument, opts: RuntimeOptions): Runti
     boundary: opts.boundary ?? { mode: 'none', hosts: [], cidrs: [] }, deployed: opts.deployed ?? true,
     allowedArns: registryArns(bakedRegistry), ...(bakedRegistry ? { baked: bakedRegistry } : {}),
   }
-  const validate = (value: unknown, base: PriceCatalog) => validateConfigDocument(value, base, { unknownPolicyKeys: 'warn', providers: providersCtx })
+  const validate = (value: unknown, base: PriceCatalog) => validateConfigDocument(value, base, { unknownPolicyKeys: 'warn', providers: providersCtx, ...(opts.accounts ? { accounts: opts.accounts } : {}) })
 
   let universeIds: ReadonlySet<string> = new Set()
   const allBaked = Object.fromEntries(SECTIONS.map((k) => [k, 'baked'])) as Record<Section, SectionSource>
@@ -265,6 +267,8 @@ export function createRuntime(boot: ConfigDocument, opts: RuntimeOptions): Runti
       effective, sources: g.sources,
       // Ids only (never baseUrls or secrets); absent without any registry.
       ...(g.registry ? { providers: { source: g.registrySource, ids: g.registry.providers.map((p) => p.id) } } : {}),
+      // Accounts by code only (never account ids, role ARNs or ExternalIds).
+      ...(g.document.accounts ? { accounts: g.document.accounts.accounts.map((a) => a.code) } : {}),
       ...fields, ...extra,
     }))
   }

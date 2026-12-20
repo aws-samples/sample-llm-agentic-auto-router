@@ -54,6 +54,11 @@ export interface ModelPrice {
   service?: BedrockService
   /** additive: Mantle only, the prefix of its OpenAI-compatible routes (`/v1/chat/completions`, `/v1/responses`). */
   pathPrefix?: MantlePathPrefix
+  /**
+   * additive: Mantle only, the Regions whose bedrock-mantle lists the model (sorted; Accounts there can serve it).
+   * Absent = the catalog's Region only.
+   */
+  regions?: string[]
   contextWindow: number
   price: UsdPerMTok
   longContext?: { aboveTokens: number; price: UsdPerMTok } // whole request re-priced above threshold
@@ -67,10 +72,23 @@ export interface ModelPrice {
   tierPrices?: Partial<Record<PricedServiceTier, TierPrice>>
   /** additive: where the price came from (e.g. 'price-list:ap-northeast-1', 'model-card') */
   priceSource?: string
+  /**
+   * additive: Mantle only, the prices of the other Regions in `regions` whose Price List rows were captured (an Account
+   * there is priced from its own Region, ADR 0006; priceIn). Absent for a Region: the entry's own prices.
+   */
+  regionPrices?: Record<string, RegionPrice>
   /** additive: where contextWindow came from */
   contextWindowSource?: string
   /** additive: free-form caveats (per-dialect cache differences, quota burn rates, ...) */
   notes?: string
+}
+
+/** A Mantle model's prices in one other Region (ModelPrice.regionPrices). */
+export interface RegionPrice {
+  price: UsdPerMTok
+  longContext?: { aboveTokens: number; price: UsdPerMTok }
+  tierPrices?: ModelPrice['tierPrices']
+  priceSource: string
 }
 
 export interface PriceCatalog {

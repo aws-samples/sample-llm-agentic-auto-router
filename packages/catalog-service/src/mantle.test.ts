@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { listMantleModels, mantleEndpoint } from './capture-sdk.ts'
 import { configFromEnv } from './grant-handler.ts'
 import { desiredModels, syncFromStore } from './grant-sync.ts'
+import { documentModelIds, documentText, policyDocument } from './grant-policies.ts'
 import { runRefresh, type RefreshDeps } from './refresh.ts'
 import { committedSnapshot, fakeCapture, FakeIam, MemoryStore, stepClock } from './test-helpers.ts'
 
@@ -135,5 +136,38 @@ describe('refresh with a Mantle listing', () => {
     expect(back.mantle?.carried).toBeUndefined()
     expect(back.mantle?.incomplete).toBeUndefined()
     expect(inCatalog()).toBe(true)
+  })
+
+  it('a Region dropped from -c accountRegions is not carried into the next snapshot (S6)', async () => {
+    const snap = committedSnapshot(REGION)
+    snap.mantleModelIds = ['openai.gpt-6-astra']
+    const store = new MemoryStore()
+    store.setJson('config/baked.json', { schemaVersion: 1, version: '0-baked.test', seq: 0, policy: {}, access: { groups: {} } })
+    const capture = fakeCapture(snap)
+    const listed: string[] = []
+    capture.listMantleModels = async (r: string) => { listed.push(r); return r === 'us-east-1' ? ['openai.gpt-6.3-astra'] : ['openai.gpt-6-astra'] }
+    const base: RefreshDeps = { store, capture, region: REGION, now: stepClock(), sleep: async () => {}, random: () => 0 }
+    const lastSnapshot = () => store.json([...store.writes].reverse().find((k) => k.startsWith('catalog/snapshots/'))!)
+    await runRefresh({ ...base, mantleRegions: ['us-east-1'] }, { mode: 'manual' })
+    expect(lastSnapshot().mantleRegionModelIds).toEqual({ 'us-east-1': ['openai.gpt-6.3-astra'] })
+    listed.length = 0
+    await runRefresh({ ...base, mantleRegions: [] }, { mode: 'manual' })
+    expect(listed).toEqual([REGION])
+    expect(lastSnapshot().mantleRegionModelIds).toBeUndefined()
+  })
+})
+
+describe('Mantle grants per Region (N4)', () => {
+  it('one statement per Region with the models offered there', () => {
+    const doc = policyDocument([
+      { id: 'openai.a', endpointScope: 'in-region', dialects: ['openai-chat'], service: 'mantle' },
+      { id: 'openai.b', endpointScope: 'in-region', dialects: ['openai-chat'], service: 'mantle', regions: ['us-east-1'] },
+      { id: 'openai.c', endpointScope: 'in-region', dialects: ['openai-chat'], service: 'mantle', regions: ['us-east-1', REGION] },
+    ], REGION, ACCT)
+    expect(doc.Statement.map((s) => [s.Sid, s.Resource, s.Condition])).toEqual([
+      ['DynMantleInferenceUsEast1', [`arn:aws:bedrock-mantle:us-east-1:${ACCT}:project/default`], { StringEquals: { 'bedrock-mantle:Model': ['openai.b', 'openai.c'] } }],
+      ['DynMantleInference', [`arn:aws:bedrock-mantle:${REGION}:${ACCT}:project/default`], { StringEquals: { 'bedrock-mantle:Model': ['openai.a', 'openai.c'] } }],
+    ])
+    expect(documentModelIds(documentText(doc))).toEqual(['openai.a', 'openai.b', 'openai.c'])
   })
 })

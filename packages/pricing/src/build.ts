@@ -3,7 +3,7 @@
 // scripts/build-catalog.ts, by store.ts (buildFromStore) and by the tests (which rebuild every bundled catalog and
 // compare). buildCatalog itself is not exported publicly; the types are.
 import { PRICED_SERVICE_TIERS } from './catalog.ts'
-import type { CacheTtl, ModelPrice, PriceCatalog, PricedServiceTier, ServiceTier, TierPrice, UsdPerMTok } from './types.ts'
+import type { CacheTtl, ModelPrice, PriceCatalog, PricedServiceTier, RegionPrice, ServiceTier, TierPrice, UsdPerMTok } from './types.ts'
 
 export type SkuScheme = 'claude' | 'claude-legacy' | 'gpt' | 'mantle'
 
@@ -38,6 +38,11 @@ export interface PriceListSnapshot {
    * Standard rows only: the build then makes no `tierPrices` (an absent row there means "not captured").
    */
   tierRows?: true
+  /**
+   * Price rows captured in other Regions (Mantle models offered only there, priced from that Region's SKUs), by Region
+   * then SKU name. Absent: none captured.
+   */
+  regionRows?: Record<string, Record<string, Record<string, number>>>
 }
 
 /** Lifecycle of a foundation model as ListFoundationModels reports it (dates as ISO strings). */
@@ -50,7 +55,26 @@ export interface SnapshotFoundationModel { modelId: string; inferenceTypesSuppor
  * `mantleModelIds`: the ids Mantle's `GET /v1/models` lists as available in the Region (Home account). Absent = the
  * listing was not taken or failed: Mantle availability is then unknown, and nothing about it changes.
  */
-export interface IdsSnapshot { region: string; inferenceProfileIds: string[]; foundationModels: SnapshotFoundationModel[]; mantleModelIds?: string[] }
+export interface IdsSnapshot {
+  region: string; inferenceProfileIds: string[]; foundationModels: SnapshotFoundationModel[]; mantleModelIds?: string[]
+  /** Mantle listings of other Regions (Accounts there), by Region; a Region without a key: not listed or failed (unknown). */
+  mantleRegionModelIds?: Record<string, string[]>
+}
+
+/** A Region's Mantle listing in `ids`: the deploy Region's or another's; undefined = unknown. */
+export function mantleListing(ids: Pick<IdsSnapshot, 'region' | 'mantleModelIds' | 'mantleRegionModelIds'>, region: string): string[] | undefined {
+  return region === ids.region ? ids.mantleModelIds : ids.mantleRegionModelIds?.[region]
+}
+
+/** The Regions a Mantle model is recorded in (absent `regions` = the deploy Region). */
+export const mantleRegionsOf = (meta: Pick<ModelMeta, 'regions'>, deployRegion: string): string[] => meta.regions?.length ? [...meta.regions] : [deployRegion]
+
+/** The Region whose Price List prices a model: the deploy Region, unless a Mantle model is offered only elsewhere. */
+export function priceRegionOf(meta: Pick<ModelMeta, 'service' | 'regions'>, deployRegion: string): string {
+  if (meta.service !== 'mantle') return deployRegion
+  const r = mantleRegionsOf(meta, deployRegion)
+  return r.includes(deployRegion) ? deployRegion : r[0] as string
+}
 
 export interface BuildOptions { version?: string; asOf?: string }
 
@@ -95,16 +119,17 @@ export function usageKey(meta: Pick<ModelMeta, 'sku' | 'endpointScope' | 'servic
  * Whether the Region offers the id: an inference profile, an on-demand foundation model for in-Region ids, or a Mantle
  * model in the Mantle listing (true while the listing is unknown: see IdsSnapshot.mantleModelIds).
  */
-export function isOffered(meta: Pick<ModelMeta, 'modelId' | 'endpointScope' | 'service'>, ids: IdsSnapshot): boolean {
-  if (meta.service === 'mantle') return ids.mantleModelIds === undefined || ids.mantleModelIds.includes(meta.modelId)
+export function isOffered(meta: Pick<ModelMeta, 'modelId' | 'endpointScope' | 'service' | 'regions'>, ids: IdsSnapshot): boolean {
+  // A Mantle model: offered while one of its Regions lists it, or that Region's listing is unknown.
+  if (meta.service === 'mantle') return mantleRegionsOf(meta, ids.region).some((r) => { const l = mantleListing(ids, r); return l === undefined || l.includes(meta.modelId) })
   return meta.endpointScope === 'in-region'
     ? ids.foundationModels.some((f) => f.modelId === meta.modelId && f.inferenceTypesSupported.includes('ON_DEMAND'))
     : ids.inferenceProfileIds.includes(meta.modelId)
 }
 
 /** The `excluded` reason buildCatalog records for a model the Region does not offer. */
-export function notOfferedReason(meta: Pick<ModelMeta, 'endpointScope' | 'service'>, region: string): string {
-  if (meta.service === 'mantle') return `not offered in ${region} (not in the bedrock-mantle model list)`
+export function notOfferedReason(meta: Pick<ModelMeta, 'endpointScope' | 'service' | 'regions'>, region: string): string {
+  if (meta.service === 'mantle') return `not offered in ${mantleRegionsOf(meta, region).join(', ')} (not in the bedrock-mantle model list)`
   return `not offered in ${region} (no ${meta.endpointScope === 'in-region' ? 'on-demand foundation model' : 'inference profile'})`
 }
 
@@ -197,10 +222,12 @@ export function buildCatalog(models: ModelsFile, prices: PriceListSnapshot, ids:
       else out.push(card.entry)
       continue
     }
-    const own = prices.rows[meta.sku.name]
-    const fb = own ? undefined : prices.fallback?.[meta.sku.name]
+    // A Mantle model offered only in another Region is priced from that Region's rows (no global fallback there).
+    const priceRegion = priceRegionOf(meta, region)
+    const own = priceRegion === region ? prices.rows[meta.sku.name] : prices.regionRows?.[priceRegion]?.[meta.sku.name]
+    const fb = own || priceRegion !== region ? undefined : prices.fallback?.[meta.sku.name]
     const rows = own ?? fb?.rows
-    if (!rows) { excluded.push({ modelId: meta.modelId, reason: `no Price List SKU '${meta.sku.name}' in ${region}` }); continue }
+    if (!rows) { excluded.push({ modelId: meta.modelId, reason: `no Price List SKU '${meta.sku.name}' in ${priceRegion}` }); continue }
     const base = priceFrom(meta, rows, false)
     if (!base.price) { excluded.push({ modelId: meta.modelId, reason: `Price List SKU '${meta.sku.name}' lacks ${base.missing.join(', ')}` }); continue }
     let longPrice: UsdPerMTok | undefined
@@ -216,8 +243,30 @@ export function buildCatalog(models: ModelsFile, prices: PriceListSnapshot, ids:
       const lc = meta.longContextAboveTokens !== undefined ? priceFrom(meta, rows, true, t).price : undefined
       return { price: p, ...(lc ? { longContext: lc } : {}) }
     }, 'no Price List row') : { notes: '' }
-    const source = fb ? `price-list:${fb.region} global SKU (no ${region} SKU published)` : `price-list:${region}`
-    out.push(toEntry(meta, base.price, longPrice, `${source}${tiers.notes}`, tiers.prices))
+    const source = fb ? `price-list:${fb.region} global SKU (no ${region} SKU published)` : `price-list:${priceRegion}`
+    const entry = toEntry(meta, base.price, longPrice, `${source}${tiers.notes}`, tiers.prices)
+    // A Mantle model offered in more Regions: each other Region with captured rows prices its own Accounts (ADR 0006).
+    if (meta.service === 'mantle') {
+      const regionPrices: Record<string, RegionPrice> = {}
+      for (const r of mantleRegionsOf(meta, region)) {
+        if (r === priceRegion) continue
+        const rr = r === region ? prices.rows[meta.sku.name] : prices.regionRows?.[r]?.[meta.sku.name]
+        const rb = rr ? priceFrom(meta, rr, false).price : undefined
+        if (!rr || !rb) continue
+        const rl = meta.longContextAboveTokens !== undefined ? priceFrom(meta, rr, true).price ?? meta.modelCardPrice?.longContext : undefined
+        if (meta.longContextAboveTokens !== undefined && !rl) continue
+        const rt = prices.tierRows ? tierPricesOf(meta, rb, rl, (t) => {
+          const p = priceFrom(meta, rr, false, t).price
+          if (!p) return undefined
+          const lc = meta.longContextAboveTokens !== undefined ? priceFrom(meta, rr, true, t).price : undefined
+          return { price: p, ...(lc ? { longContext: lc } : {}) }
+        }, 'no Price List row') : { notes: '' }
+        regionPrices[r] = { price: rb, ...(rl && meta.longContextAboveTokens !== undefined ? { longContext: { aboveTokens: meta.longContextAboveTokens, price: rl } } : {}),
+          ...(rt.prices ? { tierPrices: rt.prices } : {}), priceSource: `price-list:${r}${rt.notes}` }
+      }
+      if (Object.keys(regionPrices).length) entry.regionPrices = regionPrices
+    }
+    out.push(entry)
   }
   const asOf = o.asOf ?? prices.capturedAt
   return {

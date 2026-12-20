@@ -35,7 +35,7 @@ class NodeSha256 {
  * Task-role credentials through the default provider chain (ECS container endpoint in the task), with refresh.
  * `service` is the SigV4 signing name: `bedrock` for bedrock-runtime, `bedrock-mantle` for the Mantle service.
  */
-export function createSigV4Signer(region: string, credentials = defaultProvider(), service: 'bedrock' | 'bedrock-mantle' | 's3' | 'dynamodb' | 'secretsmanager' = 'bedrock'): Signer {
+export function createSigV4Signer(region: string, credentials = defaultProvider(), service: 'bedrock' | 'bedrock-mantle' | 's3' | 'dynamodb' | 'secretsmanager' | 'sts' = 'bedrock'): Signer {
   // S3 signs the path as is (no double URI escaping); its payload hash travels in x-amz-content-sha256.
   const sig = new SignatureV4({ service, region, credentials, sha256: NodeSha256, ...(service === 's3' ? { uriEscapePath: false } : {}) })
   return {

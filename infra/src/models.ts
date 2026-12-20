@@ -14,7 +14,7 @@ import { NAT_EGRESS_MODES, SettingsError, type Settings } from './settings.ts'
 // The Bedrock statement builders live in @auto-router/catalog-service: the catalog-grant Lambda writes the dynamic
 // grants with the same code as these CloudFormation grants.
 export {
-  baseModelId, INVOKE_ACTIONS, invokeStatements, MANTLE_ACTIONS, mantleIds, mantleProjectArn, mantleStatement, PROJECT_ACTIONS, responsesProjectStatement,
+  baseModelId, INVOKE_ACTIONS, invokeStatements, MANTLE_ACTIONS, mantleIds, mantleProjectArn, mantleStatement, mantleStatements, PROJECT_ACTIONS, responsesProjectStatement,
   type InvokeStatement,
 } from '@auto-router/catalog-service'
 

@@ -9,7 +9,7 @@ import { ECSClient } from '@aws-sdk/client-ecs'
 import { LambdaClient } from '@aws-sdk/client-lambda'
 import { S3Client } from '@aws-sdk/client-s3'
 import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager'
-import { catalogRegions, findModel, loadCatalog, managedSecretName, validateBoundary, type EgressBoundary } from '@auto-router/pricing'
+import { catalogRegions, findModel, loadCatalog, managedSecretName, validateAccountBoundary, validateBoundary, type AccountBoundary, type EgressBoundary } from '@auto-router/pricing'
 import { bedrockTransport, createSigV4Signer } from '@auto-router/router'
 import { createHandler } from './app.ts'
 import { catalogView, withCatalog } from './catalog.ts'
@@ -74,6 +74,15 @@ export function depsFromEnv(env: NodeJS.ProcessEnv, clients: AwsClients): BaseDe
   let providerBoundary: EgressBoundary | undefined
   if (env.PROVIDER_BOUNDARY) {
     try { providerBoundary = validateBoundary(JSON.parse(env.PROVIDER_BOUNDARY)) } catch { missing.push('PROVIDER_BOUNDARY (a JSON egress boundary)') }
+  }
+  // ADR 0007: the Account boundary (SSM parameter via infra) and the deploy account; both or neither.
+  let accounts: { boundary: AccountBoundary; homeAccountId: string } | undefined
+  if (env.ACCOUNT_BOUNDARY || env.HOME_ACCOUNT) {
+    try {
+      const boundary = validateAccountBoundary(JSON.parse(env.ACCOUNT_BOUNDARY ?? 'null'))
+      if (!/^\d{12}$/.test(env.HOME_ACCOUNT ?? '')) missing.push('HOME_ACCOUNT (the deploy account id, with ACCOUNT_BOUNDARY)')
+      else accounts = { boundary, homeAccountId: env.HOME_ACCOUNT as string }
+    } catch { missing.push('ACCOUNT_BOUNDARY (a JSON Account boundary)') }
   }
   // 'none' (a deploy without an egress mode, infra's SSM value) or unset: keys cannot be stored.
   const secretPrefix = env.PROVIDER_SECRET_PREFIX && env.PROVIDER_SECRET_PREFIX !== 'none' ? env.PROVIDER_SECRET_PREFIX : undefined
@@ -140,7 +149,7 @@ export function depsFromEnv(env: NodeJS.ProcessEnv, clients: AwsClients): BaseDe
       identityHeader: env.IDENTITY_HEADER === undefined ? 'x-api-key' : env.IDENTITY_HEADER === '' ? null : env.IDENTITY_HEADER,
       refreshDays, modelUniverse: list(env.MODEL_UNIVERSE), retentionDays,
       ...(refreshFn && grantFn ? { catalogRefreshFunction: refreshFn, catalogGrantFunction: grantFn } : {}),
-      ...(providerBoundary ? { providerBoundary } : {}), ...(secretPrefix ? { providerSecretPrefix: secretPrefix } : {}),
+      ...(providerBoundary ? { providerBoundary } : {}), ...(secretPrefix ? { providerSecretPrefix: secretPrefix } : {}), ...(accounts ? { accounts } : {}),
       ...(dnsSyncFn ? { providerDnsSyncFunction: dnsSyncFn } : {}),
     },
     ...((refreshFn || dnsSyncFn) && clients.lambda ? { invoker: new LambdaInvoker(clients.lambda) } : {}),

@@ -1,6 +1,6 @@
 // Deploy-time settings (parent PRD N5, publishable): nothing about a particular deployment is baked into code.
 // Every value comes from CDK context (-c key=value) or the environment; required ones fail fast at synth.
-import { ANY_HOST, hostPatternsIssue } from '@auto-router/pricing'
+import { ANY_HOST, hostPatternsIssue, NO_ACCOUNT_BOUNDARY, validateAccountBoundary, type AccountBoundary } from '@auto-router/pricing'
 import type { Node } from 'constructs'
 
 /**
@@ -85,6 +85,12 @@ export interface Settings {
    * off: none of these, so no Mantle model is discovered or reachable.
    */
   mantle: boolean
+  /**
+   * The Account boundary (ADR 0007; -c accountIds, accountOrgIds, accountRolePrefix, accountRegions) and the CIDR of
+   * the small VPC in each other Region (-c accountRegionCidrs=<region>:<cidr>,...; default 10.91.0.0/24, 10.92.0.0/24,
+   * ... in accountRegions order). Empty boundary: the Home account only.
+   */
+  accounts: { boundary: AccountBoundary; regionCidrs: Record<string, string> }
   /**
    * Reserved concurrency of catalog-grant (C2d): 1 serialises grant syncs (async invokes queue and retry). undefined
    * (`-c catalogGrantConcurrency=none`) drops it, for accounts whose concurrency limit cannot reserve any.
@@ -180,7 +186,7 @@ export function resolveCommon(str: (k: string) => string | undefined, env: NodeJ
  * Router stack context keys: the common ones (resolveCommon), azIds (comma list), policyFile, catalogFile, providersFile,
  * providerEgress (comma list of <cidr>[:<port>]), providerEgressMode, providerEgressAzs, providerEgressAck, providerHosts,
  * allowedModelUniverse (policy | catalog | comma list of model ids, default policy),
- * routerDesiredCount, routerAutoscale ('<min>,<max>'), routerScaleCpu (percent, default 60), stateStore (memory | dynamodb, default memory), mantle (on | off, default off), throttle ('<rate>,<burst>'), e2eFault, e2eIdleTimeoutMs, identity (identityMode, cliRedirectPorts,
+ * routerDesiredCount, routerAutoscale ('<min>,<max>'), routerScaleCpu (percent, default 60), stateStore (memory | dynamodb, default memory), mantle (on | off, default off), accountIds / accountOrgIds (comma lists), accountRolePrefix (default <prefix>-bedrock-), accountRegions (comma list), accountRegionCidrs (<region>:<cidr>,...), throttle ('<rate>,<burst>'), e2eFault, e2eIdleTimeoutMs, identity (identityMode, cliRedirectPorts,
  * codexOauthPort, cliRefreshDays), and the tier assessor: assessorMode
  * (off | observe | auto, default off), assessorModel, assessorThreshold, assessorPack, assessorTimeoutMs,
  * assessorAutoRules (pack | all), assessorHoldTiers (comma list of tiers, or none). policyFile falls back to ROUTER_POLICY_FILE.
@@ -215,6 +221,7 @@ export function resolveSettings(node: Ctx, env: NodeJS.ProcessEnv, defaultPolicy
     if (desiredGiven !== undefined) issues.push('routerDesiredCount: drop it when routerAutoscale is set (the scaling policy owns the task count)')
   } else if (cpuRaw !== undefined) issues.push('routerScaleCpu: needs -c routerAutoscale=<min>,<max>')
 
+  const accounts = accountsDeploy(str, prefix, region, issues)
   const mantle = str('mantle') ?? 'off'
   if (mantle !== 'on' && mantle !== 'off') issues.push(`mantle: 'on' | 'off', got '${mantle}'`)
   const stateStore = str('stateStore') ?? 'memory'
@@ -269,6 +276,7 @@ export function resolveSettings(node: Ctx, env: NodeJS.ProcessEnv, defaultPolicy
     ...(autoscale ? { autoscale } : {}),
     stateStore: stateStore as Settings['stateStore'],
     mantle: mantle === 'on',
+    accounts,
     ...(grantConcurrency === '1' ? { catalogGrantConcurrency: 1 as const } : {}),
     throttle: { rate: rate as number, burst: burst as number },
     ...(e2eFault || e2eIdle ? { e2e: { ...(e2eFault ? { fault: e2eFault } : {}), ...(e2eIdle ? { idleTimeoutMs: Number(e2eIdle) } : {}) } } : {}),
@@ -392,3 +400,43 @@ function assessorDeploy(str: (k: string) => string | undefined, issues: string[]
   if (autoRules !== undefined) { if (autoRules === 'pack' || autoRules === 'all') out.autoRules = autoRules; else issues.push(`assessorAutoRules: 'pack' | 'all', got '${autoRules}'`) }
   return out
 }
+
+/**
+ * The router VPC's CIDR, and its router (isolated) subnets' as the router stack allocates them: the first two /26 of
+ * the /24 (one per AZ). Derived, so the remote stacks' SG and routes always follow the router VPC (stack.test.ts checks).
+ */
+export const ROUTER_VPC_CIDR = '10.90.0.0/24'
+export const ROUTER_SUBNET_MASK = 26
+export const ROUTER_SUBNET_CIDRS: readonly string[] = (() => {
+  const [a, b, c] = ROUTER_VPC_CIDR.split('/')[0]!.split('.')
+  return [0, 1].map((i) => `${a}.${b}.${c}.${i * 2 ** (32 - ROUTER_SUBNET_MASK)}/${ROUTER_SUBNET_MASK}`)
+})()
+
+/** -c accountIds / accountOrgIds / accountRolePrefix / accountRegions / accountRegionCidrs (ADR 0007). */
+function accountsDeploy(str: (k: string) => string | undefined, prefix: string, region: string, issues: string[]): Settings['accounts'] {
+  const list = (k: string) => (str(k) ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+  const accountIds = list('accountIds')
+  const orgIds = list('accountOrgIds')
+  const regions = list('accountRegions')
+  const others = accountIds.length > 0 || orgIds.length > 0
+  const rolePrefix = str('accountRolePrefix') ?? (others ? `${prefix}-bedrock-` : '')
+  let boundary: AccountBoundary = NO_ACCOUNT_BOUNDARY
+  try { boundary = validateAccountBoundary({ accountIds, orgIds, rolePrefix, regions }) } catch (e) { issues.push((e as Error).message.replace(/\n- /g, '; ')) }
+  if (regions.includes(region)) issues.push(`accountRegions: '${region}' is the deploy Region (always allowed); list other Regions only`)
+  if (others && rolePrefix === '') issues.push('accountRolePrefix: required with accountIds or accountOrgIds')
+  const regionCidrs: Record<string, string> = {}
+  regions.forEach((r, i) => { regionCidrs[r] = `10.${91 + i}.0.0/24` })
+  for (const pair of list('accountRegionCidrs')) {
+    const [r, c] = pair.split(':')
+    if (!r || !regions.includes(r)) { issues.push(`accountRegionCidrs: '${pair}': the Region must be one of accountRegions`); continue }
+    if (!/^10\.(\d{1,3})\.(\d{1,3})\.0\/24$/.test(c ?? '') || c === ROUTER_VPC_CIDR) { issues.push(`accountRegionCidrs: '${pair}': a 10.x.y.0/24 that is not the router VPC's ${ROUTER_VPC_CIDR}`); continue }
+    regionCidrs[r] = c as string
+  }
+  if (new Set(Object.values(regionCidrs)).size !== Object.keys(regionCidrs).length) issues.push('accountRegionCidrs: every Region needs its own CIDR')
+  return { boundary, regionCidrs }
+}
+
+/** SSM parameter (router stack, with -c accountRegions): the router subnets' route table ids, comma-separated, for the link stacks. */
+export const routerRouteTablesParam = (prefix: string): string => `/${prefix}/router/route-tables`
+/** SSM parameter (router stack, with -c accountRegions): the router VPC id, for the link stacks' DNS Firewall association. */
+export const routerVpcIdParam = (prefix: string): string => `/${prefix}/router/vpc-id`

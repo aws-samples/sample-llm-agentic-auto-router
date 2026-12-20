@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs'
 import { checkPolicyAgainstCatalog, validatePolicy, type Policy, type Tier } from '@auto-router/core'
 import { DEFAULT_ASSESSOR_MODEL, defaultPackName, loadBundledPacks, manifestMismatches, PRESET_CUSTOM_RULES, readManifest, selectAdapter, type BundledPack, type PackName } from '@auto-router/assessor'
 import {
-  BEDROCK_PROVIDER, findModel, loadCatalog, managedSecretName, mergeRegistry, providerOf, validateBoundary, validateCatalog, validateRegistry,
-  type EgressBoundary, type ModelPrice, type PriceCatalog, type ProviderRegistry,
+  BEDROCK_PROVIDER, findModel, loadCatalog, managedSecretName, mergeRegistry, providerOf, validateAccountBoundary, validateBoundary, validateCatalog, validateRegistry,
+  type AccountBoundary, type EgressBoundary, type ModelPrice, type PriceCatalog, type ProviderRegistry,
 } from '@auto-router/pricing'
 import type { RouterAssessorConfig } from './assessor.ts'
 import { IDENTITY_HEADERS, IDENTITY_MODES, type IdentityHeader, type IdentityMode } from './identity.ts'
@@ -38,6 +38,19 @@ export interface RouterConfig {
    * region's endpoint.
    */
   mantleUpstream?: URL
+  /**
+   * ROUTER_ACCOUNT_BOUNDARY (JSON AccountBoundary) and ROUTER_HOME_ACCOUNT (ADR 0007): the Account boundary and the
+   * deploy account. Absent (either env missing): a configuration document may have no accounts section.
+   */
+  accounts?: { boundary: AccountBoundary; homeAccountId: string }
+  /**
+   * ROUTER_ACCOUNT_REGION_CIDRS (JSON { region: CIDR }): the VPC CIDR of each Account Region's <prefix>-mantle-<region>
+   * stack. A call to another Region's bedrock-mantle goes out only while its name resolves inside that CIDR
+   * (private-path.ts); a Region without an entry is refused.
+   */
+  accountRegionCidrs?: Record<string, string>
+  /** https://sts.<region>.amazonaws.com (through its interface endpoint) unless ROUTER_STS_URL (loopback, tests). */
+  stsUrl?: URL
   hopAuth: HopAuth
   hints: Hints
   policy: Policy
@@ -218,6 +231,36 @@ export function loadConfig(env: NodeJS.ProcessEnv, readFile: (p: string) => stri
     } catch { issues.push('ROUTER_MANTLE_URL: URL required') }
   }
 
+  let accounts: RouterConfig['accounts']
+  if (env.ROUTER_ACCOUNT_BOUNDARY !== undefined || env.ROUTER_HOME_ACCOUNT !== undefined) {
+    const home = env.ROUTER_HOME_ACCOUNT ?? ''
+    if (!/^\d{12}$/.test(home)) issues.push('ROUTER_HOME_ACCOUNT: the deploy account id (12 digits) required with ROUTER_ACCOUNT_BOUNDARY')
+    try {
+      const boundary = validateAccountBoundary(JSON.parse(env.ROUTER_ACCOUNT_BOUNDARY ?? 'null'))
+      if (/^\d{12}$/.test(home)) accounts = { boundary, homeAccountId: home }
+    } catch (e) { issues.push(`ROUTER_ACCOUNT_BOUNDARY: ${(e as Error).message.split('\n')[0]}`) }
+  }
+  let accountRegionCidrs: Record<string, string> | undefined
+  if (env.ROUTER_ACCOUNT_REGION_CIDRS !== undefined) {
+    try {
+      const v = JSON.parse(env.ROUTER_ACCOUNT_REGION_CIDRS) as unknown
+      const ok = typeof v === 'object' && v !== null && !Array.isArray(v)
+        && Object.entries(v).every(([r, c]) => /^[a-z]{2}(-[a-z]+)+-\d$/.test(r) && typeof c === 'string' && /^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/.test(c))
+      if (ok) accountRegionCidrs = v as Record<string, string>
+      else issues.push('ROUTER_ACCOUNT_REGION_CIDRS: JSON object of region to IPv4 CIDR required')
+    } catch { issues.push('ROUTER_ACCOUNT_REGION_CIDRS: JSON object of region to IPv4 CIDR required') }
+  }
+  let stsUrl = new URL(`https://sts.${region}.amazonaws.com`)
+  if (env.ROUTER_STS_URL) {
+    try {
+      const u = new URL(env.ROUTER_STS_URL)
+      const host = u.hostname.replace(/^\[|\]$/g, '')
+      // STS gets the task role's signature: the Region's STS or loopback (tests) only.
+      if ((u.protocol === 'https:' && (/^sts(-fips)?\.[a-z0-9-]+\.amazonaws\.com$/.test(host) || LOOPBACK.has(host))) || (u.protocol === 'http:' && LOOPBACK.has(host))) stsUrl = u
+      else issues.push('ROUTER_STS_URL: https to sts.<region>.amazonaws.com, or a loopback host (tests)')
+    } catch { issues.push('ROUTER_STS_URL: URL required') }
+  }
+
   let hopAuth: HopAuth = { kind: 'reject' }
   if (env.ROUTER_INBOUND_TEST_BYPASS === '1') {
     if (!LOOPBACK.has(bind)) issues.push('ROUTER_INBOUND_TEST_BYPASS=1 is refused unless ROUTER_BIND is a loopback address')
@@ -348,7 +391,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, readFile: (p: string) => stri
   const shutdownGraceMs = int(env, 'ROUTER_SHUTDOWN_GRACE_MS', DEFAULT_SHUTDOWN_GRACE_MS, issues, 0)
   if (shutdownGraceMs > timeouts.streamCapMs) issues.push(`ROUTER_SHUTDOWN_GRACE_MS: at most ROUTER_STREAM_CAP_MS (${timeouts.streamCapMs})`)
   if (issues.length || !policy || !catalog) throw new ConfigError(issues)
-  return { bind, port, maxBodyBytes, region, upstream, mantleUpstream, hopAuth, hints: h, policy, catalog, catalogSource, ...(providers ? { providers } : {}),
+  return { bind, port, maxBodyBytes, region, upstream, mantleUpstream, ...(accounts ? { accounts } : {}), ...(accountRegionCidrs ? { accountRegionCidrs } : {}), stsUrl, hopAuth, hints: h, policy, catalog, catalogSource, ...(providers ? { providers } : {}),
     providerBoundary, ...(secretPrefix !== undefined ? { secretPrefix } : {}), fault, timeouts, assessor, packs,
     ...(modelUniverse ? { modelUniverse } : {}), ...(configSource ? { configSource } : {}), ...(identity ? { identity } : {}),
     ...(stateTable !== undefined ? { stateTable } : {}), ...(assessorHoldTiers ? { assessorHoldTiers } : {}), shutdownGraceMs }

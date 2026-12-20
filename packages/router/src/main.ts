@@ -80,6 +80,8 @@ async function boot(): Promise<void> {
     ...(config.providers ? { providers: config.providers } : {}) }, sha256Hex)
   const runtime = createRuntime(baked, { catalog: config.catalog, catalogSource: config.catalogSource ?? 'bundled', store, sink,
     buildAssessor: assessors.build, lineFields: [assessors.lineFields],
+    // An accounts section is checked against the deployment's Account boundary (ADR 0007).
+    ...(config.accounts ? { accounts: { boundary: config.accounts.boundary, homeAccountId: config.accounts.homeAccountId, deployRegion: config.region } } : {}),
     // A providers section is checked against the deployment's boundary; only the loopback test bypass is not deployed.
     ...(config.providerBoundary ? { boundary: config.providerBoundary } : {}), deployed: config.hopAuth.kind !== 'test-bypass', providerSets })
   if (bootNote) { const { outcome, ...rest } = bootNote; runtime.log('catalog', String(outcome), rest) }

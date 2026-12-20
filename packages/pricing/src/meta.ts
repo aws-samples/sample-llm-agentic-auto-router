@@ -101,6 +101,7 @@ export function toModelMeta(m: StoredModel): ModelMeta {
   if (m.serviceTier !== undefined) out.serviceTier = m.serviceTier
   if (m.service !== undefined) out.service = m.service
   if (m.pathPrefix !== undefined) out.pathPrefix = m.pathPrefix
+  if (m.regions !== undefined) out.regions = [...m.regions]
   return out
 }
 

@@ -38,7 +38,7 @@ export const ROUTER_PARAMS = {
   callbackPorts: 'cli-callback-ports', codexOauthPort: 'codex-oauth-port', modelUniverse: 'model-universe', identityHeader: 'identity-header',
   catalogRefreshFunction: 'catalog-refresh-function', catalogGrantFunction: 'catalog-grant-function',
   providerBoundary: 'provider-boundary', providerSecretPrefix: 'provider-secret-prefix',
-  providerDnsSyncFunction: 'provider-dns-sync-function',
+  providerDnsSyncFunction: 'provider-dns-sync-function', accountBoundary: 'account-boundary',
 } as const
 export type RouterParam = keyof typeof ROUTER_PARAMS
 export const routerParamName = (prefix: string, p: RouterParam): string => `/${prefix}/router/${ROUTER_PARAMS[p]}`
@@ -288,6 +288,8 @@ export class ConsoleStack extends Stack {
       CATALOG_REFRESH_FUNCTION: catalogFns.refresh, CATALOG_GRANT_FUNCTION: catalogFns.grant,
       // Console-managed providers (ADR 0002): the deploy's egress boundary, and the secret prefix ('none' = keys off).
       PROVIDER_BOUNDARY: param('providerBoundary'), PROVIDER_SECRET_PREFIX: param('providerSecretPrefix'),
+      // The Account boundary (ADR 0007): the console checks an accounts section against it, as the router does.
+      ACCOUNT_BOUNDARY: param('accountBoundary'), HOME_ACCOUNT: Aws.ACCOUNT_ID,
       // nat-dns (ADR 0003): invoked synchronously at activation, before config/active.json is written ('none' = off).
       PROVIDER_DNS_SYNC_FUNCTION: param('providerDnsSyncFunction'),
     } })

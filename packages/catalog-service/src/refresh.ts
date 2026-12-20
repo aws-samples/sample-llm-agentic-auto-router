@@ -38,6 +38,10 @@ export interface RefreshDeps {
   store: ObjectStore
   capture: CaptureClients
   region: string
+  /** Other Regions whose Mantle models are listed and priced (Accounts of the Home AWS account there). */
+  mantleRegions?: string[]
+  /** List the deploy Region's Mantle models (-c mantle=on; default true). */
+  mantleDeployRegion?: boolean
   now: () => Date
   /** Async invoke of catalog-grant `{ action: 'sync' }` (after a publish, and on every manual or deploy refresh). */
   invokeGrant?: () => Promise<void>
@@ -69,7 +73,7 @@ export interface RefreshResult {
    * The Mantle listing (bedrock-mantle GET /v1/models): `listed` false when it failed (Mantle models then keep their
    * state), the number of ids it listed, and the ids refused because bedrock-runtime uses them too.
    */
-  mantle?: { listed: boolean; models: number; clashes: string[]; error?: string; incomplete?: ListingIncomplete; carried?: true }
+  mantle?: { listed: boolean; models: number; clashes: string[]; error?: string; incomplete?: ListingIncomplete; carried?: true; regions?: Record<string, number | null> }
 }
 
 /** catalog/deploy-inputs.json: deploy inputs (DEPLOY_INPUTS hashes) whose deploy-time refresh passed, newest first. */
@@ -163,15 +167,30 @@ export async function runRefresh(deps: RefreshDeps, input: RefreshInput): Promis
   const previous = await publishedSnapshot(store, current?.catalog)
 
   const skuNames = models.file.models.flatMap((m) => (m.sku ? [m.sku.name] : []))
-  const captured = await captureSnapshot(deps.capture, { region, skuNames, providers: ALL_PROVIDERS, capturedAt: at })
+  const captured = await captureSnapshot(deps.capture, { region, skuNames, providers: ALL_PROVIDERS, capturedAt: at, ...(deps.mantleRegions?.length ? { mantleRegions: deps.mantleRegions } : {}),
+    ...(deps.mantleDeployRegion === false ? { mantleDeployRegion: false } : {}) })
 
   // discover on the file that is actually written: a lost If-Match re-reads and re-runs it (same snapshot).
-  let found = discover(models.file, captured, at, { ...(previous ? { previous } : {}), ...(input.acceptIncomplete ? { acceptIncomplete: true } : {}) })
+  let found = discover(models.file, captured, at, { ...(previous ? { previous } : {}), ...(input.acceptIncomplete ? { acceptIncomplete: true } : {}), mantleRegions: deps.mantleRegions ?? [] })
   // The stored snapshot is the baseline of the next refresh (and the build input here). An untrusted Mantle listing
   // (failed, or much shorter than the last trusted one) keeps the last trusted Mantle ids, so a refresh that publishes
   // for another reason never makes a failed or short listing the next baseline (review R1).
   const untrustedMantle = (captured.mantleModelIds === undefined || found.mantleListingIncomplete !== undefined) && previous?.mantleModelIds !== undefined
-  const snapshot: CatalogSnapshot = untrustedMantle ? { ...captured, mantleModelIds: [...previous!.mantleModelIds!], mantleModelIdsCarried: true } : captured
+  // Other Regions alike: a failed Region's listing (no key), or every Region's when the listing as a whole is
+  // untrusted, keeps the last trusted one.
+  const regionLists: Record<string, string[]> = { ...(captured.mantleRegionModelIds ?? {}) }
+  // Only Regions the deployment still lists (-c accountRegions): a dropped Region's last listing is not carried on.
+  for (const [r, ids] of Object.entries(previous?.mantleRegionModelIds ?? {})) {
+    if (!(deps.mantleRegions ?? []).includes(r)) continue
+    if (regionLists[r] === undefined || found.mantleListingIncomplete !== undefined) regionLists[r] = [...ids]
+  }
+  const carriedRegions = JSON.stringify(regionLists) !== JSON.stringify(captured.mantleRegionModelIds ?? {})
+  const snapshot: CatalogSnapshot = {
+    ...captured,
+    ...(untrustedMantle ? { mantleModelIds: [...previous!.mantleModelIds!] } : {}),
+    ...(Object.keys(regionLists).length ? { mantleRegionModelIds: regionLists } : {}),
+    ...(untrustedMantle || carriedRegions ? { mantleModelIdsCarried: true as const } : {}),
+  }
   try { await putJson(store, catalogKeys.snapshot(snapshot.capturedAt), snapshot, { ifNoneMatch: '*' }) } catch (e) { if (!(e instanceof PreconditionFailed)) throw e }
   for (let attempt = 1; ; attempt++) {
     if (canonicalJson(found.file) === canonicalJson(models.file)) break
@@ -180,7 +199,7 @@ export async function runRefresh(deps: RefreshDeps, input: RefreshInput): Promis
       if (attempt >= MODELS_ATTEMPTS) throw new RefreshConflictError('models-conflict', `catalog/models.json changed during ${MODELS_ATTEMPTS} attempts`)
       await sleep(200 + Math.floor(random() * 600))
       models = await loadModels(store, at)
-      found = discover(models.file, captured, at, { ...(previous ? { previous } : {}), ...(input.acceptIncomplete ? { acceptIncomplete: true } : {}) })
+      found = discover(models.file, captured, at, { ...(previous ? { previous } : {}), ...(input.acceptIncomplete ? { acceptIncomplete: true } : {}), mantleRegions: deps.mantleRegions ?? [] })
     }
   }
   const file = models.file
@@ -195,7 +214,7 @@ export async function runRefresh(deps: RefreshDeps, input: RefreshInput): Promis
   const attemptedVersion = nextPublishVersion(current?.pointer, today, floor)
   // An untrusted Mantle listing changes nothing about Mantle models in the catalog either: the build sees the last
   // trusted listing (carried above), or none at all, so every recorded Mantle model it offered counts as offered.
-  const buildSnapshot: CatalogSnapshot = found.mantleListingIncomplete && !untrustedMantle ? { ...snapshot, mantleModelIds: undefined } : snapshot
+  const buildSnapshot: CatalogSnapshot = found.mantleListingIncomplete && !untrustedMantle && !carriedRegions ? { ...snapshot, mantleModelIds: undefined, mantleRegionModelIds: undefined } : snapshot
   const build = (version: string) => buildFromStore(file, buildSnapshot, { version, asOf: at })
   let next = build(attemptedVersion)
   const guards = structuralGuards({
@@ -292,6 +311,7 @@ export async function runRefresh(deps: RefreshDeps, input: RefreshInput): Promis
     notices, changes: found.changes.map((c) => ({ kind: c.kind, modelId: c.modelId })), ...(deploy ? { deploy } : {}),
     ...(deps.capture.listMantleModels ? { mantle: { listed: captured.mantleModelIds !== undefined, models: captured.mantleModelIds?.length ?? 0,
       ...(untrustedMantle ? { carried: true } : {}), clashes: found.mantleClashes ?? [],
-      ...(captured.mantleListingError ? { error: captured.mantleListingError } : {}), ...(found.mantleListingIncomplete ? { incomplete: found.mantleListingIncomplete } : {}) } } : {}),
+      ...(captured.mantleListingError ? { error: captured.mantleListingError } : {}), ...(found.mantleListingIncomplete ? { incomplete: found.mantleListingIncomplete } : {}),
+      regions: Object.fromEntries((deps.mantleRegions ?? []).map((r) => [r, captured.mantleRegionModelIds?.[r]?.length ?? null])) } } : {}),
   }
 }

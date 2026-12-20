@@ -11,13 +11,13 @@ export type {
   ServiceTier,
   StreamUsageAccumulator,
   TierPrice,
-  UsdPerMTok,
+  RegionPrice, UsdPerMTok,
 } from './types.ts'
 export {
   BEDROCK_SERVICES, catalogRegions, findModel, loadCatalog, MANTLE_PATH_PREFIXES, PRICED_SERVICE_TIERS, REFERENCE_CATALOG_REGION, SERVICE_TIERS, serviceOf,
   validateCatalog,
 } from './catalog.ts'
-export { costOf, defaultServiceTier, pricingTier, requestedServiceTier, tierPrice } from './cost.ts'
+export { costOf, defaultServiceTier, priceIn, pricingTier, requestedServiceTier, tierPrice } from './cost.ts'
 export { CatalogError, PricingError, UsageNotFoundError } from './errors.ts'
 export { parseSse, type SseEvent } from './sse.ts'
 export {
@@ -29,6 +29,12 @@ export {
   type EgressBoundary, type EgressMode, type ProvidersIssueOptions, type ProvidersSection,
 } from './boundary.ts'
 export { createStreamUsageAccumulator, normalizeUsage, OPENAI_DEFAULT_WRITE_TTL, type UsageOptions } from './usage.ts'
+
+export {
+  ACCOUNT_CODE_PATTERN, ACCOUNT_ID_PATTERN, ACCOUNT_LIMITS, accountServes, accountsIssues, accountsOf, allowsOtherAccounts, DEFAULT_ACCOUNT_WEIGHT, EXTERNAL_ID_PATTERN,
+  HOME_ACCOUNT_CODE, homeWeightOf, modelRegions, NO_ACCOUNT_BOUNDARY, ORG_ID_PATTERN, REGION_PATTERN, roleNameOf, validateAccountBoundary,
+  type AccountBoundary, type AccountsContext, type AccountsSection, type BedrockAccount,
+} from './accounts.ts'
 
 // Dynamic catalog building blocks (docs/tasks/11-16-dynamic-catalog). Pure: no AWS SDK, no I/O.
 export { TIER_MULTIPLIERS, usageKey } from './build.ts'

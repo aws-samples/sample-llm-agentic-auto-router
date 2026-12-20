@@ -1,7 +1,7 @@
 // Injected storage and AWS ports (no SDK imports here). The AWS adapters implement them; memory.ts implements them
 // with in-memory maps for tests and local development. Handlers see only these interfaces. Item layouts follow
 // a3 §3 and 17's usage-ingest (records.ts): handlers read the stored fields, never table keys.
-import type { CatalogPointer, EgressBoundary, PriceCatalog, ProviderRegistry } from '@auto-router/pricing'
+import type { AccountBoundary, CatalogPointer, EgressBoundary, PriceCatalog, ProviderRegistry } from '@auto-router/pricing'
 import type { AuditEntry, Budget, Cap, DeploymentSettings, GatewayInfo, HealthRange, HealthReport, Page, Role, SwapEffect } from '@auto-router/console-contract'
 import type { PriceCatalog as Catalog } from '@auto-router/pricing'
 import type { ConfigDocument, Delivery, StoredVersion } from './local-types.ts'
@@ -263,6 +263,11 @@ export interface DeploymentEnv {
    * Bedrock may be added in the console.
    */
   providerBoundary?: EgressBoundary
+  /**
+   * ADR 0007: the Account boundary (ACCOUNT_BOUNDARY) and the deploy account (HOME_ACCOUNT). Absent: a document may
+   * have no accounts section (as for a router without ROUTER_ACCOUNT_BOUNDARY).
+   */
+  accounts?: { boundary: AccountBoundary; homeAccountId: string }
   /** The provider secret prefix (PROVIDER_SECRET_PREFIX): managed keys are `<prefix>/providers/<id>`. Absent: keys cannot be stored. */
   providerSecretPrefix?: string
   /**

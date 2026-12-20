@@ -137,8 +137,10 @@ export async function effectiveConfig(deps: Deps): Promise<Effective> {
     assessorModel: setting('assessor', assessor?.model),
   }
   const complete = REQUIRED_SECTIONS.every((s) => sources[s] !== 'unknown')
+  // accounts (ADR 0006): only ever in a console-written document (the baked one has none).
+  const accounts = active?.document.accounts
   const document = complete
-    ? { schemaVersion: 1 as const, version: active?.meta.version ?? baked?.version ?? '', ...(values as Pick<ConfigDocument, ConfigSectionName>) } as ConfigDocument
+    ? { schemaVersion: 1 as const, version: active?.meta.version ?? baked?.version ?? '', ...(values as Pick<ConfigDocument, ConfigSectionName>), ...(accounts ? { accounts } : {}) } as ConfigDocument
     : undefined
   return { ...(active ? { active } : {}), ...(baked ? { baked } : {}), sources, values, ...(document ? { document } : {}), settings, ...(bakedProviders ? { bakedProviders } : {}) }
 }

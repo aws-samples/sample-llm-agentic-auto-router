@@ -97,6 +97,8 @@ export const ROUTES = [
   /** Back to pending, then the grant sync: universe first, IAM after. */
   r('admin.models.unconfirm', 'POST', '/api/admin/models/:modelId/unconfirm', 'admin', true),
   r('admin.catalog.versions', 'GET', '/api/admin/catalog/versions', 'admin'),
+  /** The Bedrock Accounts in force (the active document's accounts section) and the deployment's Account boundary (ADR 0007). */
+  r('admin.accounts.get', 'GET', '/api/admin/accounts', 'admin'),
   /** The provider registry in force, the egress boundary and whether keys can be stored (ADR 0002). */
   r('admin.providers.get', 'GET', '/api/admin/providers', 'admin'),
   /**

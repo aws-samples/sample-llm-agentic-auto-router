@@ -4,17 +4,21 @@
 // token's sub (another principal's ids → 404). Bound to 127.0.0.1 by server.ts.
 
 import type {
-  ActivateRequest, ApiErrorBody, AuditQuery, Baseline, BudgetsPatch, BudgetStatus, Cap, ClientPatch, ConfigDocument, ConfigSectionName, ConfigState, CreateClientRequest, DeploymentSettings, ReportedConfig, RouterMode, SettingSource,
+  AccountsSectionDoc, AccountsView, ActivateRequest, ApiErrorBody, AuditQuery, Baseline, BudgetsPatch, BudgetStatus, Cap, ClientPatch, ConfigDocument, ConfigSectionName, ConfigState, CreateClientRequest, DeploymentSettings, ReportedConfig, RouterMode, SettingSource,
   DeploymentInfo, Dialect, HealthRange, HealthReport, InviteRequest, LaneBinding, Member, MemberDetail, MemberPatch, PrincipalKey, Profile, RecordQuery, Role,
   SaveDraftRequest, SavingsQuery, Series, SettingsPatch, SetupInfo, StatusClass, Tier, UsageDimension, UsageQuery, ValidateRequest, TranslateRulesRequest, TranslateRulesResponse,
 } from '@auto-router/console-contract'
-import { allowed, isDay, matchRoute, qBool, qList, qStr } from '@auto-router/console-contract'
+import { allowed, isDay, maskExternalIds, unmaskExternalIds, matchRoute, qBool, qList, qStr } from '@auto-router/console-contract'
 import { guardedModelIds, isLaneName } from '@auto-router/core'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { filterRecords, savingsReport, scope, session, summaryOf, usageReport } from './aggregate.ts'
 import { CatalogHttpError, createCatalogRoutes, currentCatalog, effectiveUniverse } from './catalog.ts'
 import { configVersion, PREFIX, REGION, rng, type MockDb } from './data.ts'
+
+/** The mock deployment's Account boundary (ADR 0007): one other AWS account and us-east-1. Fake ids. */
+export const MOCK_HOME_ACCOUNT = '000000000000'
+export const MOCK_ACCOUNT_BOUNDARY = { accountIds: ['222222222222'], orgIds: [], rolePrefix: 'llmar-bedrock-', regions: ['us-east-1'] }
 import { CustomRuleQueryError, customRuleEvidence } from './custom-rules.ts'
 import { FamilyQueryError, familyRules } from './families.ts'
 import { MOCK_ACCOUNTS } from './idp.ts'
@@ -117,7 +121,8 @@ export function createApi(o: ApiOptions) {
   const providerCtx = () => ({ boundary: db.boundary, allowedArns: allowedArns(db.baked) })
   const validatorFor = (doc: unknown, c = cat()) => {
     const d = (typeof doc === 'object' && doc !== null ? doc : undefined) as ConfigDocument | undefined
-    return interimValidator({ catalog: routed(c, d), universe: routable(d), packs: db.packs.packs, providers: providerCtx() })
+    return interimValidator({ catalog: routed(c, d), universe: routable(d), packs: db.packs.packs, providers: providerCtx(),
+      accounts: { boundary: MOCK_ACCOUNT_BOUNDARY, homeAccountId: MOCK_HOME_ACCOUNT, deployRegion: REGION } })
   }
   const validator = { validate: (doc: unknown) => validatorFor(doc).validate(doc),
     effects: (prev: ConfigDocument, next: ConfigDocument) => validatorFor(next).effects(prev, next) }
@@ -364,9 +369,14 @@ export function createApi(o: ApiOptions) {
       catalog: { ...catalogRef(), models: routed().models.map((m) => ({ modelId: m.modelId, tier: m.tier as Tier, dialects: m.dialects as Dialect[], contextWindow: m.contextWindow, price: { input: m.price.input, output: m.price.output }, ...(m.serviceTier ? { serviceTier: m.serviceTier } : {}), ...(m.provider ? { provider: m.provider } : {}) })) },
       ...(db.rulesTranslator ? { rulesTranslator: db.rulesTranslator } : {}),
     }
-    if (db.draft) s.draft = db.draft
+    if (db.draft) s.draft = { ...db.draft, document: maskExternalIds(db.draft.document) }
+    // ExternalIds are write-only (console-api config.ts).
+    s.active = { ...s.active, document: maskExternalIds(s.active.document) }
+    if (s.effective?.document) s.effective.document = maskExternalIds(s.effective.document)
     return s
   }
+  /** A document sent back with masked ExternalIds: the stored values of the same Accounts. */
+  const unmask = <T,>(doc: T): T => unmaskExternalIds(doc, [db.draft?.document, active().document, ...[...db.versions].reverse().map((v) => v.document)])
 
   // ---------------------------------------------------------------- handlers
   async function dispatch(id: string, params: Record<string, string>, sp: URLSearchParams, req: IncomingMessage, c: Caller): Promise<[number, unknown]> {
@@ -605,7 +615,7 @@ export function createApi(o: ApiOptions) {
       case 'admin.config.saveDraft': {
         const b = asBody<SaveDraftRequest>(await readJson(req))
         if (!isObj(b.document) || typeof b.baseVersion !== 'string') throw new HttpError(400, 'bad-request', 'document and baseVersion are required')
-        db.draft = { document: b.document as ConfigDocument, author: c.name, updatedAt: new Date().toISOString(), baseVersion: b.baseVersion }
+        db.draft = { document: unmask(b.document as ConfigDocument), author: c.name, updatedAt: new Date().toISOString(), baseVersion: b.baseVersion }
         audit(c, 'config.draft', 'config draft', 'Saved a draft')
         return [200, configState()]
       }
@@ -630,16 +640,18 @@ export function createApi(o: ApiOptions) {
         const v = db.versions.find((x) => x.version === params.version)
         if (!v) throw new HttpError(404, 'not-found', 'version not found')
         const { document, ...meta } = v
-        return [200, { meta, document }]
+        return [200, { meta, document: maskExternalIds(document) }]
       }
       case 'admin.config.validate': {
         const b = asBody<ValidateRequest>(await readJson(req))
+        b.document = unmask(b.document)
         const issues = validator.validate(b.document)
         const doc = b.document as ConfigDocument
         return [200, { ok: issues.length === 0, issues, effects: issues.length ? [] : validator.effects(active().document, doc), changed: issues.length ? [] : changedSections(active().document, doc) }]
       }
       case 'admin.config.activate': {
         const b = asBody<ActivateRequest>(await readJson(req))
+        b.document = unmask(b.document)
         if (typeof b.comment !== 'string' || !b.comment.trim()) throw new HttpError(400, 'bad-request', 'a comment is required')
         if (b.baseVersion !== active().version) throw new HttpError(409, 'config-version-moved', `version ${active().version} was activated while you were editing`)
         const n = active().n + 1
@@ -738,6 +750,11 @@ export function createApi(o: ApiOptions) {
         }]
       }
       case 'admin.gateway': return [200, db.gateway]
+      case 'admin.accounts.get': {
+        const section = (inForce() as { accounts?: AccountsSectionDoc }).accounts
+        return [200, { boundary: MOCK_ACCOUNT_BOUNDARY, home: { code: 'home', accountId: MOCK_HOME_ACCOUNT, region: REGION, weight: section?.homeWeight ?? 100 },
+          accounts: maskExternalIds({ accounts: section ?? { accounts: [] } }).accounts.accounts, source: section ? 'document' : 'none' } satisfies AccountsView]
+      }
       case 'admin.providers.get': {
         const s = sectionFor(inForce(), db.baked)
         return [200, registryView(registryOf(s.section, s.version), { source: s.source, boundary: db.boundary, managedKeys: db.secretPrefix !== undefined })]

@@ -13,7 +13,7 @@
 //   offered are missing now, the listing is treated as incomplete: no availability change at all (no misses, no
 //   retirement, no reoffer, no new models), and the result carries `listingIncomplete`. With `acceptIncomplete` (an
 //   admin override) the changes are applied as usual and the result carries `listingIncompleteAccepted` instead.
-import { isOffered, usageKey, type IdsSnapshot, type SnapshotFoundationModel, type SkuScheme } from './build.ts'
+import { isOffered, mantleListing, mantleRegionsOf, priceRegionOf, usageKey, type IdsSnapshot, type SnapshotFoundationModel, type SkuScheme } from './build.ts'
 import { serviceOf, TTLS } from './catalog.ts'
 import { splitSnapshot, type CatalogSnapshot } from './capture.ts'
 import { CatalogError } from './errors.ts'
@@ -72,10 +72,15 @@ export interface DiscoverOptions {
   incompleteRatio?: number
   /** Admin override ("refresh and accept removals"): apply availability changes even when the listing looks incomplete. */
   acceptIncomplete?: boolean
+  /**
+   * The Account Regions the deployment lists Mantle in (-c accountRegions). Given: a Mantle model's other Regions are
+   * kept to these (a Region dropped from the deployment drops out of every model's `regions`). Absent: not checked.
+   */
+  mantleRegions?: readonly string[]
 }
 
 const LOCKED = new Set(['admin', 'shipped'])
-const TRACKED = ['displayName', 'lifecycle', 'sku', 'cache', 'longContextAboveTokens', 'stateReason', 'missedRefreshes'] as const
+const TRACKED = ['displayName', 'lifecycle', 'sku', 'cache', 'longContextAboveTokens', 'stateReason', 'missedRefreshes', 'regions'] as const
 
 export function discover(file: ModelsFileV2, snapshot: CatalogSnapshot, now: string, o: DiscoverOptions = {}): DiscoverResult {
   const defaults = o.defaults ?? familyDefaults()
@@ -91,21 +96,42 @@ export function discover(file: ModelsFileV2, snapshot: CatalogSnapshot, now: str
   const listingIncomplete = accepted ? undefined : suspicious
   const trustListing = listingIncomplete === undefined
   // The Mantle listing has its own guard: a few Mantle models among many runtime ones would never trip the one above.
-  const mantleSuspicious = o.previous && ids.mantleModelIds !== undefined && splitSnapshot(o.previous).ids.mantleModelIds !== undefined
+  const mantleSuspicious = o.previous
     ? checkListing({ models: file.models.filter((m) => m.service === 'mantle') } as ModelsFileV2, splitSnapshot(o.previous).ids, ids, o.incompleteRatio ?? 0.2)
     : undefined
   const mantleIncomplete = o.acceptIncomplete === true ? undefined : mantleSuspicious
-  const trustMantle = trustListing && ids.mantleModelIds !== undefined && mantleIncomplete === undefined
+  const trustMantle = trustListing && mantleIncomplete === undefined
+  // The Regions with a known Mantle listing in this snapshot (deploy Region and Accounts' Regions).
+  const listedRegions = [...(ids.mantleModelIds !== undefined ? [ids.region] : []), ...Object.keys(ids.mantleRegionModelIds ?? {})]
+  /** A Mantle model's Regions after this listing: listed ones, plus its old ones whose listing is unknown. */
+  const configured = o.mantleRegions ? new Set([ids.region, ...o.mantleRegions]) : undefined
+  const dropsRegion = (m: StoredModel) => configured !== undefined && mantleRegionsOf(m, ids.region).some((r) => !configured.has(r))
+  const mantleRegionsNow = (m: StoredModel): string[] => {
+    const old = mantleRegionsOf(m, ids.region)
+    return [...new Set([...old, ...listedRegions])].filter((r) => (configured === undefined || configured.has(r))
+      && (() => { const l = mantleListing(ids, r); return l === undefined ? old.includes(r) : l.includes(m.modelId) })()).sort()
+  }
 
   const models = file.models.map((m): StoredModel => {
     const fm = fms.get(lineOf(m.modelId).baseId)
-    const offered = isOffered(m, ids)
     let next = structuredClone(m)
     if (fm?.modelName !== undefined) next.displayName = fm.modelName
     if (fm?.lifecycle !== undefined) next.lifecycle = structuredClone(fm.lifecycle)
-    // Without a trusted Mantle listing (not taken, failed, or much shorter than the last one), a Mantle model's
-    // availability is unknown: left as it is.
-    if (m.service === 'mantle' ? trustMantle : trustListing) {
+    // Without a trusted Mantle listing (not taken, failed, or much shorter than the last one) in one of its Regions, a
+    // Mantle model's availability is unknown: left as it is. With one, its Regions follow the listings.
+    const mantleKnown = m.service === 'mantle' && (mantleRegionsOf(m, ids.region).some((r) => mantleListing(ids, r) !== undefined) || dropsRegion(m))
+    let mantleNow: string[] | undefined
+    if (m.service === 'mantle' && trustMantle && mantleKnown) {
+      mantleNow = mantleRegionsNow(m)
+      if (mantleNow.length > 0) {
+        if (mantleNow.length === 1 && mantleNow[0] === ids.region) delete next.regions
+        else next.regions = mantleNow
+      }
+    }
+    // Offered by its Regions after this listing: a Mantle model that moved to another Region is still offered (judged
+    // by its old Regions it would be retired now and reoffered on the next refresh); one left in no Region is not.
+    const offered = m.service === 'mantle' ? (mantleNow?.length === 0 ? false : isOffered(next, ids)) : isOffered(m, ids)
+    if (m.service === 'mantle' ? trustMantle && mantleKnown : trustListing) {
       if (offered) {
         delete next.missedRefreshes
         if (next.state === 'retired') {
@@ -155,6 +181,8 @@ export function discover(file: ModelsFileV2, snapshot: CatalogSnapshot, now: str
   for (const id of trustMantle ? mantle.ids : []) {
     if (listed.has(id) || isLegacy(id)) continue
     const t = templateFor(id, file, now, defaults, 'mantle')
+    const regions = mantle.regions.get(id) ?? [ids.region]
+    if (!(regions.length === 1 && regions[0] === ids.region)) t.model.regions = regions
     const m = applyApiFields(t.model, snapshot, fms.get(lineOf(id).baseId), t.rule, t.schemeHint)
     models.push(m)
     changes.push({
@@ -177,22 +205,27 @@ export function discover(file: ModelsFileV2, snapshot: CatalogSnapshot, now: str
  * third-party models). An id that is also a bedrock-runtime id (a profile or on-demand model, or a runtime model of the file) is
  * refused and returned in `clashes`, so one id always names one Bedrock service.
  */
-export function mantleCandidates(snapshot: CatalogSnapshot, file: Pick<ModelsFileV2, 'models'>, defaults: FamilyDefaults = familyDefaults()): { ids: string[]; clashes: string[] } {
+export function mantleCandidates(snapshot: CatalogSnapshot, file: Pick<ModelsFileV2, 'models'>, defaults: FamilyDefaults = familyDefaults()): { ids: string[]; clashes: string[]; regions: Map<string, string[]> } {
   const knownProviders = new Set(defaults.families.flatMap((f) => f.match.providers))
   // Ids bedrock-runtime can be called with: profiles and on-demand foundation models (a profile-only foundation model id
   // such as openai.gpt-6-astra is not one), and the file's runtime models.
   const offered = new Set([...snapshot.inferenceProfileIds,
     ...snapshot.foundationModels.filter((f) => f.inferenceTypesSupported.includes('ON_DEMAND')).map((f) => f.modelId)])
   const runtime = new Set([...offered, ...file.models.filter((m) => serviceOf(m) === 'runtime').map((m) => m.modelId)])
+  // Every Region's listing (deploy Region first): id -> the Regions that list it.
+  const regions = new Map<string, string[]>()
+  const lists: Array<[string, string[]]> = [...(snapshot.mantleModelIds ? [[snapshot.region, snapshot.mantleModelIds] as [string, string[]]] : []),
+    ...Object.entries(snapshot.mantleRegionModelIds ?? {})]
+  for (const [r, list] of lists) for (const id of new Set(list)) regions.set(id, [...(regions.get(id) ?? []), r].sort())
   const ids: string[] = []
   const clashes: string[] = []
-  for (const id of [...new Set(snapshot.mantleModelIds ?? [])].sort()) {
+  for (const id of [...regions.keys()].sort()) {
     if (runtime.has(id)) clashes.push(id)
     else if (lineOf(id).scope === 'in-region' && knownProviders.has(lineOf(id).provider)) ids.push(id)
   }
   // A Mantle model of the file whose id bedrock-runtime now offers too: it stays a Mantle model, and is reported.
   for (const m of file.models) if (m.service === 'mantle' && offered.has(m.modelId) && !clashes.includes(m.modelId)) clashes.push(m.modelId)
-  return { ids, clashes: clashes.sort() }
+  return { ids, clashes: clashes.sort(), regions }
 }
 
 /**
@@ -263,7 +296,7 @@ export function applyApiFields(model: StoredModel, snapshot: CatalogSnapshot, fm
   const setApi = (f: MetaField) => { src[f] = 'api' }
   if (fm?.modelName !== undefined) out.displayName = fm.modelName
   if (fm?.lifecycle !== undefined) out.lifecycle = structuredClone(fm.lifecycle)
-  const rowsOf = (name: string) => snapshot.rows[name] ?? snapshot.fallback[name]?.rows
+  const rowsOf = (name: string) => skuRows(snapshot, out, name)
 
   if (!locked('sku')) {
     const found = findSku(out, snapshot, fm, rule, schemeHint)
@@ -306,6 +339,12 @@ export function applyApiFields(model: StoredModel, snapshot: CatalogSnapshot, fm
   return out
 }
 
+/** A SKU's rows for a model: the deploy Region's (or its global fallback), or the pricing Region's for a Mantle model offered only elsewhere. */
+function skuRows(snapshot: CatalogSnapshot, m: Pick<StoredModel, 'service' | 'regions'>, name: string): Record<string, number> | undefined {
+  const r = priceRegionOf(m, snapshot.region)
+  return r === snapshot.region ? snapshot.rows[name] ?? snapshot.fallback[name]?.rows : snapshot.regionRows?.[r]?.[name]
+}
+
 function findSku(m: StoredModel, snapshot: CatalogSnapshot, fm: SnapshotFoundationModel | undefined, rule: FamilyRule | undefined, hint?: SkuScheme): StoredModel['sku'] {
   if (!rule?.sku) return undefined
   const line = lineOf(m.modelId)
@@ -313,7 +352,7 @@ function findSku(m: StoredModel, snapshot: CatalogSnapshot, fm: SnapshotFoundati
   const modelName = fm?.modelName
   if (!modelName) return undefined
   for (const name of new Set(rule.sku.names.map((n) => n.replaceAll('{modelName}', modelName)))) {
-    const rows = snapshot.rows[name] ?? snapshot.fallback[name]?.rows
+    const rows = skuRows(snapshot, m, name)
     if (!rows) continue
     for (const scheme of schemes) {
       const pattern = scheme === 'mantle' ? rule.sku.prefixes?.[m.service === 'mantle' ? 'mantle' : line.scope] : undefined

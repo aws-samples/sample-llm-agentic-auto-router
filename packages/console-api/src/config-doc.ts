@@ -8,7 +8,7 @@
 import { failoverOtherModel, type Policy } from '@auto-router/core'
 import { mergeRegistry, validateRegistry, type EgressBoundary, type ModelPrice, type PriceCatalog, type ProviderRegistry, type ProvidersSection } from '@auto-router/pricing'
 import { allowedModels } from '@auto-router/router'
-import { documentRegistry as routerDocumentRegistry, registryArns, validateConfigDocument as routerValidate, type PackInfo, type ProvidersContext } from '@auto-router/router/settings'
+import { documentRegistry as routerDocumentRegistry, registryArns, validateConfigDocument as routerValidate, type AccountsDocContext, type PackInfo, type ProvidersContext } from '@auto-router/router/settings'
 import { CONFIG_SECTIONS, type ConfigDocument, type Issue } from './local-types.ts'
 import { registryModelsOf, sectionRegistry } from './providers.ts'
 
@@ -27,6 +27,8 @@ export interface DocContext {
   bakedRegistry?: ProviderRegistry
   /** The deployment's egress boundary (absent: mode none). */
   boundary?: EgressBoundary
+  /** The Account boundary, Home account and Region (ADR 0007); absent: no accounts section allowed. */
+  accounts?: AccountsDocContext
   /** The assessor has an adapter for the model (router `hasAssessorAdapter`). */
   hasAdapter: (price: ModelPrice) => boolean
 }
@@ -51,6 +53,7 @@ export function mapIssue(s: string): Issue {
   const head = i < 0 ? s : s.slice(0, i)
   const rest = i < 0 ? s : s.slice(i + 2)
   if (/^providers($|[.[])/.test(head)) return mapProvidersIssue(s)
+  if (/^accounts($|[.[])/.test(head)) return mapAccountsIssue(s)
   const [section = '', ...tail] = head.split('.')
   if (section === 'assessor') {
     const j = rest.indexOf(': ')
@@ -66,6 +69,32 @@ export function mapIssue(s: string): Issue {
   if (section === 'identity') return { path: pointer('identity'), message: rest, code: 'identity', rule: 'identity-invalid' }
   if (head === 'document') return { path: '', message: rest, code: 'schema', rule: 'object-required' }
   return { path: pointer(head), message: rest, code: SECTION_CODE[section] ?? 'schema', rule: SECTION_RULE[section] ?? (head === 'schemaVersion' ? 'schema-version' : 'unexpected-key') }
+}
+
+/**
+ * A pricing accountsIssues line → ValidationIssue under /accounts: `accounts.accounts[i] (<code>).<field>: <m>`,
+ * `accounts.homeWeight: <m>`, `accounts: <m>` (the code label is skipped).
+ */
+function mapAccountsIssue(s: string): Issue {
+  const i = s.indexOf(': ')
+  const parts = accountsPathParts(i < 0 ? s : s.slice(0, i))
+  return { path: pointer(...parts), message: i < 0 ? s : s.slice(i + 2), code: 'accounts', rule: /outside the Account boundary|allows no Accounts|prefix/.test(s) ? 'account-outside-boundary' : 'accounts-invalid' }
+}
+
+/** `accounts.accounts[0] (code).roleArn` → ['accounts', 'accounts', '0', 'roleArn']: labels in parentheses dropped (a linear scan). */
+export function accountsPathParts(head: string): string[] {
+  const parts: string[] = []
+  let cur = ''
+  let depth = 0
+  for (const ch of head) {
+    if (ch === '(') { depth++; continue }
+    if (ch === ')') { if (depth > 0) depth--; continue }
+    if (depth > 0) continue
+    if (ch === '.' || ch === '[' || ch === ']' || ch === ' ') { if (cur) parts.push(cur); cur = ''; continue }
+    cur += ch
+  }
+  if (cur) parts.push(cur)
+  return parts
 }
 
 /**
@@ -128,6 +157,7 @@ export function validateConfigDocument(raw: unknown, ctx: DocContext): DocResult
     boundary: ctx.boundary ?? { mode: 'none', hosts: [], cidrs: [] }, deployed: true, allowedArns: registryArns(baked), ...(baked ? { baked } : {}),
   }
   const r = routerValidate({ ...raw, version: DRAFT_VERSION }, ctx.catalog, {
+    ...(ctx.accounts ? { accounts: ctx.accounts } : {}),
     assessor: {
       catalog: ctx.catalog, packs: ctx.packs, hasAdapter: ctx.hasAdapter, invokableModels: ctx.universe, invokableLabel: 'the allowed model universe',
       // The console keeps the block activatable: drift and stale fields of an off block are errors here.
@@ -177,7 +207,8 @@ export function validateConfigDocument(raw: unknown, ctx: DocContext): DocResult
   const { seq: _, ...value } = r.value as typeof r.value & { seq?: number }
   const document = { ...(value as unknown as ConfigDocument), version: typeof raw.version === 'string' ? raw.version : '' }
   // Keep the policy (and the providers section) as submitted (the router normalizes defaults into its validated copy).
-  return { ok: true, document: { ...document, policy: raw.policy as Record<string, unknown>, ...(section !== undefined ? { providers: section as ConfigDocument['providers'] } : {}) }, policy, warnings }
+  return { ok: true, document: { ...document, policy: raw.policy as Record<string, unknown>, ...(section !== undefined ? { providers: section as ConfigDocument['providers'] } : {}),
+    ...(raw.accounts !== undefined ? { accounts: raw.accounts as ConfigDocument['accounts'] } : {}) }, policy, warnings }
 }
 
 /** A tier cap `{ maxTier?, allowPins? }` for member and client limits (same rules as the router's validateCap). */

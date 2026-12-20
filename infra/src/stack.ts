@@ -17,16 +17,16 @@ import {
   CustomResource, custom_resources as cr, triggers,
 } from 'aws-cdk-lib'
 import { boundaryBedrockStatements, DEPLOY_INPUTS_KEY, DYN_POLICY_SLOTS, dynPolicyArn, GRANT_DRAINING_KEY, UNCONFIRM_DELAY_MS } from '@auto-router/catalog-service'
-import { catalogKeys, managedSecretName, providerKeys } from '@auto-router/pricing'
+import { allowsOtherAccounts, catalogKeys, managedSecretName, providerKeys, type AccountBoundary } from '@auto-router/pricing'
 import type { Construct } from 'constructs'
 import { BAKED_KEY, bakedArtifact, bakedVersionKey, type BakedArtifact } from './baked.ts'
 import { routerParamName, type RouterParam } from './console-stack.ts'
 import {
-  baseModelId, INVOKE_ACTIONS, invokeStatements, MANTLE_ACTIONS, mantleIds, mantleProjectArn, mantleStatement, PROJECT_ACTIONS, responsesProjectStatement,
+  baseModelId, INVOKE_ACTIONS, invokeStatements, MANTLE_ACTIONS, mantleIds, mantleProjectArn, mantleStatements, PROJECT_ACTIONS, responsesProjectStatement,
   type DeployModels,
 } from './models.ts'
 import { EgressFirewall, EgressNatDns } from './egress.ts'
-import type { Settings } from './settings.ts'
+import { ROUTER_SUBNET_MASK, ROUTER_VPC_CIDR, routerRouteTablesParam, routerVpcIdParam, type Settings } from './settings.ts'
 
 export const ROUTER_PORT = 8080
 /** REST API stage name: the gateway appends the operation path, so `/v1/messages` maps with no providerPath. */
@@ -224,8 +224,8 @@ export class RouterStack extends Stack {
 
     // ---------------------------------------------------------------- network: private isolated subnets only
     const vpc = new ec2.Vpc(this, 'Vpc', {
-      vpcName: n('vpc'), ipAddresses: ec2.IpAddresses.cidr('10.90.0.0/24'), maxAzs: 2, natGateways: 0,
-      subnetConfiguration: [{ name: 'private', subnetType: ec2.SubnetType.PRIVATE_ISOLATED, cidrMask: 26 }],
+      vpcName: n('vpc'), ipAddresses: ec2.IpAddresses.cidr(ROUTER_VPC_CIDR), maxAzs: 2, natGateways: 0,
+      subnetConfiguration: [{ name: 'private', subnetType: ec2.SubnetType.PRIVATE_ISOLATED, cidrMask: ROUTER_SUBNET_MASK }],
       restrictDefaultSecurityGroup: true, // strips the default SG's rules (CDK custom resource)
     })
     vpc.isolatedSubnets.forEach((subnet, i) => {
@@ -262,6 +262,14 @@ export class RouterStack extends Stack {
     const bedrockVpce = vpc.addInterfaceEndpoint('BedrockRuntime', {
       service: ec2.InterfaceVpcEndpointAwsService.BEDROCK_RUNTIME, subnets, securityGroups: [endpointSg], privateDnsEnabled: true, open: false,
     })
+    // Bedrock Accounts (ADR 0006, 0007): STS for AssumeRole into Accounts of other AWS accounts (regional STS through its
+    // interface endpoint), and 443 to the small VPCs of other Regions' bedrock-mantle (peering; <prefix>-mantle-<region>).
+    const acct = cfg.accounts.boundary
+    const otherAccounts = allowsOtherAccounts(acct)
+    const stsVpce = otherAccounts ? vpc.addInterfaceEndpoint('Sts', {
+      service: ec2.InterfaceVpcEndpointAwsService.STS, subnets, securityGroups: [endpointSg], privateDnsEnabled: true, open: false,
+    }) : undefined
+    for (const r of acct.regions) routerSg.addEgressRule(ec2.Peer.ipv4(cfg.accounts.regionCidrs[r] as string), ec2.Port.tcp(443), `bedrock-mantle in ${r} over VPC peering`)
     // The Mantle Bedrock service (task 12-20 multi-account-mantle): its private DNS name bedrock-mantle.<region>.api.aws
     // resolves to this endpoint inside the VPC (no NAT, no public path for Mantle calls).
     // Only with -c mantle=on: CloudFormation fails in a Region that does not offer the endpoint service.
@@ -288,7 +296,9 @@ export class RouterStack extends Stack {
     }
     // nat-dns: the provider allow list's content is not in the template; provider-dns-sync (below) keeps it.
     const natDns = cfg.providerEgressMode === 'nat-dns'
-      ? new EgressNatDns(this, 'ProviderEgress', { prefix: cfg.prefix, region: cfg.region, mantle: cfg.mantle, vpc, routerSubnets: vpc.isolatedSubnets, azIds: cfg.azIds, azs: cfg.providerEgressAzs ?? 2 })
+      // Only the deploy Region's bedrock-mantle name: an Account Region's name is allowed by its link stack, which lives
+      // only while that Region's private hosted zone does (PR #11 review B1; mantle-region.ts).
+      ? new EgressNatDns(this, 'ProviderEgress', { prefix: cfg.prefix, mantleRegions: cfg.mantle ? [cfg.region] : [], vpc, routerSubnets: vpc.isolatedSubnets, azIds: cfg.azIds, azs: cfg.providerEgressAzs ?? 2 })
       : undefined
     if (cfg.providerEgressMode === 'bring-your-own') {
       new CfnOutput(this, 'RouterRouteTableIds', {
@@ -357,9 +367,12 @@ export class RouterStack extends Stack {
       const mantle = mantleIds(ids, models.meta)
       const project = responsesProjectStatement(responsesIds.filter((id) => !mantle.includes(id)), cfg.region, Aws.ACCOUNT_ID)
       if (project) role.addToPolicy(new iam.PolicyStatement({ sid: `${sidPrefix}${project.sid}`, actions: [...PROJECT_ACTIONS], resources: project.resources, conditions: project.conditions }))
-      // Mantle models of the base universe (a catalogFile can list them): CreateInference on the default project, by model.
-      const m = mantleStatement(mantle, cfg.region, Aws.ACCOUNT_ID)
-      if (m) role.addToPolicy(new iam.PolicyStatement({ sid: `${sidPrefix}${m.sid}`, actions: [...MANTLE_ACTIONS], resources: m.resources, conditions: m.conditions }))
+      // Mantle models of the base universe (a catalogFile can list them): CreateInference on the default project of each
+      // Region that offers them (the deploy Region with -c mantle=on, Account Regions), by model.
+      const mantleAllowed = [...(cfg.mantle ? [cfg.region] : []), ...cfg.accounts.boundary.regions]
+      for (const m of mantleStatements(mantle, models.meta, cfg.region, Aws.ACCOUNT_ID, mantleAllowed)) {
+        role.addToPolicy(new iam.PolicyStatement({ sid: `${sidPrefix}${m.sid}`, actions: [...MANTLE_ACTIONS], resources: m.resources, conditions: m.conditions }))
+      }
     }
 
     // ---------------------------------------------------------------- execute-api endpoint (private DNS off) + NLB
@@ -527,7 +540,8 @@ export class RouterStack extends Stack {
       managedPolicyName: n('router-boundary'),
       description: 'llm-auto-router task role permissions boundary: Bedrock invoke and config reads only',
       statements: [
-        ...boundaryBedrockStatements(cfg.region, Aws.ACCOUNT_ID, { mantle: cfg.mantle }).map((b) => new iam.PolicyStatement({ sid: b.sid, actions: [...b.actions], resources: b.resources })),
+        ...boundaryBedrockStatements(cfg.region, Aws.ACCOUNT_ID, { mantle: cfg.mantle, mantleRegions: acct.regions }).map((b) => new iam.PolicyStatement({ sid: b.sid, actions: [...b.actions], resources: b.resources })),
+        ...assumeAccountRoleStatements(acct).map((st) => new iam.PolicyStatement(st)),
         new iam.PolicyStatement({ sid: 'ConfigRead', actions: ['s3:GetObject'],
           resources: [configBucket.arnForObjects(CONFIG_KEYS.document), configBucket.arnForObjects(`${CONFIG_KEYS.identityPrefix}*`)] }),
         new iam.PolicyStatement({ sid: 'ConfigList', actions: ['s3:ListBucket'], resources: [configBucket.bucketArn] }),
@@ -551,6 +565,8 @@ export class RouterStack extends Stack {
     const taskCatalogRead = new iam.Policy(this, 'TaskRoleCatalogRead', { roles: [taskRole], statements: [
       new iam.PolicyStatement({ sid: 'CatalogRead', actions: ['s3:GetObject'], resources: ROUTER_CATALOG_READS.map((k) => configBucket.arnForObjects(k)) })] })
     // State store: its own policy resource too (the role's default/overflow policies are the same in both modes).
+    // AssumeRole into Accounts of other AWS accounts: the prefix's roles in the allowed accounts or Organizations only.
+    const taskAccounts = otherAccounts ? new iam.Policy(this, 'TaskRoleAccounts', { roles: [taskRole], statements: assumeAccountRoleStatements(acct).map((st) => new iam.PolicyStatement(st)) }) : undefined
     const taskStateStore = stateStore ? new iam.Policy(this, 'TaskRoleStateStore', { roles: [taskRole], statements: [stateStore.grant('StateStore')] }) : undefined
     const taskProviderSecrets = secretsGrant ? new iam.Policy(this, 'TaskRoleProviderSecrets', { roles: [taskRole], statements: [secretsGrant('ProviderSecrets')] }) : undefined
     // ... and only through this VPC's S3 gateway endpoint.
@@ -573,6 +589,12 @@ export class RouterStack extends Stack {
     mantleVpce?.addToPolicy(new iam.PolicyStatement({
       principals: [new iam.ArnPrincipal(taskRole.roleArn)], actions: [...MANTLE_ACTIONS], resources: ['*'],
     }))
+    // ... and sessions of Account roles inside the Account boundary (ADR 0007): the prefix's roles in an allowed account
+    // or Organization. The endpoints admit nothing else, whatever an Account's own policies allow.
+    for (const st of accountEndpointStatements(acct, ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'])) bedrockVpce.addToPolicy(new iam.PolicyStatement(st))
+    if (mantleVpce) for (const st of accountEndpointStatements(acct, [...MANTLE_ACTIONS])) mantleVpce.addToPolicy(new iam.PolicyStatement(st))
+    // STS endpoint: only the task role, only AssumeRole into the boundary's roles.
+    if (stsVpce) for (const st of assumeAccountRoleStatements(acct)) stsVpce.addToPolicy(new iam.PolicyStatement({ ...st, principals: [new iam.ArnPrincipal(taskRole.roleArn)] }))
     const task = new ecs.FargateTaskDefinition(this, 'Task', {
       family: n('router'), cpu: 1024, memoryLimitMiB: 2048, taskRole,
       runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.ARM64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
@@ -607,6 +629,12 @@ export class RouterStack extends Stack {
       ROUTER_CONFIG_BUCKET: configBucket.bucketName,
       // Every model the task role may invoke: bounds what any runtime configuration can name.
       ROUTER_MODEL_UNIVERSE: models.routerModels.join(','),
+      // The Account boundary and the deploy account (ADR 0007): an accounts section of the configuration is checked
+      // against them. The account id is the stack's (resolved at deploy), never a committed value.
+      ROUTER_ACCOUNT_BOUNDARY: JSON.stringify(acct), ROUTER_HOME_ACCOUNT: Aws.ACCOUNT_ID,
+      // The Account Regions' VPC CIDRs: the router calls another Region's bedrock-mantle only while its name resolves
+      // inside that CIDR (private-path.ts, fail closed; PR #11 review B1).
+      ...(acct.regions.length ? { ROUTER_ACCOUNT_REGION_CIDRS: JSON.stringify(Object.fromEntries(acct.regions.map((r) => [r, cfg.accounts.regionCidrs[r] as string]))) } : {}),
       ...identityEnv(cfg.identity.mode, `https://cognito-idp.${Aws.REGION}.amazonaws.com/${pool.userPoolId}`, invokeScope),
       // Graceful stop: how long in-flight requests may finish after SIGTERM (the container's stopTimeout less a margin).
       ROUTER_SHUTDOWN_GRACE_MS: String(SHUTDOWN_GRACE_MS),
@@ -767,7 +795,13 @@ export class RouterStack extends Stack {
       catalogRefreshFunction: n('catalog-refresh'), catalogGrantFunction: grantFn.functionName,
       providerBoundary: JSON.stringify(models.boundary), providerSecretPrefix: cfg.providerEgressMode ? cfg.prefix : 'none',
       providerDnsSyncFunction: natDns ? n('provider-dns-sync') : 'none',
+      accountBoundary: JSON.stringify(acct),
     }
+    // The router subnets' route tables for the <prefix>-mantle-link-<region> stacks (only with Account Regions).
+    if (acct.regions.length) new ssm.StringParameter(this, 'Param-routeTables', { parameterName: routerRouteTablesParam(cfg.prefix),
+      stringValue: Fn.join(',', vpc.isolatedSubnets.map((x) => x.routeTable.routeTableId)), description: 'llm-auto-router router subnet route tables (read by the mantle link stacks)' })
+    if (acct.regions.length) new ssm.StringParameter(this, 'Param-vpcId', { parameterName: routerVpcIdParam(cfg.prefix),
+      stringValue: vpc.vpcId, description: 'llm-auto-router router VPC id (read by the mantle link stacks)' })
     for (const [k, v] of Object.entries(params) as Array<[RouterParam, string]>) {
       new ssm.StringParameter(this, `Param-${k}`, { parameterName: routerParamName(cfg.prefix, k), stringValue: v, description: `llm-auto-router ${k} (read by the console stack)` })
     }
@@ -819,7 +853,9 @@ export class RouterStack extends Stack {
     refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'Capture', resources: ['*'],
       actions: ['pricing:GetProducts', 'bedrock:ListInferenceProfiles', 'bedrock:ListFoundationModels'] }))
     // The Mantle listing (GET /v1/models on the public endpoint; this function runs outside the VPC), with -c mantle=on.
-    if (cfg.mantle) refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'CaptureMantle', actions: ['bedrock-mantle:ListModels'], resources: [mantleProjectArn(cfg.region, Aws.ACCOUNT_ID)] }))
+    // ... in every Mantle Region: the deploy Region (-c mantle=on) and the Regions of Accounts (-c accountRegions).
+    const mantleRegions = [...(cfg.mantle ? [cfg.region] : []), ...acct.regions]
+    if (mantleRegions.length) refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'CaptureMantle', actions: ['bedrock-mantle:ListModels'], resources: mantleRegions.map((r) => mantleProjectArn(r, Aws.ACCOUNT_ID)) }))
     refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'CatalogWrite', actions: ['s3:GetObject', 's3:PutObject'],
       resources: [catalogKeys.models, catalogKeys.current, ...REFRESH_ONLY_KEYS].map((k) => configBucket.arnForObjects(k)) }))
     refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'ConfigRead', actions: ['s3:GetObject'],
@@ -833,7 +869,7 @@ export class RouterStack extends Stack {
       functionName: n('catalog-refresh'), code: (props.lambdaCode ?? catalogLambdaCode)(this, CATALOG_LAMBDA_CMD.refresh), architecture: lambda.Architecture.ARM_64,
       role: refreshRole, logGroup: refreshLogs, memorySize: 512, timeout: Duration.minutes(5),
       environment: { CONFIG_BUCKET: configBucket.bucketName, REGION: cfg.region, GRANT_FUNCTION: grantFn.functionName, DEPLOY_INPUTS: deployInputs,
-        BASE_UNIVERSE: models.routerModels.join(','), ...(cfg.mantle ? { MANTLE_REGIONS: cfg.region } : {}) },
+        BASE_UNIVERSE: models.routerModels.join(','), ...(mantleRegions.length ? { MANTLE_REGIONS: mantleRegions.join(',') } : {}) },
     })
     new events.Rule(this, 'CatalogRefreshSchedule', { ruleName: n('catalog-refresh'), schedule: events.Schedule.cron(REFRESH_SCHEDULE),
       targets: [new eventsTargets.LambdaFunction(refreshFn, { retryAttempts: 2, event: events.RuleTargetInput.fromObject({ mode: 'scheduled' }) })] })
@@ -937,6 +973,14 @@ export class RouterStack extends Stack {
     ack(task, 'AwsSolutions-ECS2', 'Environment holds non-secret configuration only (bind, region, ARNs, the validated policy, hint flags).')
     const geoFindings = (ids: readonly string[]) => ids.filter((id) => models.meta.models.find((m) => m.modelId === id)?.endpointScope === 'geo')
       .map((id) => `Resource::arn:aws:bedrock:*::foundation-model/${baseModelId(id)}`)
+    // Account roles (ADR 0007): any role whose name starts with the boundary's prefix, in an allowed account or
+    // Organization (aws:ResourceAccount / aws:ResourceOrgID); the account part must be a wildcard because the
+    // console adds Accounts at runtime.
+    const roleReason = 'Account roles (ADR 0007): sts:AssumeRole on roles with the Account boundary\'s name prefix, limited by aws:ResourceAccount or aws:ResourceOrgID to the deployment\'s allowed accounts or Organizations; concrete Accounts are configured at runtime.'
+    if (taskAccounts) {
+      ack(taskAccounts, `AwsSolutions-IAM5[Resource::arn:aws:iam::*:role/${acct.rolePrefix}*]`, roleReason)
+      ack(boundary, `AwsSolutions-IAM5[Resource::arn:aws:iam::*:role/${acct.rolePrefix}*]`, roleReason)
+    }
     for (const f of new Set(geoFindings(models.routerModels))) ack(taskRole, `AwsSolutions-IAM5[${f}]`, GEO_REASON)
     const projectReason = 'Responses on bedrock-runtime authorizes InvokeModel on the default project (Bedrock User Guide, Responses API > '
       + 'Permissions); the project id is not known at synth, and bedrock:ModelArn limits the grant to this deployment\'s Responses models.'
@@ -962,4 +1006,27 @@ export class RouterStack extends Stack {
       ack(c, 'AwsSolutions-APIG6', 'Execution logging needs the account-level API Gateway CloudWatch role; enable it per deployment.')
     }
   }
+}
+
+// ---------------------------------------------------------------- Account boundary statements (ADR 0007)
+type StatementProps = ConstructorParameters<typeof iam.PolicyStatement>[0] & object
+
+/** sts:AssumeRole on the boundary's role prefix, in its accounts (aws:ResourceAccount) or Organizations (aws:ResourceOrgID). */
+export function assumeAccountRoleStatements(b: AccountBoundary): StatementProps[] {
+  if (!allowsOtherAccounts(b)) return []
+  const resources = [`arn:aws:iam::*:role/${b.rolePrefix}*`]
+  return [
+    ...(b.accountIds.length ? [{ sid: 'AssumeAccountRoles', actions: ['sts:AssumeRole'], resources, conditions: { StringEquals: { 'aws:ResourceAccount': [...b.accountIds] } } }] : []),
+    ...(b.orgIds.length ? [{ sid: 'AssumeAccountRolesOrg', actions: ['sts:AssumeRole'], resources, conditions: { StringEquals: { 'aws:ResourceOrgID': [...b.orgIds] } } }] : []),
+  ]
+}
+
+/** Endpoint-policy statements admitting sessions of the boundary's roles (aws:PrincipalAccount / aws:PrincipalOrgID + role ARN prefix). */
+export function accountEndpointStatements(b: AccountBoundary, actions: string[]): StatementProps[] {
+  if (!allowsOtherAccounts(b)) return []
+  const role = { ArnLike: { 'aws:PrincipalArn': `arn:aws:iam::*:role/${b.rolePrefix}*` } }
+  return [
+    ...(b.accountIds.length ? [{ principals: [new iam.StarPrincipal()], actions, resources: ['*'], conditions: { StringEquals: { 'aws:PrincipalAccount': [...b.accountIds] }, ...role } }] : []),
+    ...(b.orgIds.length ? [{ principals: [new iam.StarPrincipal()], actions, resources: ['*'], conditions: { StringEquals: { 'aws:PrincipalOrgID': [...b.orgIds] }, ...role } }] : []),
+  ]
 }

@@ -5,7 +5,7 @@ import type { Dialect, ModelPrice } from '@auto-router/pricing'
 import { baseModelId } from './statements.ts'
 
 /** What a grant needs from a catalog entry. `service` 'mantle': a Mantle model (absent = bedrock-runtime). */
-export interface GrantModel { id: string; endpointScope: ModelPrice['endpointScope']; dialects: Dialect[]; service?: 'mantle' }
+export interface GrantModel { id: string; endpointScope: ModelPrice['endpointScope']; dialects: Dialect[]; service?: 'mantle'; regions?: string[] }
 
 /**
  * A Bedrock model or inference profile id: optional `global.` / geo prefix, provider, model segments of lowercase
@@ -31,7 +31,9 @@ export function grantModelIssues(m: unknown, at = 'model'): string[] {
   if (typeof m !== 'object' || m === null || Array.isArray(m)) return [`${at}: not an object`]
   const o = m as Record<string, unknown>
   const out: string[] = []
-  for (const k of Object.keys(o)) if (!['id', 'endpointScope', 'dialects', 'service'].includes(k)) out.push(`${at}: unknown key '${k.slice(0, 40)}'`)
+  for (const k of Object.keys(o)) if (!['id', 'endpointScope', 'dialects', 'service', 'regions'].includes(k)) out.push(`${at}: unknown key '${k.slice(0, 40)}'`)
+  if (o.regions !== undefined && (o.service !== 'mantle' || !Array.isArray(o.regions) || o.regions.length === 0 || o.regions.length > 8
+    || !o.regions.every((r) => typeof r === 'string' && /^[a-z]{2}(-[a-z]+)+-\d$/.test(r)))) out.push(`${at}: regions: 1-8 AWS Regions, mantle models only`)
   if (o.service !== undefined && o.service !== 'mantle') out.push(`${at}: service must be 'mantle' or absent`)
   if (o.service === 'mantle' && o.endpointScope !== 'in-region') out.push(`${at}: a mantle model is in-region`)
   const id = o.id
