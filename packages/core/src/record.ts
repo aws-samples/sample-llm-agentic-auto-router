@@ -70,7 +70,7 @@ async function recordNow(
 
   // 1. Failures never touch cache state or counters; 429/5xx arm failover for the next decide().
   if (outcome.status >= 400) {
-    if (outcome.status === 429 || outcome.status >= 500) {
+    if ((outcome.status === 429 || outcome.status >= 500) && outcome.accountFailover !== true) {
       state.lastFailure = { model: served, status: outcome.status, atMs: nowMs }
       state.failureStatus = { ...state.failureStatus, [served]: outcome.status }
       setFailures(state, { ...state.failures, [served]: nowMs }, nowMs, policy.failover.windowMs, failureBound)
@@ -127,6 +127,16 @@ async function recordNow(
     const rest = { ...state.failures }
     delete rest[served]
     setFailures(state, rest, nowMs, policy.failover.windowMs, failureBound)
+  }
+
+  // Bedrock Accounts (ADR 0006): prompt caches are per account, so a new Account assignment starts every model cold.
+  if (outcome.account !== undefined) {
+    if (state.account !== undefined && state.account !== outcome.account) {
+      result.accountSwitchedFrom = state.account
+      state.perModel = {}
+      state.accountSwitches = (state.accountSwitches ?? 0) + 1
+    }
+    state.account = outcome.account
   }
 
   // 3. Cache state for the served model: up to 4 prefix records (forks keep the parent's record).

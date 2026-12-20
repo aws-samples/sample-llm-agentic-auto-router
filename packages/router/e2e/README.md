@@ -172,3 +172,10 @@ rm -f "$HELPER" "$TOK"
 - Keep `--allowedTools` narrow; no `Bash` unless the sandbox is disposable.
 - The token comes from an `apiKeyHelper` file that only you can read, and is deleted afterwards; it never goes into the environment or the command line.
 - The router logs show the betas Claude Code sent (`headers.anthropic-beta`) and the decision per turn.
+
+## Account error shapes (PR 4 deploy gate)
+
+`account_errors.py` makes at most 7 tiny calls per Account (an AWS CLI profile of that AWS account) straight to
+bedrock-mantle and bedrock-runtime, and records the status, the `x-amzn-errortype` type and the body's error type and
+code, never a message, with the verdict of the router's failure classifier (`selection.ts`). `--dry-run` lists the
+calls. Results go to `results/account-errors.json` (gitignored). These are live calls: run them only when approved.

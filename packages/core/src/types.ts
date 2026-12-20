@@ -288,6 +288,8 @@ export interface RecordResult {
   switchedFrom?: { model: string; warmTokens: number }
   /** Follow-up 2026-11-04 (item 3): previous_response_id arrived without router state (reason code chain-state-missing). */
   chainStateMissing?: true
+  /** The Account assignment moved from this Account code on this call (its caches stay behind). */
+  accountSwitchedFrom?: string
 }
 
 export interface SessionState {
@@ -303,6 +305,10 @@ export interface SessionState {
   lastSwitchTurn?: number
   costSwitches?: number
   lastFailure?: { model: string; status: number; atMs: number }
+  /** Bedrock Accounts (ADR 0006): the Account assignment (an Account code), set by record() from a served call. */
+  account?: string
+  /** Times the assignment moved to another Account (each a cold cache). */
+  accountSwitches?: number
   lastMiss?: MissAttribution & { atMs: number }
   // Follow-up 2026-11-04 (optional, backward compatible)
   /** Item 1: model/profile id → atMs of its last 429/5xx; pruned to failover.windowMs, bounded by the pool size. */
@@ -368,7 +374,20 @@ export interface StateStore {
   noteRootLane?(root: string, lane: RootLane): Promise<RootLane>
 }
 
-export interface RecordOutcome { servedModel: string; status: number; usage?: NormalizedUsage; responseId?: string }
+export interface RecordOutcome {
+  servedModel: string; status: number; usage?: NormalizedUsage; responseId?: string
+  /**
+   * Bedrock Accounts (ADR 0006): the code of the Account that served the call. A served call stores it as the lineage's
+   * Account assignment; an assignment that changes leaves every cache record behind (prompt caches are per account), so
+   * the switch is cold. Absent: the assignment is unchanged.
+   */
+  account?: string
+  /**
+   * The failure is handled by moving to another Account for the same model (the router's cooldown): a 429/5xx does not
+   * arm model or profile failover for the next decide().
+   */
+  accountFailover?: boolean
+}
 
 export interface Engine {
   summarize(dialect: Dialect, body: unknown, headers: Record<string, string | undefined>, nowMs: number): RequestSummary

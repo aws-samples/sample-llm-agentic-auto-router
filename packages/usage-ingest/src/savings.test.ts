@@ -224,3 +224,17 @@ describe('router features on state items (ADR 0004, R1)', () => {
     expect(item.features).toEqual(['lanes'])
   })
 })
+
+describe('Account Region pricing (PR 4)', () => {
+  it('a line served in another Account Region is checked against that Region\'s price', () => {
+    const line = F1[0]!
+    const cat = structuredClone(fxCatalog) as PriceCatalog
+    const m = cat.models.find((x) => x.modelId === line.servedModel)!
+    const east = { ...m.price, input: m.price.input * 2, output: m.price.output * 2 }
+    Object.assign(m, { service: 'mantle', pathPrefix: '/openai/v1', endpointScope: 'in-region', regions: [cat.region, 'us-east-1'],
+      regionPrices: { 'us-east-1': { price: east, ...(m.longContext ? { longContext: m.longContext } : {}), priceSource: 'price-list:us-east-1' } } })
+    const eastLine = { ...line, accountRegion: 'us-east-1', costUsd: costOf(line.usage!, { ...m, price: east }, 'default') }
+    expect(lineFigures(eastLine, fxAuto, cat).costMismatch).toBe(false)
+    expect(lineFigures({ ...eastLine, accountRegion: undefined }, fxAuto, cat).costMismatch).toBe(true)
+  })
+})

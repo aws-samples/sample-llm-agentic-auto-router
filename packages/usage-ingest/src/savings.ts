@@ -3,7 +3,7 @@
 // R = B − A*, S = A − A*, N = B − A − X = R − S − X.
 import { modelForTier, parseReason, tierOfPoolModel, type Policy, type Tier } from '@auto-router/core'
 import { writeTtlFor } from '@auto-router/core/policy'
-import { costOf, findModel, requestedServiceTier, type CacheTtl, type Dialect, type ModelPrice, type NormalizedUsage, type PriceCatalog } from '@auto-router/pricing'
+import { costOf, findModel, priceIn, requestedServiceTier, type CacheTtl, type Dialect, type ModelPrice, type NormalizedUsage, type PriceCatalog } from '@auto-router/pricing'
 import type { RouterLine } from './types.ts'
 
 export { modelForTier, parseReason, tierOfPoolModel, writeTtlFor }
@@ -181,7 +181,9 @@ export function lineFigures(line: RouterLine, policy: Policy | undefined, catalo
     f.excluded = 'catalog-mismatch'
     return f
   }
-  const served = line.servedModel ? findModel(catalog, line.servedModel) : undefined
+  // Priced as the router priced it: in the serving Account's Region (a Mantle model the catalog prices there too).
+  const servedEntry = line.servedModel ? findModel(catalog, line.servedModel) : undefined
+  const served = servedEntry ? priceIn(servedEntry, typeof line.accountRegion === 'string' ? line.accountRegion : undefined) : undefined
   if (!served) {
     f.excluded = 'unpriced'
     return f

@@ -44,9 +44,23 @@ export interface RequestLog {
   bedrockService?: 'mantle'
   /** The Account that served a Bedrock request (its code, never an account id); `accountFallback`: a Home account at weight 0. */
   account?: string
+  /** The serving Account's Region when it is not the deploy Region (a Region code). */
+  accountRegion?: string
   accountFallback?: true
   /** AssumeRole into the Account failed: the STS error code (e.g. AccessDenied), never its message. */
   accountError?: string
+  /** Every Account that serves the model is cooling: the one whose cooldown ends first was used. */
+  accountCooling?: true
+  /** In-request retries on another Account before the first byte (codes and the classified error type only). */
+  accountRetries?: Array<{ from: string; to: string; status: number | string; code?: string }>
+  /** The lineage's stored Account when this request was served by another one (drawn anew or retried). */
+  accountFrom?: string
+  /** Core moved the lineage to another Account (its cache records were left behind: priced cold). */
+  accountSwitchedFrom?: string
+  /** The switch carried Account-bound state (Claude thinking signatures, OpenAI encrypted reasoning), unchanged. */
+  accountSwitchBound?: true
+  /** A Mantle 200 ended on a length finish below the client's limit (output-TPM cutoff): relayed as is. */
+  outputCutoff?: true
   stream?: boolean
   usage?: NormalizedUsage
   costUsd?: CostBreakdown
@@ -301,6 +315,12 @@ export function emf(log: RequestLog, nowMs: number, known?: ReadonlySet<string>)
   if (log.status >= 400 && log.kind === 'model' && log.servedModel !== undefined && !log.clientAborted && log.reason !== 'shutdown') metrics.push({ Name: 'UpstreamErrors', Unit: 'Count', v: 1 })
   if (log.failover) metrics.push({ Name: 'Failovers', Unit: 'Count', v: 1 })
   if (log.betaVeto) metrics.push({ Name: 'BetaVetoes', Unit: 'Count', v: 1 })
+  // Bedrock Accounts (PR 4): retries on another Account, lineage moves (priced cold), moves that carried Account-bound
+  // state (thinking signatures, encrypted reasoning), and Mantle output-TPM cutoffs.
+  if (log.accountRetries?.length) metrics.push({ Name: 'AccountRetries', Unit: 'Count', v: log.accountRetries.length })
+  if (log.accountSwitchedFrom) metrics.push({ Name: 'AccountSwitches', Unit: 'Count', v: 1 })
+  if (log.accountSwitchBound) metrics.push({ Name: 'AccountSwitchesBound', Unit: 'Count', v: 1 })
+  if (log.outputCutoff) metrics.push({ Name: 'OutputCutoffs', Unit: 'Count', v: 1 })
   const a = log.assessor
   if (a && !a.cached) {
     metrics.push({ Name: 'AssessorConsults', Unit: 'Count', v: 1 }, { Name: 'AssessorLatencyMs', Unit: 'Milliseconds', v: a.latencyMs })
@@ -315,6 +335,12 @@ export function emf(log: RequestLog, nowMs: number, known?: ReadonlySet<string>)
     { Namespace: NAMESPACE, Dimensions: [['StatusClass'], ['StatusClass', 'Reason']],
       Metrics: metrics.filter((m) => m.Name === 'Requests' || m.Name === 'UpstreamErrors').map(({ Name, Unit }) => ({ Name, Unit })) },
   ]
+  // Per Account (its code: at most ACCOUNT_LIMITS.accounts + 1 values, never an account id), and per Account and model.
+  if (log.account) {
+    const per = new Set(['Requests', 'CostUsd', 'PromptTokens', 'CacheReadTokens', 'CacheWriteTokens', 'UpstreamErrors', 'UpstreamTtfbMs',
+      'AccountRetries', 'AccountSwitches', 'AccountSwitchesBound', 'OutputCutoffs'])
+    directives.push({ Namespace: NAMESPACE, Dimensions: [['Account'], ['Account', 'ServedModel']], Metrics: metrics.filter((m) => per.has(m.Name)).map(({ Name, Unit }) => ({ Name, Unit })) })
+  }
   if (log.miss) directives.push({ Namespace: NAMESPACE, Dimensions: [['MissReason']], Metrics: [{ Name: 'Misses', Unit: 'Count' }] })
   // Security signal: one series per alert reason, so an alarm can watch it directly.
   const alert = alertOf(log)
@@ -327,6 +353,7 @@ export function emf(log: RequestLog, nowMs: number, known?: ReadonlySet<string>)
     Mode: log.decision?.mode ?? 'none',
     StatusClass: statusClass,
     Reason: reasonDimension(log.reason),
+    ...(log.account ? { Account: log.account } : {}),
   }
   for (const m of metrics) doc[m.Name] = m.v
   if (log.miss) doc.MissReason = log.miss.reason

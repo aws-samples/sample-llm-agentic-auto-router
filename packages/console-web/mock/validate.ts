@@ -144,7 +144,7 @@ export function interimValidator(ctx: ValidationContext): DocumentValidator {
 const TOP = ['policy', 'assessor', 'identity', 'access', 'providers'] as const
 
 export function changedSections(prev: ConfigDocument, next: ConfigDocument): string[] {
-  return TOP.filter((k) => JSON.stringify(prev[k]) !== JSON.stringify(next[k]))
+  return [...TOP, 'accounts' as const].filter((k) => JSON.stringify((prev as unknown as Record<string, unknown>)[k]) !== JSON.stringify((next as unknown as Record<string, unknown>)[k]))
 }
 
 /** Stand-in for core policySwapEffects: same shape and severity rule (disruptive only for removals that fail at once). */

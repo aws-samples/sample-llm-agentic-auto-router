@@ -15,7 +15,11 @@ import { BodyError, dropArrayItems, readBody, spliceTopLevel, topLevelMembers } 
 import { mantleUrl, type RouterConfig } from './config.ts'
 import { createPrivatePath, type PrivatePath } from './private-path.ts'
 import { failoverTargets, jitterMs, rotationTarget } from './failover.ts'
-import { AccountCredentialsError, createAccountSigners, pickAccount, type AccountSigners } from './accounts.ts'
+import { AccountCredentialsError, createAccountSigners, type AccountChoice, type AccountSigners } from './accounts.ts'
+import { candidatesFor, chooseAccount, classifyFailure, Cooldowns, isOutputCutoff, type FailureKind } from './selection.ts'
+
+/** In-request retries before the first byte (another Account, then another profile): at most this many (design Q12). */
+export const MAX_RETRIES = 2
 import { forward, upstreamHeaders, type Signer } from './forward.ts'
 import { applyBodyHints, coreHeaders } from './hints.ts'
 import { principalKey, type IdentityGate, type IdentityMode } from './identity.ts'
@@ -25,7 +29,7 @@ import { createProviders, headerTimeoutMs, providerHeaders, type Providers } fro
 import { routeOf, upstreamUrl } from './routes.ts'
 import { createRuntime, type Generation, type RuntimeRef } from './runtime.ts'
 import { ASSESSOR_LIMITS, bakedDocument, resolveCap, resolveLane } from './settings.ts'
-import { errorCode, relay } from './stream.ts'
+import { bodyErrorCode, errorCode, relay } from './stream.ts'
 
 /**
  * Tier-assessor seam (parent design §3): core calls `extras.card(ctx)` lazily, only when it consults the assessor,
@@ -58,6 +62,10 @@ export interface RouterDeps {
   accountSigners?: AccountSigners
   /** bedrock-mantle of another Region (tests: a fake). Default https://bedrock-mantle.<region>.api.aws. */
   mantleUpstreamFor?: (region: string) => URL
+  /** Per-process (Account, model) cooldowns (tests share one between routers to stand for one task). Default: new. */
+  cooldowns?: Cooldowns
+  /** Random source of the weighted Account draw (tests). Default Math.random. */
+  random?: () => number
   /**
    * The private-path check of another Region's bedrock-mantle (private-path.ts). Default: from
    * config.accountRegionCidrs with the system resolver; none when mantleUpstreamFor is given (tests: a fake upstream).
@@ -219,6 +227,7 @@ export function createRouter(deps: RouterDeps): Router {
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) })
     : undefined)
   const mantleFor = (region: string): URL => (region === config.region ? mantleUpstream : deps.mantleUpstreamFor?.(region) ?? mantleUrl(region))
+  const random = deps.random ?? Math.random
   // The Bedrock service of a model, per generation catalog (an id → entry map, built once per catalog).
   const entries = new WeakMap<PriceCatalog, Map<string, ModelPrice>>()
   const entryOf = (catalog: PriceCatalog, model: string): ModelPrice | undefined => {
@@ -228,6 +237,8 @@ export function createRouter(deps: RouterDeps): Router {
   }
   const inbound = deps.inbound ?? createInboundCheck(config.hopAuth)
   const sink = deps.sink ?? stdoutSink
+  // Access failures cool an (Account, model) for 10 min and write an alert line (codes only).
+  const cooldowns = deps.cooldowns ?? new Cooldowns(deps.now ?? Date.now, random, (line) => sink(JSON.stringify({ ts: new Date((deps.now ?? Date.now)()).toISOString(), ...line })))
   const now = deps.now ?? Date.now
   const privatePath = deps.privatePath ?? (deps.mantleUpstreamFor ? undefined
     : createPrivatePath({ cidrs: config.accountRegionCidrs ?? {}, now, alert: (line) => sink(JSON.stringify({ ts: new Date(now()).toISOString(), ...line })) }))
@@ -590,20 +601,39 @@ export function createRouter(deps: RouterDeps): Router {
       await finishSettled(502, { error: 'upstream unavailable' })
       return
     }
-    // The Account that serves a Bedrock request (ADR 0006; PR 3: the first that serves the model, the Home account first).
+    // The Account that serves a Bedrock request (ADR 0006): the lineage's sticky assignment (lineage state, every task
+    // sees it), drawn by weight at lineage start, after a cooldown or at a cold break point; a response chain keeps it.
     if (gen.document.accounts !== retainedAccounts) { retainedAccounts = gen.document.accounts; accountSigners?.retain?.(gen.document.accounts?.accounts ?? []) }
-    const choice = bedrock ? pickAccount(decision.model, entryOf(catalog, decision.model), gen.document.accounts, config.region) : undefined
-    const homeHere = choice !== undefined && choice.account === undefined && choice.region === config.region
-    if (bedrock && (!choice || (!homeHere && !accountSigners))) {
+    const chainLocked = summary.previousResponseId !== undefined || decision.point === 'hard-lock-response-chain'
+    let assigned: string | undefined
+    if (bedrock && gen.document.accounts) {
+      try { assigned = (await store.get(summary.session.lineage))?.account } catch { /* state read failed: draw anew */ }
+    }
+    const section = gen.document.accounts
+    const pick = (model: string, o: { exclude?: ReadonlySet<string>; sticky?: boolean } = {}) => chooseAccount({
+      model, entry: entryOf(catalog, model), section, deployRegion: config.region, cooldowns, random, chainLocked: o.sticky !== false && chainLocked,
+      ...(o.sticky !== false && assigned !== undefined ? { assigned } : {}), ...(o.sticky !== false ? { point: decision.point } : {}), ...(o.exclude ? { exclude: o.exclude } : {}),
+    })
+    const isHomeHere = (c: AccountChoice) => c.account === undefined && c.region === config.region
+    const usable = (c: AccountChoice | undefined): c is AccountChoice => c !== undefined && (isHomeHere(c) || accountSigners !== undefined)
+    const chosen = bedrock ? pick(decision.model) : undefined
+    let choice = chosen?.choice
+    if (bedrock && !usable(choice)) {
       log.reason = 'no-account'
       await finishSettled(503, { error: 'no Account serves this model', code: 'no-account' })
       return
     }
-    if (choice) { log.account = choice.code; if (choice.fallback) log.accountFallback = true }
-    const signerOf = (model: string): Signer => {
+    if (choice) {
+      log.account = choice.code
+      // The serving Account's Region when it is not the deploy Region: the call is priced there (usage-ingest too).
+      if (choice.region !== config.region) log.accountRegion = choice.region
+      if (chosen?.how === 'fallback') log.accountFallback = true
+      if (chosen?.how === 'cooling') log.accountCooling = true
+    }
+    const signerOf = (model: string, c: AccountChoice): Signer => {
       const svc = serviceOf(entryOf(catalog, model)) === 'mantle' ? 'bedrock-mantle' : 'bedrock'
-      if (homeHere) return svc === 'bedrock-mantle' ? mantleSigner : signer
-      return accountSigners!.signerFor(choice!, svc)
+      if (isHomeHere(c)) return svc === 'bedrock-mantle' ? mantleSigner : signer
+      return accountSigners!.signerFor(c, svc)
     }
     // External Chat streams always ask for usage (it is the only usage there is), stripped again unless the deploy
     // chose `inject` for every client.
@@ -691,17 +721,17 @@ export function createRouter(deps: RouterDeps): Router {
     // never fire before the router answers. Cleared once the attempt we relay has its headers.
     const deadline = new AbortController()
     const deadlineTimer = setTimeout(() => deadline.abort(), headerMs)
-    const attempt = async (model: string, b: Buffer): Promise<Response | { network: string }> => {
+    const attempt = async (model: string, b: Buffer, c: AccountChoice | undefined): Promise<Response | { network: string }> => {
       if (faultAt && ++upstreamAttempts === faultAt) { return new Response('{"message":"fault-inject"}', { status: 503, headers: { 'content-type': 'application/json' } }) }
       if (deadline.signal.aborted) return { network: 'timeout' }
       if (noSecret) return { network: 'secret' }
-      const url = upstreamUrl(model, route.dialect, { runtime: config.upstream, mantle: mantleFor(choice?.region ?? config.region), entry: (id) => entryOf(catalog, id) }, providers.get)
+      const url = upstreamUrl(model, route.dialect, { runtime: config.upstream, mantle: mantleFor(c?.region ?? config.region), entry: (id) => entryOf(catalog, id) }, providers.get)
       if (!url) return { network: 'network' } // not reachable: the request's provider was resolved above
       // Another Region's bedrock-mantle only over the private path (ADR 0007, fail closed): its name must resolve inside
       // that Region's VPC CIDR, or the call would leave through an egress NAT.
-      if (bedrock && privatePath && choice && choice.region !== config.region && !(await privatePath.ok(choice.region))) return { network: 'no-private-path' }
+      if (bedrock && privatePath && c && c.region !== config.region && !(await privatePath.ok(c.region))) return { network: 'no-private-path' }
       try {
-        return await forward({ url, body: b, headers, ...(bedrock ? { signer: signerOf(model) } : {}),
+        return await forward({ url, body: b, headers, ...(bedrock && c ? { signer: signerOf(model, c) } : {}),
           signal: AbortSignal.any([abort.signal, deadline.signal]), ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) })
       } catch (e) {
         if (abort.signal.aborted) return { network: 'aborted' }
@@ -713,32 +743,83 @@ export function createRouter(deps: RouterDeps): Router {
     const tUp = now()
     log.overheadMs = tUp - tBody
     let served = decision.model
-    let up = await attempt(decision.model, first.body)
-    const failed = (r: Response | { network: string }) => !(r instanceof Response) || RETRYABLE_STATUS.has(r.status)
-    // No profile rotation inside a Responses chain (core: failover-chain-locked).
-    const chainLocked = summary.previousResponseId !== undefined || decision.point === 'hard-lock-response-chain'
+    // Failure classification (header, then body code, then status) and the (Account, model) cooldown, before the first
+    // byte. A non-2xx answer's body is read here (it is small) and rebuilt for the relay when it is not retried.
+    const judge = async (r: Response | { network: string }, c: AccountChoice | undefined, model: string): Promise<{ r: Response | { network: string }; kind?: FailureKind; code?: string }> => {
+      if (!bedrock || c === undefined) return { r }
+      if (!(r instanceof Response)) {
+        // The Region's private path is down (private-path.ts wrote the alert): cool it like a capacity failure.
+        if (r.network === 'no-private-path') { cooldowns.cool(c.code, model, 'capacity', 'no-private-path'); return { r, kind: 'capacity', code: 'no-private-path' } }
+        if (r.network !== 'account-credentials') return { r }
+        cooldowns.cool(c.code, model, 'access', 'assume-role')
+        return { r, kind: 'access', code: 'assume-role' }
+      }
+      if (r.ok) return { r }
+      const text = await r.text().catch(() => '')
+      let bodyCode: string | undefined
+      try { const j = JSON.parse(text) as unknown; if (j && typeof j === 'object') bodyCode = bodyErrorCode(j as Record<string, unknown>) } catch { /* not JSON */ }
+      const header = r.headers.get('x-amzn-errortype')
+      const kind = classifyFailure(r.status, header, bodyCode)
+      const rebuilt = new Response(text, { status: r.status, statusText: r.statusText, headers: r.headers })
+      if (kind === undefined) return { r: rebuilt }
+      const code = (header ? errorCode(header) : bodyCode) ?? `http-${r.status}`
+      cooldowns.cool(c.code, model, kind, code)
+      return { r: rebuilt, kind, code }
+    }
+    let a = await judge(await attempt(decision.model, first.body, choice), choice, decision.model)
     // Same-model profile retry only for policy.failover.profileRotateOn (default 429; a network error counts as 502):
     // a 5xx on global. is very likely shared by the geo profile: return it to the client; core may fail over next turn.
     const rotatable = (r: Response | { network: string }) => gen.policy.failover.profileRotateOn.includes(r instanceof Response ? r.status : 502)
-    // Profiles are a Bedrock notion: no rotation from or to a registry model (core's sibling failover covers them).
-    if (bedrock && failed(up) && rotatable(up) && !abort.signal.aborted && !deadline.signal.aborted && !chainLocked) {
-      // ... and never between the Bedrock services (runtime vs mantle; the policy check refuses such a list too).
-      // ... and an Account other than the Home account rotates only to profiles it lists.
-      const to = rotationTarget(failoverTargets(gen.policy, route.dialect, decision.model, decision.lane?.name)
-        .filter((m) => choice?.account === undefined || accountServes(choice.account, m, entryOf(catalog, m), config.region)), decision.model, universe, (id) => entryOf(catalog, id))
-      if (to) {
-        const status = up instanceof Response ? up.status : up.network
-        if (up instanceof Response) await up.body?.cancel().catch(() => undefined)
-        // Core learns about the failed profile first, so the final record() and the next decide() see it.
-        await record(engine, summary, decision, decision.model, typeof status === 'number' ? status : 502)
-        await sleep(jitterMs())
-        log.failover = { from: decision.model, to, status }
-        served = to
-        const next = bodyFor(to) // same members as the first body: it cannot newly fail to parse
-        edits = next.edits
-        askedTier = next.tier
-        up = await attempt(to, next.body)
+    const failedNow = (r: Response | { network: string }) => !(r instanceof Response) || RETRYABLE_STATUS.has(r.status)
+    // In-request retry, before the first byte (design Q12): another Account on the same profile first, then another
+    // profile in the same Account; at most 2 retries inside the one header deadline; never inside a response chain.
+    const tried = new Set(choice ? [choice.code] : [])
+    for (let retries = 0; bedrock && retries < MAX_RETRIES && !chainLocked && !abort.signal.aborted && !deadline.signal.aborted; retries++) {
+      const status = a.r instanceof Response ? a.r.status : a.r.network
+      if (a.kind !== undefined) {
+        const other = pick(served, { exclude: tried, sticky: false })
+        if (other && other.how !== 'cooling' && usable(other.choice)) {
+          if (a.r instanceof Response) await a.r.body?.cancel().catch(() => undefined)
+          ;(log.accountRetries ??= []).push({ from: choice!.code, to: other.choice.code, status, ...(a.code ? { code: a.code } : {}) })
+          choice = other.choice
+          tried.add(choice.code)
+          log.account = choice.code
+          if (choice.region !== config.region) log.accountRegion = choice.region; else delete log.accountRegion
+          const next = bodyFor(served)
+          edits = next.edits
+          askedTier = next.tier
+          a = await judge(await attempt(served, next.body, choice), choice, served)
+          continue
+        }
       }
+      // A classified capacity failure (e.g. ServiceQuotaExceededException, a 400) rotates as a 429 would; access never does.
+      const rotate = a.kind === 'capacity' ? gen.policy.failover.profileRotateOn.includes(429) : a.kind === undefined && failedNow(a.r) && rotatable(a.r)
+      if (!rotate) break
+      // Profiles are a Bedrock notion: no rotation from or to a registry model (core's sibling failover covers them),
+      // never between the Bedrock services, and an Account other than the Home account rotates only to profiles it lists.
+      const c = choice
+      const to = rotationTarget(failoverTargets(gen.policy, route.dialect, served, decision.lane?.name)
+        .filter((m) => c?.account === undefined || accountServes(c.account, m, entryOf(catalog, m), config.region)), served, universe, (id) => entryOf(catalog, id))
+      if (!to) break
+      if (a.r instanceof Response) await a.r.body?.cancel().catch(() => undefined)
+      // Core learns about the failed profile first, so the final record() and the next decide() see it.
+      await record(engine, summary, decision, served, typeof status === 'number' ? status : 502)
+      await sleep(jitterMs())
+      log.failover = { from: served, to, status }
+      served = to
+      const next = bodyFor(to) // same members as the first body: it cannot newly fail to parse
+      edits = next.edits
+      askedTier = next.tier
+      a = await judge(await attempt(to, next.body, choice), choice, to)
+    }
+    let up = a.r
+    // The failure the client gets is handled by the next request's Account draw when another Account serves the model.
+    const accountFailover = a.kind !== undefined && choice !== undefined
+      && candidatesFor(served, entryOf(catalog, served), section, config.region).some((x) => x.choice.code !== choice!.code && !cooldowns.active(x.choice.code, served))
+    if (choice && assigned !== undefined && assigned !== choice.code) {
+      log.accountFrom = assigned
+      // Account-bound state (Claude thinking signatures, encrypted reasoning) goes with the switch unchanged: counted.
+      if (summary.nonPortableState.some((t) => t === 'anthropic-thinking-signature' || t === 'openai-encrypted-reasoning')) log.accountSwitchBound = true
     }
     clearTimeout(deadlineTimer) // headers arrived (or every attempt failed): the body is governed by the idle timeout
     log.servedModel = served
@@ -815,16 +896,24 @@ export function createRouter(deps: RouterDeps): Router {
       const b = costBound(catalog, served, summary, askedTier)
       if (b) { log.costBoundUsd = b.usd; if (b.partial) log.boundPartial = true }
     }
-    const rec = await record(engine, summary, decision, served, status, r.usage, r.responseId)
+    // Mantle output-TPM exhaustion ends a 200 on a length finish before the client's limit (design Q14): relayed as is,
+    // recorded as a capacity failure of the (Account, model).
+    if (bedrock && choice && up.status === 200 && serviceOf(entryOf(catalog, served)) === 'mantle' && isOutputCutoff(r.finish, r.usage?.outputTokens, summary.maxOutputTokens)) {
+      log.outputCutoff = true
+      cooldowns.cool(choice.code, served, 'capacity', 'output-cutoff')
+    }
+    const rec = await record(engine, summary, decision, served, status, r.usage, r.responseId,
+      bedrock && choice ? { account: choice.code, ...(accountFailover ? { accountFailover: true } : {}) } : undefined)
+    if (rec?.accountSwitchedFrom) log.accountSwitchedFrom = rec.accountSwitchedFrom
     if (rec?.miss) log.miss = rec.miss
     if (rec?.switchedFrom) log.switchedFrom = rec.switchedFrom
     await finishSettled(cutMidRelay ? 503 : r.clientAborted ? 499 : status)
   }
 
   async function record(engine: Engine, summary: RequestSummary, decision: Decision, servedModel: string, status: number,
-    usage?: RequestLog['usage'], responseId?: string) {
+    usage?: RequestLog['usage'], responseId?: string, acct?: { account: string; accountFailover?: boolean }) {
     try {
-      return await engine.record(summary, decision, { servedModel, status, ...(usage ? { usage } : {}), ...(responseId ? { responseId } : {}) })
+      return await engine.record(summary, decision, { servedModel, status, ...(usage ? { usage } : {}), ...(responseId ? { responseId } : {}), ...acct })
     } catch {
       return undefined // state bookkeeping must never fail the request
     }

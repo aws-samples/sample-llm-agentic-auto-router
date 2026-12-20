@@ -43,6 +43,7 @@ describe('accounts section', () => {
     const act = (document: unknown, baseVersion: string) => call(s.handler, ev('POST', '/api/admin/config/activate', { body: { document, comment: 'accounts', baseVersion } }))
     const first = await act(docWith({ accounts: [{ ...b, region }] }), BAKED)
     expect(first.status, JSON.stringify(first.body)).toBe(201)
+    expect(first.body.version.changed).toEqual(['accounts'])
     const v1 = first.body.version.version as string
     const stored = () => [...s.objects.objects.entries()].filter(([k]) => k === 'config/active.json').map(([, v]) => JSON.parse(typeof v === 'string' ? v : (v as { body: string }).body))
     expect(JSON.stringify(stored())).toContain('ext-0001')

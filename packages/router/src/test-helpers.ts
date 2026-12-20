@@ -322,6 +322,17 @@ export async function startRouter(upstream: URL, opts: { hopAuth?: HopAuth; hint
 }
 
 /** Waits until the router has written `n` request logs (records happen after the response ends). */
+/** Waits for `n` request lines (lines with a status; alert and config lines do not count). */
+export async function waitForRequests(r: TestRouter, n: number, timeoutMs = 3000): Promise<Array<Record<string, unknown>>> {
+  const t = Date.now()
+  const reqs = () => r.logs.filter((l) => 'status' in l) as Array<Record<string, unknown>>
+  while (reqs().length < n) {
+    if (Date.now() - t > timeoutMs) throw new Error(`expected ${n} request lines, got ${reqs().length}`)
+    await new Promise((ok) => setTimeout(ok, 10))
+  }
+  return reqs()
+}
+
 export async function waitForLogs(r: TestRouter, n: number, timeoutMs = 3000): Promise<void> {
   const t = Date.now()
   while (r.logs.length < n) {
