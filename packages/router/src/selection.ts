@@ -199,10 +199,10 @@ export function isOutputCutoff(finish: string | undefined, outputTokens: number 
 
 /** An ARN, up to the first character that cannot be in one inside a message (a quote, a backslash, whitespace, …). */
 const ARN = /arn:aws[a-z-]*:[A-Za-z0-9-]*:[a-z0-9-]*:\d{0,12}:[^\s"'\\,;()<>]*/g
-/** A 12-digit run on its own (not part of a longer number or a decimal): an AWS account id. */
-const ACCOUNT_ID = /(?<![\d.])\d{12}(?![\d.])/g
+/** A 12-digit run on its own (not part of a longer number, a decimal or an alphanumeric id): an AWS account id. */
+const ACCOUNT_ID = /(?<![\w.])\d{12}(?![\d.])/g
 /** Keys whose string values are codes clients act on: never changed. */
-const CODE_KEYS = new Set(['type', 'code', '__type', 'param'])
+const CODE_KEYS = new Set(['type', 'code', '__type', 'param', 'request_id', 'id'])
 
 /** A message text with ARNs and account ids replaced. */
 export const redactText = (t: string): string => t.replace(ARN, 'arn:<redacted>').replace(ACCOUNT_ID, '<account>')

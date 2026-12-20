@@ -586,6 +586,11 @@ describe('error body redaction keeps JSON valid (re-review R1)', () => {
     expect(redactIds(plain)).toBe(plain)
     expect(redactIds('{"message":"a 1234567890123 and 3.123456789012 and 123456789012"}')).toBe('{"message":"a 1234567890123 and 3.123456789012 and <account>"}')
   })
+  it('ids keep their digits: request_id and id are untouched, and a 12-digit run inside an alphanumeric id is no account id', () => {
+    const body = '{"type":"error","error":{"type":"rate_limit_error","message":"slow down"},"request_id":"req_011CY123456789012","id":"msg_123456789012"}'
+    expect(redactIds(body)).toBe(body)
+    expect(redactIds('{"message":"see req_011CY123456789012 for account 222222222222"}')).toBe('{"message":"see req_011CY123456789012 for account <account>"}')
+  })
   it('a body that is not JSON gets the text redaction', () => {
     expect(redactIds(`<Error>User: ${ARN_B} in 222222222222</Error>`)).toBe('<Error>User: arn:<redacted> in <account></Error>')
   })
