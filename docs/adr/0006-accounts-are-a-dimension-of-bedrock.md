@@ -6,7 +6,7 @@ status: accepted
 
 One AWS account's Bedrock quota is not enough for a busy deployment, so the router spreads Bedrock traffic over several accounts. We model each account as an **Account** of the built-in `bedrock` provider. A model id and its family are the same in every Account. What differs per Account is quota and cache domain: a prompt cache, account-bound Claude thinking and stored responses live in one account only. Quotas and prompt caches are also per Region, so an Account is an AWS account in one Region, and the same AWS account in another Region is another Account (amended 2026-12-20, owner decision; first written as "every Account is in the deploy Region"). The router signs every call with SigV4 and never holds long-lived keys. For an Account in another AWS account it uses temporary credentials from STS AssumeRole into a role there. For an Account in the deploy account but another Region it needs no AssumeRole: the task role signs for that Region, so the task role's grants and its permissions boundary must cover it.
 
-Bedrock offers inference on two services, `runtime` (bedrock-runtime) and `mantle` (bedrock-mantle). Both are part of the same provider and every Account supports both. A Mantle model has its own id, distinct from the runtime id of the same model line, and a conversation never fails over between the two services.
+Bedrock offers inference on two services, `runtime` (bedrock-runtime) and `mantle` (bedrock-mantle). Both are part of the same provider. An Account can offer both, but not every Account does: Mantle, its interface endpoint and its models are not in every Region, and an Account outside the deploy Region is reached only through a private path to that Region's bedrock-mantle (ADR 0007), so it serves Mantle models only. A Mantle model has its own id, distinct from the runtime id of the same model line, and a failing model never fails over to the other service.
 
 ## Considered Options
 
@@ -20,8 +20,8 @@ Bedrock offers inference on two services, `runtime` (bedrock-runtime) and `mantl
 
 ## Consequences
 
-- The configuration gains a list of Accounts, each with a Region, a weight and an explicit model list. The Home account is the deploy account in the deploy Region; it is always present and offers every model.
+- The configuration gains a list of Accounts, each with a Region, a weight and an explicit model list. The Home account is the deploy account in the deploy Region; it is always present and serves every model of its Region's catalog. An Account in another Region serves the models listed for it, which must be offered in that Region.
 - Catalog discovery of Mantle models takes the Region as a parameter, and prices come from that Region's SKUs.
 - Cache warmth, cooldown and usage accounting are keyed by Account. Moving a conversation to another Account is priced as a cold cache.
-- Usage records, metrics and logs name an Account by its code only, never by account id or role ARN. Prices are the same in every Account, and budgets stay per principal.
+- Usage records, metrics and logs name an Account by its code only, never by account id or role ARN. Prices are per Region: the same for every Account in one Region, from that Region's SKUs, and cost accounting prices a call with the serving Account's Region. Budgets stay per principal.
 - Errors must be classified as capacity or access failures per (Account, model), because a 429 in one Account says nothing about another.

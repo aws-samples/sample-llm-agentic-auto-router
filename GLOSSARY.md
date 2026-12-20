@@ -53,7 +53,7 @@ An AWS account in one Region through which the built-in Bedrock provider is reac
 _Avoid_: Tenant, Bedrock provider (for one account), sub-account
 
 **Home account**:
-The account the deployment runs in, in the deploy Region. It is always an Account, cannot be removed, and offers every model of the deployment.
+The account the deployment runs in, in the deploy Region. It is always an Account, cannot be removed, and offers every model its Region offers. A model that only another Region offers is served by Accounts in that Region.
 _Avoid_: Main account, primary account, default account
 
 **Account boundary**:
