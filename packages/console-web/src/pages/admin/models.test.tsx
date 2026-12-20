@@ -111,8 +111,9 @@ describe('Models page', () => {
     fireEvent.click(within(within(dlg).getByTestId('edit-confirm')).getByRole('button', { name: t('models.action.confirm') }))
     const cd = await screen.findByTestId('confirm-dialog', {}, { timeout: T })
     fireEvent.click(within(cd).getByRole('button', { name: t('models.action.confirm') }))
-    // Confirm starts a refresh (C2d): adding to the catalog, then granted by the sync after it.
-    await waitFor(() => expect(screen.getByTestId('grant-global.openai.gpt-6.2-sol').textContent).toContain(t('models.grant.adding')), { timeout: T })
+    // Confirm starts a refresh (C2d): adding to the catalog, then granted by the sync after it. On a loaded machine the
+    // short "adding" state can be over before the first poll, so it may already read granted.
+    await waitFor(() => expect([t('models.grant.adding'), t('models.grant.granted')].some((x) => screen.getByTestId('grant-global.openai.gpt-6.2-sol').textContent?.includes(x))).toBe(true), { timeout: T })
     expect((await rowOf('global.openai.gpt-6.2-sol')).textContent).toContain(t('models.state.confirmed'))
     await waitFor(() => expect(screen.getByTestId('grant-global.openai.gpt-6.2-sol').textContent).toContain(t('models.grant.granted')), { timeout: T })
   })

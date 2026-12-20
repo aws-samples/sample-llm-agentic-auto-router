@@ -523,10 +523,15 @@ function providerOfModel(ctx: DecideContext, model: string): string {
 /**
  * Where a model's provider state lives: its provider, and for Bedrock its Bedrock service (runtime, mantle). A pin
  * between two of these crosses: thinking signatures, encrypted reasoning and a response chain do not carry over.
+ * A Bedrock model the catalog no longer lists is a domain of its own.
  */
 function stateDomainOf(ctx: DecideContext, model: string): string {
   const p = providerOfModel(ctx, model)
-  return p === 'bedrock' ? `bedrock/${ctx.catalog.get(model)?.service ?? 'runtime'}` : p
+  if (p !== 'bedrock') return p
+  const m = ctx.catalog.get(model)
+  // A Bedrock model that has left the catalog: its service is unknown, so a pin away from it counts as crossing
+  // (review R2), and only the same model stays in its domain.
+  return m ? `bedrock/${m.service ?? 'runtime'}` : `bedrock/unknown:${model}`
 }
 
 /**

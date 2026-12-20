@@ -115,4 +115,16 @@ describe('pins across Bedrock services (runtime → mantle)', () => {
     const chain = await h2.step(R, body([user('q2')], M_LUNA, { previous_response_id: 'resp_1' }), HDR, { at: T0 + 10 * SEC }).catch((e: unknown) => e)
     expect(chain).toMatchObject({ code: 'pin-not-portable', tags: ['previous-response-id'] })
   })
+
+  it('a pin away from a Mantle model that has left the catalog crosses too (review R2)', async () => {
+    const h = mh()
+    const items: unknown[] = [user('q1')]
+    const first = await h.step(R, body(items, M_LUNA), HDR)
+    expect(first.decision.model).toBe(M_LUNA)
+    items.push(reasoning('m1'), assistant('a1'), user('q2'))
+    // The catalog drops the Mantle model: the lineage's current model is unknown now.
+    const gone = new Harness(testPolicy(), { catalog: { ...mc, version: `${mc.version}+gone`, models: mc.models.filter((m) => m.modelId !== M_LUNA) }, store: h.store })
+    const moved = await gone.step(R, body(items, LUNA), HDR, { at: T0 + 10 * SEC })
+    expect(moved.decision).toMatchObject({ model: LUNA, strip: { tag: 'openai-encrypted-reasoning' } })
+  })
 })

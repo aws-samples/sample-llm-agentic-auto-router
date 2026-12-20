@@ -79,6 +79,8 @@ export interface CatalogSnapshot {
   mantleModelIds?: string[]
   /** Why the Mantle listing failed (the lister's error message: an HTTP status or a shape problem, never a body). */
   mantleListingError?: string
+  /** `mantleModelIds` are the last trusted listing's, carried over a failed or untrusted one (catalog-refresh). */
+  mantleModelIdsCarried?: true
 }
 
 /**
@@ -230,6 +232,7 @@ export function validateSnapshot(value: unknown): CatalogSnapshot {
   if (s.tierRows !== undefined && s.tierRows !== true) errors.push('tierRows: true or absent')
   if (!Array.isArray(s.inferenceProfileIds) || !s.inferenceProfileIds.every((x) => typeof x === 'string')) errors.push('inferenceProfileIds: string array required')
   if (s.mantleListingError !== undefined && typeof s.mantleListingError !== 'string') errors.push('mantleListingError: string or absent')
+  if (s.mantleModelIdsCarried !== undefined && s.mantleModelIdsCarried !== true) errors.push('mantleModelIdsCarried: true or absent')
   if (s.mantleModelIds !== undefined && (!Array.isArray(s.mantleModelIds) || !s.mantleModelIds.every((x) => typeof x === 'string'))) errors.push('mantleModelIds: string array or absent')
   if (!Array.isArray(s.foundationModels)) errors.push('foundationModels: array required')
   else for (const [i, m] of s.foundationModels.entries()) {

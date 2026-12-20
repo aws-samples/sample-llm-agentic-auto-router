@@ -105,10 +105,35 @@ describe('refresh with a Mantle listing', () => {
     expect(published.outcome).toBe('published')
     const inCatalog = () => (store.json(store.json(catalogKeys.current).key) as PriceCatalog).models.some((m) => m.modelId === 'openai.gpt-6-astra')
     expect(inCatalog()).toBe(true)
+    const confirmed = () => readModelsFile(store.json(catalogKeys.models)).models.find((m) => m.modelId === 'openai.gpt-6-astra')
+    const bump = () => { const r = capture.snapshot.rows['Claude Opus 5.5'] ?? Object.values(capture.snapshot.rows)[0]!; for (const k of Object.keys(r)) r[k] = Number((r[k]! * 1.01).toFixed(6)) }
     capture.snapshot.mantleModelIds = ['xai.grok-4.3']
     const short = await runRefresh(deps, { mode: 'manual' })
-    expect(short.mantle).toMatchObject({ listed: true, incomplete: { missing: ['openai.gpt-6-astra'] } })
+    expect(short.mantle).toMatchObject({ listed: true, incomplete: { missing: ['openai.gpt-6-astra'] }, carried: true })
     expect(inCatalog()).toBe(true)
-    expect(readModelsFile(store.json(catalogKeys.models)).models.find((m) => m.modelId === 'openai.gpt-6-astra')).toMatchObject({ state: 'confirmed' })
+    expect(confirmed()).toMatchObject({ state: 'confirmed' })
+    // Review R1: short listings that publish for another reason (a price change) never become the next baseline.
+    for (let i = 0; i < 2; i++) {
+      bump()
+      const r = await runRefresh(deps, { mode: 'manual' })
+      expect(r).toMatchObject({ outcome: 'published', mantle: { carried: true } })
+      expect(inCatalog()).toBe(true)
+      expect(confirmed()).toMatchObject({ state: 'confirmed' })
+      expect(confirmed()?.missedRefreshes).toBeUndefined()
+    }
+    // A failed listing that publishes keeps the baseline too.
+    const lister = capture.listMantleModels
+    capture.listMantleModels = async () => { throw new Error('bedrock-mantle ListModels: HTTP 403') }
+    bump()
+    const failed = await runRefresh(deps, { mode: 'manual' })
+    expect(failed).toMatchObject({ outcome: 'published', mantle: { listed: false, error: 'bedrock-mantle ListModels: HTTP 403', carried: true } })
+    expect(inCatalog()).toBe(true)
+    // A full listing again: trusted, nothing carried.
+    capture.listMantleModels = lister
+    capture.snapshot.mantleModelIds = ['openai.gpt-6-astra', 'xai.grok-4.3']
+    const back = await runRefresh(deps, { mode: 'manual' })
+    expect(back.mantle?.carried).toBeUndefined()
+    expect(back.mantle?.incomplete).toBeUndefined()
+    expect(inCatalog()).toBe(true)
   })
 })
