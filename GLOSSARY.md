@@ -47,3 +47,35 @@ _Avoid_: Private lane, compliance lane
 **Lane binding**:
 The assignment of a caller to a sealed lane: everything that caller sends is served in that lane, whatever it says. The only way to guarantee that a caller's prompts reach no models outside a lane; an admin rule that sends matching conversations to a lane is best effort.
 _Avoid_: Lane rule, lane pin
+
+**Account**:
+An AWS account through which the built-in Bedrock provider is reached, with its own quota and its own cache domain. A model and its family are the same in every Account; an Account is not a separate provider.
+_Avoid_: Tenant, Bedrock provider (for one account), sub-account
+
+**Home account**:
+The account the deployment runs in. It is always an Account, cannot be removed, and offers every model of the deployment.
+_Avoid_: Main account, primary account, default account
+
+**Account boundary**:
+The deployer's fixed set of organizations or accounts, plus a role-name prefix, that every Account must fall within. Admins choose Accounts only inside it. It is the Accounts' counterpart of the Egress boundary.
+_Avoid_: Account allowlist, trusted accounts
+
+**Bedrock service**:
+Which of Bedrock's two inference services a model is called on: `runtime` or `mantle`. Every Account offers both. A model belongs to one Bedrock service, and a conversation never moves between them.
+_Avoid_: Endpoint (for this distinction), engine, API (alone)
+
+**Account assignment**:
+The Account a conversation lineage is currently served through. It is chosen when the lineage starts and kept while the cache is warm.
+_Avoid_: Binding, account pin, affinity
+
+**Cooldown**:
+A period during which one model in one Account is left out of selection after it failed.
+_Avoid_: Circuit breaker, denylist, backoff (for this)
+
+**Capacity failure**:
+A refusal because an Account has no room for a model right now (throttling, quota, overload, a cut-off response). It ends after a short cooldown.
+_Avoid_: Throttle (as the general term), 429 (as a kind)
+
+**Access failure**:
+A refusal because an Account cannot use a model at all (no access, no such model). It needs a person to fix it, so its cooldown is long and it raises an alert.
+_Avoid_: Auth error, permission error (alone)
