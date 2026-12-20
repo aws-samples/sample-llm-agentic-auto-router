@@ -32,6 +32,12 @@ export interface RouterConfig {
   region: string
   /** https://bedrock-runtime.<region>.amazonaws.com unless overridden for local tests (loopback http only). */
   upstream: URL
+  /**
+   * https://bedrock-mantle.<region>.api.aws (the Mantle Bedrock service; through its interface endpoint's private DNS in
+   * the VPC) unless overridden for local tests (ROUTER_MANTLE_URL, loopback only). Absent in hand-built configs: the
+   * region's endpoint.
+   */
+  mantleUpstream?: URL
   hopAuth: HopAuth
   hints: Hints
   policy: Policy
@@ -128,6 +134,9 @@ export class ConfigError extends Error {
 }
 
 export const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost'])
+/** The Mantle Bedrock service's host in a Region (also its interface endpoint's private DNS name). */
+export const MANTLE_HOST = /^bedrock-mantle(-fips)?\.[a-z0-9-]+\.api\.aws$/
+export const mantleUrl = (region: string): URL => new URL(`https://bedrock-mantle.${region}.api.aws`)
 const ROLE_ARN = /^arn:aws:iam::\d{12}:role\/[\w+=,.@/-]+$/
 const GATEWAY_ARN = /^arn:aws:bedrock-agentcore:[a-z0-9-]+:\d{12}:gateway\/[\w-]+$/
 const VPCE_ID = /^vpce-[0-9a-f]{8,17}$/
@@ -165,7 +174,7 @@ function hints(raw: string | undefined, issues: string[]): Hints {
  *
  * ROUTER_BIND (default 127.0.0.1), ROUTER_PORT (8080), ROUTER_MAX_BODY_BYTES (10 MiB), ROUTER_REGION (else AWS_REGION; required),
  * ROUTER_CATALOG_FILE | ROUTER_CATALOG_JSON (optional; a catalog for ROUTER_REGION, e.g. one you captured yourself),
- * ROUTER_UPSTREAM_URL (tests only: http on a loopback host), ROUTER_HOP_AUTH (apigw-iam), ROUTER_GATEWAY_ROLE_ARN,
+ * ROUTER_UPSTREAM_URL and ROUTER_MANTLE_URL (tests only: http on a loopback host), ROUTER_HOP_AUTH (apigw-iam), ROUTER_GATEWAY_ROLE_ARN,
  * ROUTER_GATEWAY_ARN, ROUTER_API_VPCE_ID, ROUTER_INBOUND_TEST_BYPASS, ROUTER_POLICY_FILE | ROUTER_POLICY_JSON, ROUTER_HINTS (JSON),
  * ROUTER_FAULT_INJECT + ROUTER_FAULT_INJECT_ALLOW=1, ROUTER_{STREAM,NONSTREAM}_HEADER_TIMEOUT_MS, ROUTER_STREAM_IDLE_TIMEOUT_MS,
  * ROUTER_ASSESSOR_{MODE,MODEL,THRESHOLD,PACK,TIMEOUT_MS,AUTO_RULES} (see assessorSettings), ROUTER_ASSESSOR_HOLD_TIERS
@@ -195,6 +204,17 @@ export function loadConfig(env: NodeJS.ProcessEnv, readFile: (p: string) => stri
       if ((u.protocol === 'https:' && (bedrock || LOOPBACK.has(host))) || (u.protocol === 'http:' && LOOPBACK.has(host))) upstream = u
       else issues.push('ROUTER_UPSTREAM_URL: https to bedrock-runtime.<region>.amazonaws.com, or a loopback host (tests)')
     } catch { issues.push('ROUTER_UPSTREAM_URL: URL required') }
+  }
+  let mantleUpstream = mantleUrl(region)
+  if (env.ROUTER_MANTLE_URL) {
+    try {
+      const u = new URL(env.ROUTER_MANTLE_URL)
+      // The same rule as ROUTER_UPSTREAM_URL: signed requests go to bedrock-mantle or to loopback only.
+      const host = u.hostname.replace(/^\[|\]$/g, '')
+      const mantle = MANTLE_HOST.test(host)
+      if ((u.protocol === 'https:' && (mantle || LOOPBACK.has(host))) || (u.protocol === 'http:' && LOOPBACK.has(host))) mantleUpstream = u
+      else issues.push('ROUTER_MANTLE_URL: https to bedrock-mantle.<region>.api.aws, or a loopback host (tests)')
+    } catch { issues.push('ROUTER_MANTLE_URL: URL required') }
   }
 
   let hopAuth: HopAuth = { kind: 'reject' }
@@ -327,7 +347,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, readFile: (p: string) => stri
   const shutdownGraceMs = int(env, 'ROUTER_SHUTDOWN_GRACE_MS', DEFAULT_SHUTDOWN_GRACE_MS, issues, 0)
   if (shutdownGraceMs > timeouts.streamCapMs) issues.push(`ROUTER_SHUTDOWN_GRACE_MS: at most ROUTER_STREAM_CAP_MS (${timeouts.streamCapMs})`)
   if (issues.length || !policy || !catalog) throw new ConfigError(issues)
-  return { bind, port, maxBodyBytes, region, upstream, hopAuth, hints: h, policy, catalog, catalogSource, ...(providers ? { providers } : {}),
+  return { bind, port, maxBodyBytes, region, upstream, mantleUpstream, hopAuth, hints: h, policy, catalog, catalogSource, ...(providers ? { providers } : {}),
     providerBoundary, ...(secretPrefix !== undefined ? { secretPrefix } : {}), fault, timeouts, assessor, packs,
     ...(modelUniverse ? { modelUniverse } : {}), ...(configSource ? { configSource } : {}), ...(identity ? { identity } : {}),
     ...(stateTable !== undefined ? { stateTable } : {}), ...(assessorHoldTiers ? { assessorHoldTiers } : {}), shutdownGraceMs }
@@ -415,11 +435,12 @@ export function packInfos(packs: ReadonlyMap<PackName, BundledPack>): PackInfo[]
 }
 
 /**
- * The assessor has an adapter for this model (validateAssessorSettings' hasAdapter). Bedrock models only: the assessor
- * calls bedrock-runtime (11-28 external providers: assessor v1 uses Bedrock models), so a registry model has none.
+ * The assessor has an adapter for this model (validateAssessorSettings' hasAdapter). bedrock-runtime models only: the
+ * assessor calls bedrock-runtime (11-28 external providers: assessor v1 uses Bedrock models), so a registry model has
+ * none, and neither has a Mantle model (the assessor uses the Home account's bedrock-runtime only).
  */
 export const hasAssessorAdapter = (price: ModelPrice): boolean => {
-  if ((price.provider ?? BEDROCK_PROVIDER) !== BEDROCK_PROVIDER) return false
+  if ((price.provider ?? BEDROCK_PROVIDER) !== BEDROCK_PROVIDER || price.service === 'mantle') return false
   try { selectAdapter(price); return true } catch { return false }
 }
 

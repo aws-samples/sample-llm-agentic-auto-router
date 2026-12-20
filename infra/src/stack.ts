@@ -21,7 +21,10 @@ import { catalogKeys, managedSecretName, providerKeys } from '@auto-router/prici
 import type { Construct } from 'constructs'
 import { BAKED_KEY, bakedArtifact, bakedVersionKey, type BakedArtifact } from './baked.ts'
 import { routerParamName, type RouterParam } from './console-stack.ts'
-import { baseModelId, INVOKE_ACTIONS, invokeStatements, PROJECT_ACTIONS, responsesProjectStatement, type DeployModels } from './models.ts'
+import {
+  baseModelId, INVOKE_ACTIONS, invokeStatements, MANTLE_ACTIONS, mantleIds, mantleProjectArn, mantleStatement, PROJECT_ACTIONS, responsesProjectStatement,
+  type DeployModels,
+} from './models.ts'
 import { EgressFirewall, EgressNatDns } from './egress.ts'
 import type { Settings } from './settings.ts'
 
@@ -259,6 +262,11 @@ export class RouterStack extends Stack {
     const bedrockVpce = vpc.addInterfaceEndpoint('BedrockRuntime', {
       service: ec2.InterfaceVpcEndpointAwsService.BEDROCK_RUNTIME, subnets, securityGroups: [endpointSg], privateDnsEnabled: true, open: false,
     })
+    // The Mantle Bedrock service (task 12-20 multi-account-mantle): its private DNS name bedrock-mantle.<region>.api.aws
+    // resolves to this endpoint inside the VPC (no NAT, no public path for Mantle calls).
+    const mantleVpce = vpc.addInterfaceEndpoint('BedrockMantle', {
+      service: new ec2.InterfaceVpcEndpointAwsService('bedrock-mantle'), subnets, securityGroups: [endpointSg], privateDnsEnabled: true, open: false,
+    })
     for (const [eid, service] of [['EcrApi', ec2.InterfaceVpcEndpointAwsService.ECR],
       ['EcrDkr', ec2.InterfaceVpcEndpointAwsService.ECR_DOCKER], ['Logs', ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS]] as const) {
       vpc.addInterfaceEndpoint(eid, { service, subnets, securityGroups: [endpointSg], privateDnsEnabled: true, open: false })
@@ -279,7 +287,7 @@ export class RouterStack extends Stack {
     }
     // nat-dns: the provider allow list's content is not in the template; provider-dns-sync (below) keeps it.
     const natDns = cfg.providerEgressMode === 'nat-dns'
-      ? new EgressNatDns(this, 'ProviderEgress', { prefix: cfg.prefix, vpc, routerSubnets: vpc.isolatedSubnets, azIds: cfg.azIds, azs: cfg.providerEgressAzs ?? 2 })
+      ? new EgressNatDns(this, 'ProviderEgress', { prefix: cfg.prefix, region: cfg.region, vpc, routerSubnets: vpc.isolatedSubnets, azIds: cfg.azIds, azs: cfg.providerEgressAzs ?? 2 })
       : undefined
     if (cfg.providerEgressMode === 'bring-your-own') {
       new CfnOutput(this, 'RouterRouteTableIds', {
@@ -345,8 +353,12 @@ export class RouterStack extends Stack {
         role.addToPolicy(new iam.PolicyStatement({ sid: `${sidPrefix}${st.sid}`, actions: [...INVOKE_ACTIONS],
           resources: st.resources, ...(st.conditions ? { conditions: st.conditions } : {}) }))
       }
-      const project = responsesProjectStatement(responsesIds, cfg.region, Aws.ACCOUNT_ID)
+      const mantle = mantleIds(ids, models.meta)
+      const project = responsesProjectStatement(responsesIds.filter((id) => !mantle.includes(id)), cfg.region, Aws.ACCOUNT_ID)
       if (project) role.addToPolicy(new iam.PolicyStatement({ sid: `${sidPrefix}${project.sid}`, actions: [...PROJECT_ACTIONS], resources: project.resources, conditions: project.conditions }))
+      // Mantle models of the base universe (a catalogFile can list them): CreateInference on the default project, by model.
+      const m = mantleStatement(mantle, cfg.region, Aws.ACCOUNT_ID)
+      if (m) role.addToPolicy(new iam.PolicyStatement({ sid: `${sidPrefix}${m.sid}`, actions: [...MANTLE_ACTIONS], resources: m.resources, conditions: m.conditions }))
     }
 
     // ---------------------------------------------------------------- execute-api endpoint (private DNS off) + NLB
@@ -555,6 +567,10 @@ export class RouterStack extends Stack {
     // bedrock-runtime endpoint: only the router task role, only model invocation.
     bedrockVpce.addToPolicy(new iam.PolicyStatement({
       principals: [new iam.ArnPrincipal(taskRole.roleArn)], actions: ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'], resources: ['*'],
+    }))
+    // bedrock-mantle endpoint: the same rule, only Mantle inference (the role's own policies limit it to the granted models).
+    mantleVpce.addToPolicy(new iam.PolicyStatement({
+      principals: [new iam.ArnPrincipal(taskRole.roleArn)], actions: [...MANTLE_ACTIONS], resources: ['*'],
     }))
     const task = new ecs.FargateTaskDefinition(this, 'Task', {
       family: n('router'), cpu: 1024, memoryLimitMiB: 2048, taskRole,
@@ -801,6 +817,8 @@ export class RouterStack extends Stack {
     refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'OwnLogs', actions: ['logs:CreateLogStream', 'logs:PutLogEvents'], resources: [`${refreshLogs.logGroupArn}:*`] }))
     refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'Capture', resources: ['*'],
       actions: ['pricing:GetProducts', 'bedrock:ListInferenceProfiles', 'bedrock:ListFoundationModels'] }))
+    // The Mantle listing (GET /v1/models on the public endpoint; this function runs outside the VPC).
+    refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'CaptureMantle', actions: ['bedrock-mantle:ListModels'], resources: [mantleProjectArn(cfg.region, Aws.ACCOUNT_ID)] }))
     refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'CatalogWrite', actions: ['s3:GetObject', 's3:PutObject'],
       resources: [catalogKeys.models, catalogKeys.current, ...REFRESH_ONLY_KEYS].map((k) => configBucket.arnForObjects(k)) }))
     refreshRole.addToPolicy(new iam.PolicyStatement({ sid: 'ConfigRead', actions: ['s3:GetObject'],

@@ -80,7 +80,7 @@ export function desiredModels(file: ModelsFileV2, catalog: PriceCatalog | undefi
     if (base.has(id)) continue
     const c = inCatalog.get(id)
     if (!c) { if (file.models.some((m) => m.modelId === id && eligible(m))) awaiting.push(id); continue }
-    const g: GrantModel = { id: c.modelId, endpointScope: c.endpointScope, dialects: [...c.dialects].sort() }
+    const g: GrantModel = { id: c.modelId, endpointScope: c.endpointScope, dialects: [...c.dialects].sort(), ...(c.service === 'mantle' ? { service: 'mantle' as const } : {}) }
     if (grantModelIssues(g).length) invalid.push(id)
     else models.push(g)
   }

@@ -31,6 +31,14 @@ export type PricedServiceTier = Exclude<ServiceTier, 'default'>
 /** Prices of one non-default service tier; `longContext` is required when the model has a long-context tier. */
 export interface TierPrice { price: UsdPerMTok; longContext?: UsdPerMTok }
 
+/**
+ * The Bedrock service a model is called on (GLOSSARY "Bedrock service"): `runtime` (bedrock-runtime, signing name
+ * `bedrock`) or `mantle` (bedrock-mantle, signing name `bedrock-mantle`). A Mantle model has its own id.
+ */
+export type BedrockService = 'runtime' | 'mantle'
+/** Path prefix of a Mantle model's OpenAI-compatible routes; a wrong one gets "model X isn't supported on this route". */
+export type MantlePathPrefix = '/v1' | '/openai/v1'
+
 export interface ModelPrice {
   modelId: string // Bedrock model or inference profile id; `<provider>/<upstreamModel>` for a registry model
   /** additive: provider id (packages/pricing/src/providers.ts). Absent = 'bedrock'; required when modelId has a '/'. */
@@ -39,6 +47,13 @@ export interface ModelPrice {
   tier: 'frontier' | 'standard' | 'fast'
   dialects: Dialect[] // APIs that reach it on bedrock-runtime
   endpointScope: 'global' | 'geo' | 'in-region'
+  /**
+   * additive: the Bedrock service the model is called on. Absent = `runtime`. A `mantle` model is a Bedrock model
+   * (no provider), in-Region (no inference profiles) and has a `pathPrefix`.
+   */
+  service?: BedrockService
+  /** additive: Mantle only, the prefix of its OpenAI-compatible routes (`/v1/chat/completions`, `/v1/responses`). */
+  pathPrefix?: MantlePathPrefix
   contextWindow: number
   price: UsdPerMTok
   longContext?: { aboveTokens: number; price: UsdPerMTok } // whole request re-priced above threshold

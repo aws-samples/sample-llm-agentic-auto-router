@@ -4,7 +4,7 @@
 // notices; the Trigger turns it into the CloudFormation status reason. Clients and the environment are read on first use.
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda'
 import { S3Client } from '@aws-sdk/client-s3'
-import { bedrockClient, pricingClient, sdkCaptureClients } from './capture-sdk.ts'
+import { bedrockClient, listMantleModels, pricingClient, sdkCaptureClients } from './capture-sdk.ts'
 import { bucketFromEnv, grantFunctionFromEnv, log, regionFromEnv, type CatalogEnv } from './env.ts'
 import { deployFailureMessage, parseRefreshInput, RefreshInputError, runRefresh, type RefreshDeps, type RefreshResult } from './refresh.ts'
 import { s3Store } from './s3-store.ts'
@@ -18,7 +18,8 @@ export async function handleRefresh(event: unknown, deps: RefreshDeps): Promise<
   }
   const r = await runRefresh(deps, input)
   log('catalog-refresh', { outcome: r.outcome, mode: r.mode, version: r.version, attemptedVersion: r.attemptedVersion, counts: r.counts,
-    notices: r.notices.map((n) => ({ kind: n.kind, severity: n.severity, modelId: n.modelId })) })
+    notices: r.notices.map((n) => ({ kind: n.kind, severity: n.severity, modelId: n.modelId })),
+    ...(r.mantle ? { mantle: r.mantle } : {}) })
   // Deploy mode fails only on models the deploy itself introduces (see runRefresh); everything else is a notice.
   if (r.deploy?.fails) throw new Error(deployFailureMessage(deps.region, r.notices.filter((n) => n.severity === 'block' && n.modelId && r.deploy!.missing.includes(n.modelId))))
   return r
@@ -33,7 +34,7 @@ export async function handler(event: unknown): Promise<RefreshResult> {
     const grantFunction = grantFunctionFromEnv(env)
     const lambda = new LambdaClient({ region })
     deps = {
-      store: s3Store(new S3Client({ region }), bucketFromEnv(env)), capture: sdkCaptureClients(pricingClient(), bedrockClient(region)), region, now: () => new Date(),
+      store: s3Store(new S3Client({ region }), bucketFromEnv(env)), capture: sdkCaptureClients(pricingClient(), bedrockClient(region), () => listMantleModels(region)), region, now: () => new Date(),
       baseUniverse: (env.BASE_UNIVERSE ?? '').split(',').map((x) => x.trim()).filter(Boolean),
       ...(env.DEPLOY_INPUTS && /^[0-9a-f]{8,64}$/.test(env.DEPLOY_INPUTS) ? { deployInputs: env.DEPLOY_INPUTS } : {}),
       ...(grantFunction ? { invokeGrant: async () => {

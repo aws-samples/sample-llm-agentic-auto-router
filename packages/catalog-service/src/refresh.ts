@@ -65,6 +65,11 @@ export interface RefreshResult {
    * catalog in force lacks, and whether that fails the deploy (only for inputs not accepted before).
    */
   deploy?: { missing: string[]; fails: boolean; inputsKnown: boolean }
+  /**
+   * The Mantle listing (bedrock-mantle GET /v1/models): `listed` false when it failed (Mantle models then keep their
+   * state), the number of ids it listed, and the ids refused because bedrock-runtime uses them too.
+   */
+  mantle?: { listed: boolean; models: number; clashes: string[] }
 }
 
 /** catalog/deploy-inputs.json: deploy inputs (DEPLOY_INPUTS hashes) whose deploy-time refresh passed, newest first. */
@@ -277,5 +282,6 @@ export async function runRefresh(deps: RefreshDeps, input: RefreshInput): Promis
     outcome, mode: input.mode, ...(version ? { version } : {}), attemptedVersion,
     counts: { models: file.models.length, catalogModels: next.models.length, changes: found.changes.length, notices: notices.length },
     notices, changes: found.changes.map((c) => ({ kind: c.kind, modelId: c.modelId })), ...(deploy ? { deploy } : {}),
+    ...(deps.capture.listMantleModels ? { mantle: { listed: snapshot.mantleModelIds !== undefined, models: snapshot.mantleModelIds?.length ?? 0, clashes: found.mantleClashes ?? [] } } : {}),
   }
 }

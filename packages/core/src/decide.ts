@@ -412,7 +412,7 @@ async function decideLane(ctx: DecideContext, s: RequestSummary, entry: LaneEntr
   const fitsPhysically = (p: ModelPrice): boolean => est + maxOut <= p.contextWindow
   const inputRate = (p: ModelPrice): number => tierPrice(p, requestedServiceTier(p, s.dialect)).price.input
   const sameFamily = (c: Candidate): boolean => currentPrice !== undefined && c.price.family === currentPrice.family
-    && (c.price.provider ?? 'bedrock') === (currentPrice.provider ?? 'bedrock')
+    && (c.price.provider ?? 'bedrock') === (currentPrice.provider ?? 'bedrock') && sameService(c.price, currentPrice)
 
   // Where the conversation's state lets it go.
   let portable: Candidate[]
@@ -653,9 +653,11 @@ function evaluateSteps(
   // a gate fallback never lands on a model that cannot take the history).
   const restricted = current !== undefined && s.nonPortableState.length > 0
   const rule = restricted ? strictest(s.nonPortableState, policy.portability) : undefined
-  // A family is scoped to one provider (ADR 0001): the same model line from two providers is two families.
+  // A family is scoped to one provider (ADR 0001): the same model line from two providers is two families. Its
+  // provider state (thinking signatures, encrypted reasoning) is also not assumed to carry over between the two
+  // Bedrock services (runtime and mantle): unverified, so the conservative reading.
   const sameFamily = (c: Candidate): boolean => currentPrice !== undefined && c.price.family === currentPrice.family
-    && (c.price.provider ?? 'bedrock') === (currentPrice.provider ?? 'bedrock')
+    && (c.price.provider ?? 'bedrock') === (currentPrice.provider ?? 'bedrock') && sameService(c.price, currentPrice)
   const strict = restricted ? inPool.filter((c) => c === currentEntry || (rule === 'same-family' && sameFamily(c))) : inPool
   // 'strip-upgrade' (task 11-20, decision A): a strictly higher tier is reachable too, outside tool loops and response
   // chains, when the strip set stays within its cap; the router then drops the stripped tag's items. A tag that is not
@@ -1010,6 +1012,9 @@ function ruleMatches(r: PolicyRule, s: RequestSummary, family: string, kind: Lin
   if (w.maxPromptTokens !== undefined && s.prefix.estPromptTokens > w.maxPromptTokens) return false
   return true
 }
+
+/** Whether two catalog entries are on the same Bedrock service (absent = runtime). */
+const sameService = (a: Pick<ModelPrice, 'service'>, b: Pick<ModelPrice, 'service'>): boolean => (a.service ?? 'runtime') === (b.service ?? 'runtime')
 
 /**
  * Strictest portability among the tags: same-model > strip-upgrade > same-family. Unknown tags are treated as

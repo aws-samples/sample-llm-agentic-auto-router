@@ -3,7 +3,10 @@
 // for a Region without a bundled catalog.
 import { App, Tags, Validations, aws_ecr as ecr, aws_ecs as ecs, aws_lambda as lambda } from 'aws-cdk-lib'
 import { Template } from 'aws-cdk-lib/assertions'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { DYN_POLICY_SLOTS, policyDocument } from '@auto-router/catalog-service'
+import { loadCatalog, type PriceCatalog } from '@auto-router/pricing'
 import { AwsSolutionsChecks } from 'cdk-nag'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_POLICY_FILE, deployModels } from './models.ts'
@@ -73,6 +76,7 @@ describe('router task role permissions boundary', () => {
       { Sid: 'BedrockInvoke', Effect: 'Allow', Action: ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'],
         Resource: [`arn:aws:bedrock:${R}:${ACCOUNT}:inference-profile/*`, 'arn:aws:bedrock:*::foundation-model/*', 'arn:aws:bedrock:::foundation-model/*'] },
       { Sid: 'BedrockResponsesProject', Effect: 'Allow', Action: 'bedrock:InvokeModel', Resource: `arn:aws:bedrock:${R}:${ACCOUNT}:project/*` },
+      { Sid: 'BedrockMantleInference', Effect: 'Allow', Action: 'bedrock-mantle:CreateInference', Resource: `arn:aws:bedrock-mantle:${R}:${ACCOUNT}:project/default` },
       { Sid: 'ConfigRead', Effect: 'Allow', Action: 's3:GetObject', Resource: [`${BUCKET}/config/active.json`, `${BUCKET}/identity/*`] },
       { Sid: 'ConfigList', Effect: 'Allow', Action: 's3:ListBucket', Resource: BUCKET },
       { Sid: 'CatalogRead', Effect: 'Allow', Action: 's3:GetObject', Resource: [`${BUCKET}/catalog/current.json`, `${BUCKET}/catalog/universe.json`, `${BUCKET}/catalog/versions/*`] },
@@ -91,6 +95,26 @@ describe('router task role permissions boundary', () => {
         const ok = boundary.some((b) => list(b.Action).includes(a) && list<string>(b.Resource).some((p) => globRe(p).test(r)))
         expect(ok, `${st.Sid}: ${a} on ${r}`).toBe(true)
       }
+    }
+  })
+
+  it('a Mantle model in the base universe (catalogFile): CreateInference on the default project for it, inside the boundary; no runtime grant', () => {
+    const region = 'ap-southeast-1'
+    const catalog = structuredClone(loadCatalog(region)) as PriceCatalog
+    const astra = catalog.models.find((m) => m.modelId === 'global.openai.gpt-6-astra')!
+    catalog.models.push({ ...structuredClone(astra), modelId: 'openai.gpt-6-astra', endpointScope: 'in-region', service: 'mantle', pathPrefix: '/v1' })
+    const file = join(testTempDir('mantle-catalog'), 'catalog.json')
+    writeFileSync(file, JSON.stringify(catalog))
+    const { resources: res } = build(settingsFor(region, 'catalog', { catalogFile: file }))
+    const own = roleStatements(res, taskRoleId(res))
+    const mantle = own.filter((st) => JSON.stringify(st).includes('openai.gpt-6-astra') && !JSON.stringify(st).includes('global.openai.gpt-6-astra'))
+    expect(mantle).toEqual([{ Sid: 'RouterMantleInference', Effect: 'Allow', Action: 'bedrock-mantle:CreateInference',
+      Resource: `arn:aws:bedrock-mantle:${region}:${ACCOUNT}:project/default`, Condition: { StringEquals: { 'bedrock-mantle:Model': ['openai.gpt-6-astra'] } } }])
+    // Not a bedrock-runtime in-Region model (the runtime grants above come from global.openai.gpt-6-astra only).
+    expect(own.find((st) => st.Sid === 'RouterInRegionModels')).toBeUndefined()
+    const boundary = boundaryOf(res).statements
+    for (const st of own) for (const a of list<string>(st.Action)) for (const r of list<string>(st.Resource)) {
+      expect(boundary.some((b) => list(b.Action).includes(a) && list<string>(b.Resource).some((p) => globRe(p).test(r))), `${st.Sid}: ${a} on ${r}`).toBe(true)
     }
   })
 
@@ -248,6 +272,7 @@ describe('catalog-refresh (C2b)', () => {
     expect(roleStatements(res, roleId)).toEqual([
       { Sid: 'OwnLogs', Effect: 'Allow', Action: ['logs:CreateLogStream', 'logs:PutLogEvents'], Resource: expect.stringMatching(/^GETATT:CatalogRefreshLogs.*\.Arn:\*$/) },
       { Sid: 'Capture', Effect: 'Allow', Resource: '*', Action: ['pricing:GetProducts', 'bedrock:ListInferenceProfiles', 'bedrock:ListFoundationModels'] },
+      { Sid: 'CaptureMantle', Effect: 'Allow', Action: 'bedrock-mantle:ListModels', Resource: `arn:aws:bedrock-mantle:ap-southeast-1:${ACCOUNT}:project/default` },
       { Sid: 'CatalogWrite', Effect: 'Allow', Action: ['s3:GetObject', 's3:PutObject'], Resource: ['catalog/models.json', 'catalog/current.json',
         'catalog/versions/*', 'catalog/changes/*', 'catalog/snapshots/*', 'catalog/notices.json', 'catalog/deploy-inputs.json'].map(k) },
       { Sid: 'ConfigRead', Effect: 'Allow', Action: 's3:GetObject', Resource: [k('config/active.json'), k('config/baked.json')] },

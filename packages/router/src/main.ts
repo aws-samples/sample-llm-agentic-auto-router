@@ -59,6 +59,8 @@ async function boot(): Promise<void> {
       local, onError: stateErrorLogger(stdoutSink) })
     : local
   const signer = createSigV4Signer(config.region)
+  // The Mantle Bedrock service signs with its own name; same task-role credentials.
+  const mantleSigner = createSigV4Signer(config.region, undefined, 'bedrock-mantle')
   // Tier assessor (C4): the document's assessor block over ROUTER_ASSESSOR_* (default off), built from the packs
   // preloaded at boot; same signer (task role) and bedrock-runtime upstream. Config lines carry settings, packs, drift.
   // Registry providers (11-28): arn: and managed secrets through Secrets Manager (task role, the Region's VPC endpoint),
@@ -115,7 +117,7 @@ async function boot(): Promise<void> {
   // The secrets of the generation that serves first (baked, or the active document's providers section), bounded.
   const first = runtime.current().providers
   if (first) await providerSets.activate(first)
-  const { server, shutdown } = createRouter({ config, runtime, store, signer, ...(first ? { providers: first } : {}), sink, ...(identity ? { identity } : {}) })
+  const { server, shutdown } = createRouter({ config, runtime, store, signer, mantleSigner, ...(first ? { providers: first } : {}), sink, ...(identity ? { identity } : {}) })
   server.listen(config.port, config.bind, () => {
     const a = server.address()
     process.stdout.write(`${JSON.stringify({ ts: new Date().toISOString(), kind: 'boot', bind: config.bind,

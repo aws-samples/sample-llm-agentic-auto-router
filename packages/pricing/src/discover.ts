@@ -14,7 +14,7 @@
 //   retirement, no reoffer, no new models), and the result carries `listingIncomplete`. With `acceptIncomplete` (an
 //   admin override) the changes are applied as usual and the result carries `listingIncompleteAccepted` instead.
 import { isOffered, usageKey, type IdsSnapshot, type SnapshotFoundationModel, type SkuScheme } from './build.ts'
-import { TTLS } from './catalog.ts'
+import { serviceOf, TTLS } from './catalog.ts'
 import { splitSnapshot, type CatalogSnapshot } from './capture.ts'
 import { CatalogError } from './errors.ts'
 import { hasPriceSource, type MetaField, type ModelsFileV2, type StoredModel, validateModelsFile } from './meta.ts'
@@ -53,6 +53,11 @@ export interface DiscoverResult {
   listingIncomplete?: ListingIncomplete
   /** The listing looked incomplete and `acceptIncomplete` applied the availability changes anyway. */
   listingIncompleteAccepted?: ListingIncomplete
+  /**
+   * Mantle ids that are also bedrock-runtime ids (offered by runtime in the Region, or a runtime model in the file):
+   * refused, so one id always names one Bedrock service. Sorted; absent when there are none.
+   */
+  mantleClashes?: string[]
 }
 
 export interface DiscoverOptions {
@@ -76,7 +81,7 @@ export function discover(file: ModelsFileV2, snapshot: CatalogSnapshot, now: str
   const { ids } = splitSnapshot(snapshot)
   const fms = new Map(snapshot.foundationModels.map((f) => [f.modelId, f]))
   const changes: ModelChange[] = []
-  const known = new Set([...file.models.map((m) => m.modelId), ...(file.excluded ?? []).map((e) => e.modelId)])
+  const listed = new Set([...file.models.map((m) => m.modelId), ...(file.excluded ?? []).map((e) => e.modelId)])
   const isLegacy = (id: string) => fms.get(lineOf(id).baseId)?.lifecycle?.status === 'LEGACY'
   const suspicious = o.previous ? checkListing(file, splitSnapshot(o.previous).ids, ids, o.incompleteRatio ?? 0.2) : undefined
   const accepted = suspicious !== undefined && o.acceptIncomplete === true
@@ -89,7 +94,9 @@ export function discover(file: ModelsFileV2, snapshot: CatalogSnapshot, now: str
     let next = structuredClone(m)
     if (fm?.modelName !== undefined) next.displayName = fm.modelName
     if (fm?.lifecycle !== undefined) next.lifecycle = structuredClone(fm.lifecycle)
-    if (trustListing) {
+    // Without a Mantle listing (not taken, or failed), a Mantle model's availability is unknown: left as it is.
+    const known = m.service !== 'mantle' || ids.mantleModelIds !== undefined
+    if (trustListing && known) {
       if (offered) {
         delete next.missedRefreshes
         if (next.state === 'retired') {
@@ -125,7 +132,7 @@ export function discover(file: ModelsFileV2, snapshot: CatalogSnapshot, now: str
   })
 
   for (const id of trustListing ? discoveryCandidates(snapshot, defaults) : []) {
-    if (known.has(id) || isLegacy(id)) continue
+    if (listed.has(id) || isLegacy(id)) continue
     const t = templateFor(id, file, now, defaults)
     const m = applyApiFields(t.model, snapshot, fms.get(lineOf(id).baseId), t.rule, t.schemeHint)
     models.push(m)
@@ -135,11 +142,47 @@ export function discover(file: ModelsFileV2, snapshot: CatalogSnapshot, now: str
       ...(t.predecessor ? { predecessor: t.predecessor } : {}),
     })
   }
+  const mantle = mantleCandidates(snapshot, file, defaults)
+  for (const id of trustListing ? mantle.ids : []) {
+    if (listed.has(id)) continue
+    const t = templateFor(id, file, now, defaults, 'mantle')
+    const m = applyApiFields(t.model, snapshot, fms.get(lineOf(id).baseId), t.rule, t.schemeHint)
+    models.push(m)
+    changes.push({
+      kind: 'added', modelId: id, state: m.state, ...(m.stateReason ? { stateReason: m.stateReason } : {}),
+      fields: Object.entries(m.fieldSources).filter(([, src]) => src.startsWith('template:')).map(([f]) => f),
+      ...(t.predecessor ? { predecessor: t.predecessor } : {}),
+    })
+  }
   return {
     file: validateModelsFile({ ...file, models }), changes,
     ...(listingIncomplete ? { listingIncomplete } : {}),
     ...(accepted ? { listingIncompleteAccepted: suspicious } : {}),
+    ...(mantle.clashes.length ? { mantleClashes: mantle.clashes } : {}),
   }
+}
+
+/**
+ * Mantle ids discovery may add (sorted): the Mantle listing, providers of a family rule only (Mantle lists many
+ * third-party models). An id that is also a bedrock-runtime id (a profile or on-demand model, or a runtime model of the file) is
+ * refused and returned in `clashes`, so one id always names one Bedrock service.
+ */
+export function mantleCandidates(snapshot: CatalogSnapshot, file: Pick<ModelsFileV2, 'models'>, defaults: FamilyDefaults = familyDefaults()): { ids: string[]; clashes: string[] } {
+  const knownProviders = new Set(defaults.families.flatMap((f) => f.match.providers))
+  // Ids bedrock-runtime can be called with: profiles and on-demand foundation models (a profile-only foundation model id
+  // such as openai.gpt-6-astra is not one), and the file's runtime models.
+  const offered = new Set([...snapshot.inferenceProfileIds,
+    ...snapshot.foundationModels.filter((f) => f.inferenceTypesSupported.includes('ON_DEMAND')).map((f) => f.modelId)])
+  const runtime = new Set([...offered, ...file.models.filter((m) => serviceOf(m) === 'runtime').map((m) => m.modelId)])
+  const ids: string[] = []
+  const clashes: string[] = []
+  for (const id of [...new Set(snapshot.mantleModelIds ?? [])].sort()) {
+    if (runtime.has(id)) clashes.push(id)
+    else if (lineOf(id).scope === 'in-region' && knownProviders.has(lineOf(id).provider)) ids.push(id)
+  }
+  // A Mantle model of the file whose id bedrock-runtime now offers too: it stays a Mantle model, and is reported.
+  for (const m of file.models) if (m.service === 'mantle' && offered.has(m.modelId) && !clashes.includes(m.modelId)) clashes.push(m.modelId)
+  return { ids, clashes: clashes.sort() }
 }
 
 /**
@@ -259,10 +302,10 @@ function findSku(m: StoredModel, snapshot: CatalogSnapshot, fm: SnapshotFoundati
     const rows = snapshot.rows[name] ?? snapshot.fallback[name]?.rows
     if (!rows) continue
     for (const scheme of schemes) {
-      const pattern = scheme === 'mantle' ? rule.sku.prefixes?.[line.scope] : undefined
+      const pattern = scheme === 'mantle' ? rule.sku.prefixes?.[m.service === 'mantle' ? 'mantle' : line.scope] : undefined
       if (scheme === 'mantle' && !pattern) continue
       const sku = { name, scheme, ...(pattern ? { prefix: pattern.replaceAll('{baseId}', line.baseId) } : {}) }
-      const probe = { sku, endpointScope: m.endpointScope }
+      const probe = { sku, endpointScope: m.endpointScope, ...(m.service ? { service: m.service } : {}) }
       const input = usageKey(probe, 'input', false)
       const output = usageKey(probe, 'output', false)
       if (input && output && rows[input] !== undefined && rows[output] !== undefined) return sku

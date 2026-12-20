@@ -5,7 +5,7 @@
 > [!IMPORTANT]
 > **这是用于演示和学习的示例代码，不能直接用于生产。** 在自己的账号里部署之前，请对照自身要求评估它的安全性、成本以及 Bedrock / API Gateway 配额。部署产生的 AWS 费用由你承担。
 >
-> 只要 stack 处于部署状态，就有**固定成本，在 ap-southeast-1 约 USD 113/月**。即使 router 缩到 0 个任务也一样，这部分来自接口终端节点和内部 NLB。此外还有按任务、按请求和按 token 计的费用，其他区域价格不同。**测试结束后请销毁 stack**，见 [infra/README.md 的 “Cost and teardown”](../infra/README.md#cost-and-teardown)。
+> 只要 stack 处于部署状态，就有**固定成本，在 ap-southeast-1 约 USD 132/月**。即使 router 缩到 0 个任务也一样，这部分来自接口终端节点和内部 NLB。此外还有按任务、按请求和按 token 计的费用，其他区域价格不同。**测试结束后请销毁 stack**，见 [infra/README.md 的 “Cost and teardown”](../infra/README.md#cost-and-teardown)。
 
 > [!WARNING]
 > **每次部署（不管是 router 还是控制台）都要传完整的部署 context，并且先跑 `cdk diff`。** CDK 不会记住上一次部署用的 context。漏掉的参数会回到默认值，其中有些默认值会删掉或停掉东西：

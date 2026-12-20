@@ -527,7 +527,8 @@ export function laneModelIds(lane: Lane, dialect?: Dialect): string[] {
 export interface PolicyCheckCatalog {
   version: string
   region: string
-  models: ReadonlyArray<Pick<PriceCatalog['models'][number], 'modelId' | 'dialects'> & { cache: Pick<PriceCatalog['models'][number]['cache'], 'ttls'> }>
+  models: ReadonlyArray<Pick<PriceCatalog['models'][number], 'modelId' | 'dialects'> & Partial<Pick<PriceCatalog['models'][number], 'service'>>
+    & { cache: Pick<PriceCatalog['models'][number]['cache'], 'ttls'> }>
 }
 
 export function checkPolicyAgainstCatalog(policy: Policy, catalog: PolicyCheckCatalog): void {
@@ -538,17 +539,24 @@ export function checkPolicyAgainstCatalog(policy: Policy, catalog: PolicyCheckCa
     if (!m) issues.push(`${at}: model '${id}' not in catalog ${catalog.version} for region ${catalog.region} (not offered there, or not priced yet)`)
     else if (!m.dialects.includes(d)) issues.push(`${at}: model '${id}' does not support ${d}`)
   }
+  // A failover profile is the same model on another profile: never on the other Bedrock service (runtime vs mantle).
+  const service = (id: string): string => byId.get(id)?.service ?? 'runtime'
+  const sameService = (model: string, f: string, at: string): void => {
+    if (byId.has(model) && byId.has(f) && service(model) !== service(f)) {
+      issues.push(`${at}: '${f}' is on bedrock-${service(f)} and '${model}' on bedrock-${service(model)}: no failover between Bedrock services`)
+    }
+  }
   for (const [d, pool] of Object.entries(policy.pools) as Array<[Dialect, NonNullable<Policy['pools'][Dialect]>]>) {
     pool.models.forEach((e, i) => {
       check(e.model, d, `pools.${d}.models[${i}]`)
-      e.failover?.forEach((f, j) => check(f, d, `pools.${d}.models[${i}].failover[${j}]`))
+      e.failover?.forEach((f, j) => { check(f, d, `pools.${d}.models[${i}].failover[${j}]`); sameService(e.model, f, `pools.${d}.models[${i}].failover[${j}]`) })
     })
   }
   for (const [name, lane] of Object.entries(policy.lanes ?? {})) {
     for (const [d, list] of Object.entries(lane.models) as Array<[Dialect, LaneEntry[]]>) {
       list.forEach((e, i) => {
         check(e.model, d, `lanes.${name}.models.${d}[${i}]`)
-        e.failover?.forEach((f, j) => check(f, d, `lanes.${name}.models.${d}[${i}].failover[${j}]`))
+        e.failover?.forEach((f, j) => { check(f, d, `lanes.${name}.models.${d}[${i}].failover[${j}]`); sameService(e.model, f, `lanes.${name}.models.${d}[${i}].failover[${j}]`) })
       })
     }
   }

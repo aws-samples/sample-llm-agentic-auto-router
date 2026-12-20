@@ -1,7 +1,9 @@
 export type {
+  BedrockService,
   CacheTtl,
   CostBreakdown,
   Dialect,
+  MantlePathPrefix,
   ModelPrice,
   NormalizedUsage,
   PriceCatalog,
@@ -11,7 +13,10 @@ export type {
   TierPrice,
   UsdPerMTok,
 } from './types.ts'
-export { catalogRegions, findModel, loadCatalog, PRICED_SERVICE_TIERS, REFERENCE_CATALOG_REGION, SERVICE_TIERS, validateCatalog } from './catalog.ts'
+export {
+  BEDROCK_SERVICES, catalogRegions, findModel, loadCatalog, MANTLE_PATH_PREFIXES, PRICED_SERVICE_TIERS, REFERENCE_CATALOG_REGION, SERVICE_TIERS, serviceOf,
+  validateCatalog,
+} from './catalog.ts'
 export { costOf, defaultServiceTier, pricingTier, requestedServiceTier, tierPrice } from './cost.ts'
 export { CatalogError, PricingError, UsageNotFoundError } from './errors.ts'
 export { parseSse, type SseEvent } from './sse.ts'
@@ -47,7 +52,7 @@ export {
   type PriceListItem,
 } from './capture.ts'
 export {
-  addModel, applyApiFields, discover, discoveryCandidates,
+  addModel, applyApiFields, discover, discoveryCandidates, mantleCandidates,
   type DiscoverOptions, type DiscoverResult, type ListingIncomplete, type ModelChange, type ModelChangeKind,
 } from './discover.ts'
 export {

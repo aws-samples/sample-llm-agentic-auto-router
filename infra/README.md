@@ -25,7 +25,7 @@ client --Cognito access token in Authorization and x-api-key (scope <prefix>/inv
   -> VPC link -> internal NLB (SG with no ingress rules; PrivateLink inbound rules not enforced)
   -> ECS Fargate <prefix>-router (ARM64, private isolated subnets; SG: 8080 from the NLB SG only)
      verifies the x-api-key JWT in process (keys, block lists and caller list polled from the config bucket)
-  -> bedrock-runtime / ECR / Logs interface endpoints + S3 gateway endpoint (no IGW, no NAT)
+  -> bedrock-runtime / bedrock-mantle / ECR / Logs interface endpoints + S3 gateway endpoint (no IGW, no NAT)
   -> with -c providerEgressMode=firewall: registry hostnames on 443 via Network Firewall -> NAT -> IGW (see External provider egress)
   -> with -c providerEgressMode=nat-dns: 443 via NAT -> IGW; the VPC resolves only AWS names and the configured providers' hosts (DNS Firewall)
   -> with -c stateStore=dynamodb: table <prefix>-router-state through a DynamoDB gateway endpoint
@@ -82,7 +82,8 @@ With `-c stateStore=dynamodb` the stack has a second parameter, `DynamoDbPrefixL
   There are no wildcard model ARNs for global profiles.
   - **Responses also needs the default project.** The Bedrock User Guide (Responses API, "Using the Responses API on the bedrock-runtime endpoint" > Permissions) says creating a response authorizes `bedrock:InvokeModel` on the account's default project, in addition to the inference target. So the stack grants `bedrock:InvokeModel` on `arn:aws:bedrock:<region>:<account>:project/*`, limited with `bedrock:ModelArn` to the inference profiles of the allowed models that serve Responses (with the default universe, the Responses pool's models).
   - Stored-response management (`GetInvoke`/`CancelInvoke`/`DeleteInvoke`) is not granted.
-- **Endpoint policies.** The bedrock-runtime endpoint admits only the task role, for `bedrock:InvokeModel*`. The execute-api endpoint admits only the gateway role, for `execute-api:Invoke`. With `stateStore=dynamodb`, the DynamoDB gateway endpoint admits only the task role, for `dynamodb:GetItem`, `PutItem` and `UpdateItem` on the state table. With a `providersFile` that references Secrets Manager secrets, a secretsmanager interface endpoint admits only the task role, for `secretsmanager:GetSecretValue` on exactly those secrets.
+  - **Mantle models** (catalog entries with `service: "mantle"`, the Mantle Bedrock service at `bedrock-mantle.<region>.api.aws`): `bedrock-mantle:CreateInference` on the account's default project `arn:aws:bedrock-mantle:<region>:<account>:project/default`, limited with the `bedrock-mantle:Model` condition key to the allowed Mantle ids. The shipped universe has none, so the stack grants none; the catalog-grant Lambda adds the grant when an admin confirms a Mantle model, and catalog-refresh lists Mantle models with `bedrock-mantle:ListModels` on the same project. The permissions boundary allows `bedrock-mantle:CreateInference` on that project only.
+- **Endpoint policies.** The bedrock-runtime endpoint admits only the task role, for `bedrock:InvokeModel*`. The bedrock-mantle interface endpoint (private DNS `bedrock-mantle.<region>.api.aws`; check the Region offers `com.amazonaws.<region>.bedrock-mantle` with `aws ec2 describe-vpc-endpoint-services`) admits only the task role, for `bedrock-mantle:CreateInference`. The execute-api endpoint admits only the gateway role, for `execute-api:Invoke`. With `stateStore=dynamodb`, the DynamoDB gateway endpoint admits only the task role, for `dynamodb:GetItem`, `PutItem` and `UpdateItem` on the state table. With a `providersFile` that references Secrets Manager secrets, a secretsmanager interface endpoint admits only the task role, for `secretsmanager:GetSecretValue` on exactly those secrets.
 - **Default security group.** It is stripped of all rules (`restrictDefaultSecurityGroup`, a small CDK custom resource).
 - **Gateway role.** Only `execute-api:Invoke` on the router API stage, including model discovery through the router. It has no Bedrock invoke or connector-discovery grants.
 - **Task role permissions boundary** (`<prefix>-router-boundary`). Allows Bedrock invoke on the Region's inference profiles, foundation models and the default project, and reads of the config document, the identity objects and `catalog/current.json`, `catalog/universe.json`, `catalog/versions/*`. Nothing else, so no policy attached to the task role, CloudFormation-managed or dynamic, can exceed it. With `stateStore=dynamodb` the boundary and the role both gain one statement: the three item actions on the state table, with `aws:SourceVpce` equal to the stack's DynamoDB endpoint. With provider secrets they both gain `secretsmanager:GetSecretValue` on exactly the registry's secret ARNs, with `aws:SourceVpce` equal to the secretsmanager endpoint.
@@ -234,7 +235,7 @@ The router security group opens TCP 443 to `0.0.0.0/0`; other ports only to the 
 
 | Priority | Action | Domain list | Domains |
 |---|---|---|---|
-| 100 | ALLOW | `<prefix>-egress-aws` | `*.amazonaws.com`: every AWS name the VPC resolves (the interface endpoints' private DNS names, the S3 and DynamoDB gateway names, ECR's layer bucket, STS) |
+| 100 | ALLOW | `<prefix>-egress-aws` | `*.amazonaws.com`: every AWS name the VPC resolves (the interface endpoints' private DNS names, the S3 and DynamoDB gateway names, ECR's layer bucket, STS), and `bedrock-mantle.<region>.api.aws` (the Mantle endpoint's private DNS name, outside amazonaws.com) |
 | 200 | ALLOW | `<prefix>-egress-providers` | managed at runtime, not by CloudFormation: the exact hosts of the effective configuration's providers |
 | 300 | BLOCK (NXDOMAIN) | `<prefix>-egress-all` | `*` |
 
@@ -344,9 +345,9 @@ The interface endpoint, the private hosted zone association and any peering rout
 ## Cost and teardown
 
 - **Fixed cost while deployed,** even at `routerDesiredCount=0`. Estimate for ap-southeast-1 from the AWS Price List API (On-Demand, retrieved 2026-11-05, 730 hours/month); other Regions differ and prices change, so re-check with the [AWS Pricing Calculator](https://calculator.aws/) for your Region:
-  - 5 interface endpoints (bedrock-runtime, ecr.api, ecr.dkr, logs, execute-api) × 2 AZs at USD 0.013 per endpoint-AZ-hour: about USD 94.90/month;
+  - 6 interface endpoints (bedrock-runtime, bedrock-mantle, ecr.api, ecr.dkr, logs, execute-api) × 2 AZs at USD 0.013 per endpoint-AZ-hour: about USD 113.90/month;
   - the internal NLB at USD 0.0252/hour: about USD 18.40/month;
-  - total about USD 113/month, plus usage: endpoint data processing (USD 0.01/GB), NLB LCUs (USD 0.006/LCU-hour) and the VPC flow-log group, which is small. The S3 gateway endpoint is free, and so is the DynamoDB gateway endpoint of `stateStore=dynamodb`; its table is billed per request (see [Router state store](#router-state-store)).
+  - total about USD 132/month, plus usage: endpoint data processing (USD 0.01/GB), NLB LCUs (USD 0.006/LCU-hour) and the VPC flow-log group, which is small. The S3 gateway endpoint is free, and so is the DynamoDB gateway endpoint of `stateStore=dynamodb`; its table is billed per request (see [Router state store](#router-state-store)).
 - **Per task:** each Fargate router task (1 vCPU / 2 GB, ARM64) costs about USD 36/month in ap-southeast-1 (USD 0.04045 per vCPU-hour + USD 0.00442 per GB-hour, same Price List source).
 - **Per request:** API Gateway requests and streaming, AgentCore Gateway requests and its data processing to the customer VPC (USD 0.006/GB on the AgentCore pricing page), and Bedrock tokens. The managed private endpoint has no hourly charge in your account: its resource configuration lives in the AgentCore service account.
 - **Cognito.** Machine-to-machine token requests are billed per token issued. Service clients should cache the 60-minute access token rather than fetch one per call. Member sign-ins (`cli` app client) count as monthly active users.

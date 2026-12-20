@@ -9,7 +9,7 @@ console stack (`<prefix>-console`). The reference for every deploy input and res
 > security, cost and Bedrock / API Gateway quotas against your own requirements before you deploy it in your
 > account. You are responsible for the AWS costs it incurs.
 >
-> The stack has a **fixed cost of about USD 113/month in ap-southeast-1 while it is deployed**, even with the
+> The stack has a **fixed cost of about USD 132/month in ap-southeast-1 while it is deployed**, even with the
 > router scaled to 0 tasks (interface endpoints and the internal NLB), plus per-task, per-request and token
 > charges. Other Regions differ. **Destroy the stack when you finish testing.** See
 > [infra/README.md, "Cost and teardown"](../infra/README.md#cost-and-teardown).

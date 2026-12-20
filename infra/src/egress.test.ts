@@ -316,12 +316,12 @@ const dnsDecision = (rules: readonly DnsFirewallRule[], runtime: readonly string
 }
 
 describe('DNS Firewall rules of nat-dns (synth-level; verified against the DNS Firewall docs only, not deployed)', () => {
-  const rules = dnsFirewallRules()
+  const rules = dnsFirewallRules('ap-southeast-1')
   // What provider-dns-sync puts in the provider list: the configured providers' exact hosts (never the ceiling).
   const runtime = providerDnsHosts({ providers: { providers: [{ baseUrl: 'https://api.provider.example/v1' }, { baseUrl: 'https://eu.openai.azure.com' }] } }, undefined, ['*']).hosts
   it('AWS service names first, then the provider list (content at runtime), then BLOCK everything', () => {
     expect(rules).toEqual([
-      { list: 'aws', domains: ['*.amazonaws.com'], action: 'ALLOW', priority: 100 },
+      { list: 'aws', domains: ['*.amazonaws.com', 'bedrock-mantle.ap-southeast-1.api.aws'], action: 'ALLOW', priority: 100 },
       { list: 'providers', domains: 'runtime', action: 'ALLOW', priority: 200 },
       { list: 'all', domains: ['*'], action: 'BLOCK', priority: 300 },
     ])
@@ -329,11 +329,13 @@ describe('DNS Firewall rules of nat-dns (synth-level; verified against the DNS F
     expect(runtime).toEqual(['api.provider.example', 'eu.openai.azure.com'])
   })
   it('resolves exactly the configured provider hosts and AWS service names, even under a `*` ceiling', () => {
-    for (const q of ['api.provider.example', 'API.Provider.example.', 'eu.openai.azure.com', 'bedrock-runtime.ap-southeast-1.amazonaws.com', 'evil.amazonaws.com']) {
+    for (const q of ['api.provider.example', 'API.Provider.example.', 'eu.openai.azure.com', 'bedrock-runtime.ap-southeast-1.amazonaws.com', 'evil.amazonaws.com',
+      'bedrock-mantle.ap-southeast-1.api.aws']) {
       expect(dnsDecision(rules, runtime, q), q).toBe('ALLOW')
     }
     for (const q of ['provider.example', 'x.api.provider.example', 'api.provider.example.evil.io', 'openai.azure.com', 'us.openai.azure.com',
-      'amazonaws.com', 'amazonaws.com.evil.io', 'example.org', 'dns.google']) expect(dnsDecision(rules, runtime, q), q).toBe('BLOCK')
+      'amazonaws.com', 'amazonaws.com.evil.io', 'example.org', 'dns.google', 'api.aws', 'evil.api.aws', 'bedrock-mantle.us-west-2.api.aws',
+      'bedrock-mantle.ap-southeast-1.api.aws.evil.io']) expect(dnsDecision(rules, runtime, q), q).toBe('BLOCK')
     // An empty configuration: AWS names only.
     expect(dnsDecision(rules, ['none.provider-dns.invalid'], 'api.provider.example')).toBe('BLOCK')
     expect(dnsDecision(rules, ['none.provider-dns.invalid'], 'logs.ap-southeast-1.amazonaws.com')).toBe('ALLOW')
@@ -380,7 +382,7 @@ describe('router stack: providerEgressMode=nat-dns', () => {
   it('DNS Firewall: three domain lists, the rules in priority order, associated with the router VPC, fail-closed default', () => {
     const lists = Object.fromEntries(ofType(r, 'AWS::Route53Resolver::FirewallDomainList').map(([id, x]) => [id, x.Properties]))
     expect(Object.values(lists).map((x) => [x?.Name, x?.Domains]).sort()).toEqual([
-      ['llmar-egress-all', ['*']], ['llmar-egress-aws', ['*.amazonaws.com']], ['llmar-egress-providers', undefined]])
+      ['llmar-egress-all', ['*']], ['llmar-egress-aws', ['*.amazonaws.com', 'bedrock-mantle.ap-southeast-1.api.aws']], ['llmar-egress-providers', undefined]])
     // CloudFormation never manages the provider list's content: no Domains, no DomainFileUrl, so a deploy keeps it.
     const providerList = Object.values(lists).find((x) => x?.Name === 'llmar-egress-providers')
     expect(providerList).toEqual({ Name: 'llmar-egress-providers' })
@@ -410,7 +412,7 @@ describe('router stack: providerEgressMode=nat-dns', () => {
     for (const other of [fw, priv, build({}, null).resources]) expect(Object.values(other).filter((x) => x.Type.startsWith('AWS::Route53Resolver::'))).toEqual([])
   })
   it('every VPC endpoint\'s names and the router\'s own AWS calls stay resolvable; anything else is NXDOMAIN', () => {
-    const rules = dnsFirewallRules()
+    const rules = dnsFirewallRules('ap-southeast-1')
     // The deploy-time sync with no console activation: the baked registry's hosts (here the providersFile's).
     const runtime = providerDnsHosts(undefined, { providers: { providers: REGISTRY.providers } }, two.models.boundary.hosts).hosts
     expect(runtime).toEqual(['api.provider.example', 'inference.other.example'])
@@ -419,8 +421,10 @@ describe('router stack: providerEgressMode=nat-dns', () => {
       const sn = x.Properties?.ServiceName
       return typeof sn === 'string' ? sn : (sn['Fn::Join'][1] as unknown[]).map((p) => (typeof p === 'string' ? p : region)).join('')
     })
-    expect(services.sort()).toEqual(['bedrock-runtime', 'ecr.api', 'ecr.dkr', 'execute-api', 'logs', 's3', 'secretsmanager'].map((x) => `com.amazonaws.${region}.${x}`))
+    expect(services.sort()).toEqual(['bedrock-mantle', 'bedrock-runtime', 'ecr.api', 'ecr.dkr', 'execute-api', 'logs', 's3', 'secretsmanager'].map((x) => `com.amazonaws.${region}.${x}`))
     const names = services.flatMap((sn) => {
+      // bedrock-mantle's private DNS name is under api.aws, not amazonaws.com (describe-vpc-endpoint-services PrivateDnsName).
+      if (sn.endsWith('.bedrock-mantle')) return [`bedrock-mantle.${region}.api.aws`, `vpce-0123456789abcdef0-abcdefgh.bedrock-mantle.${region}.vpce.amazonaws.com`]
       const svc = sn.replace(`com.amazonaws.${region}.`, '').split('.').reverse().join('.')
       // The service name, a name under it (ECR registries, S3 buckets incl. ECR's layer bucket) and its VPC endpoint name.
       return [`${svc}.${region}.amazonaws.com`, `prod-${region}-starport-layer-bucket.${svc}.${region}.amazonaws.com`, `vpce-0123456789abcdef0-abcdefgh.${svc}.${region}.vpce.amazonaws.com`]

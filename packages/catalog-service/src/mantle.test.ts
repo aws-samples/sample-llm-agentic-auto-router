@@ -1,0 +1,82 @@
+// Mantle in catalog-service (task 12-20 multi-account-mantle, PR 2): the signed GET /v1/models listing, and the grant
+// sync of a confirmed Mantle model (bedrock-mantle:CreateInference on the default project, by model).
+import { createServer, type IncomingMessage } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { catalogKeys, loadCatalog, publishPointer, seedModelsFile, shippedModelsFile, type PriceCatalog } from '@auto-router/pricing'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { listMantleModels, mantleEndpoint } from './capture-sdk.ts'
+import { configFromEnv } from './grant-handler.ts'
+import { desiredModels, syncFromStore } from './grant-sync.ts'
+import { FakeIam, MemoryStore, stepClock } from './test-helpers.ts'
+
+const ACCT = '1'.repeat(12)
+const REGION = 'us-west-2'
+const NOW = '2026-12-20T03:00:00.000Z'
+const creds = async () => ({ accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'secret', sessionToken: 'token' })
+
+describe('listMantleModels (fake Mantle on 127.0.0.1)', () => {
+  let seen: IncomingMessage | undefined
+  let reply: { status: number; body: string } = { status: 200, body: '' }
+  const server = createServer((req, res) => { seen = req; res.writeHead(reply.status, { 'content-type': 'application/json' }); res.end(reply.body) })
+  let endpoint: URL
+  beforeAll(async () => {
+    await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
+    endpoint = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)
+  })
+  afterAll(() => new Promise<void>((ok) => server.close(() => ok())))
+
+  it('signs GET /v1/models with the bedrock-mantle signing name and keeps the available ids', async () => {
+    reply = { status: 200, body: JSON.stringify({ data: [
+      { id: 'openai.gpt-6-astra', object: 'model', status: 'available' }, { id: 'openai.gpt-x', status: 'deprecated' }, { id: 'zai.glm-5' }, { nope: 1 },
+    ] }) }
+    expect(await listMantleModels(REGION, { endpoint, credentials: creds })).toEqual(['openai.gpt-6-astra', 'zai.glm-5'])
+    expect(seen?.method).toBe('GET')
+    expect(seen?.url).toBe('/v1/models')
+    expect(String(seen?.headers.authorization)).toMatch(/Credential=AKIDEXAMPLE\/\d{8}\/us-west-2\/bedrock-mantle\/aws4_request/)
+    expect(seen?.headers['x-amz-security-token']).toBe('token')
+  })
+
+  it('throws on a non-200 or a body without data (the capture then records no listing)', async () => {
+    reply = { status: 403, body: '{"error":{"message":"secret detail"}}' }
+    await expect(listMantleModels(REGION, { endpoint, credentials: creds })).rejects.toThrow(/^bedrock-mantle ListModels: HTTP 403$/)
+    reply = { status: 200, body: '{}' }
+    await expect(listMantleModels(REGION, { endpoint, credentials: creds })).rejects.toThrow('no data array')
+  })
+
+  it('the public endpoint of the Region', () => {
+    expect(mantleEndpoint('us-west-2').href).toBe('https://bedrock-mantle.us-west-2.api.aws/')
+  })
+})
+
+describe('grant sync of a Mantle model', () => {
+  function setup() {
+    const store = new MemoryStore()
+    const iam = new FakeIam(ACCT)
+    const file = seedModelsFile(shippedModelsFile(), NOW)
+    const catalog = structuredClone(loadCatalog(REGION)) as PriceCatalog
+    catalog.version = '2026-12-20.1'
+    const from = file.models.find((m) => m.modelId === 'global.openai.gpt-6-astra')!
+    file.models.push({ ...structuredClone(from), modelId: 'openai.gpt-6-astra', endpointScope: 'in-region', service: 'mantle', pathPrefix: '/v1', state: 'confirmed' })
+    catalog.models.push({ ...structuredClone(catalog.models.find((m) => m.modelId === 'global.openai.gpt-6-astra')!), modelId: 'openai.gpt-6-astra',
+      endpointScope: 'in-region', service: 'mantle', pathPrefix: '/v1' })
+    store.setJson(catalogKeys.models, file)
+    store.setJson(catalogKeys.version('2026-12-20.1'), catalog)
+    store.setJson(catalogKeys.current, publishPointer(undefined, '2026-12-20.1', NOW))
+    const env = { PREFIX: 'llmar', ROLE_NAME: 'llmar-router-task', REGION, ACCOUNT_ID: ACCT, BASE_UNIVERSE: 'global.openai.gpt-6-astra', PROPAGATION_DELAY_MS: '0' }
+    return { store, iam, file, catalog, deps: configFromEnv(env, iam, store, async () => {}, stepClock()) }
+  }
+
+  it('desiredModels carries the service; the written policy grants CreateInference on the default project for that model only', async () => {
+    const { store, iam, file, catalog, deps } = setup()
+    const want = desiredModels(file, catalog, new Set(['global.openai.gpt-6-astra']), new Set(shippedModelsFile().models.map((m) => m.modelId)))
+    expect(want.models).toEqual([{ id: 'openai.gpt-6-astra', endpointScope: 'in-region', dialects: ['openai-chat', 'openai-responses'], service: 'mantle' }])
+    const r = await syncFromStore({ ...deps, unconfirmDelayMs: 0 })
+    expect(r).toMatchObject({ outcome: 'synced', granted: ['openai.gpt-6-astra'] })
+    const docs = [...iam.policies.values()].map((p) => JSON.parse(p.versions.find((v) => v.isDefault)!.doc))
+    const statements = docs.flatMap((d) => d.Statement)
+    expect(statements).toEqual([{ Sid: 'DynMantleInference', Effect: 'Allow', Action: ['bedrock-mantle:CreateInference'],
+      Resource: [`arn:aws:bedrock-mantle:${REGION}:${ACCT}:project/default`], Condition: { StringEquals: { 'bedrock-mantle:Model': ['openai.gpt-6-astra'] } } }])
+    expect(store.json(catalogKeys.universe).models).toEqual([expect.objectContaining({ modelId: 'openai.gpt-6-astra',
+      arns: [`arn:aws:bedrock-mantle:${REGION}:${ACCT}:project/default`] })])
+  })
+})

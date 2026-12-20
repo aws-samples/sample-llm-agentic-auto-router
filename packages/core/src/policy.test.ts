@@ -152,6 +152,21 @@ describe('validatePolicy (scenario 21)', () => {
     expect(() => checkPolicyAgainstCatalog(testPolicy(), fixtureCatalog)).not.toThrow()
   })
 
+  it('checkPolicyAgainstCatalog: a failover profile on the other Bedrock service is refused', () => {
+    const mantle = { ...structuredClone(fixtureCatalog.models.find((m) => m.modelId === OPUS)!), modelId: 'anthropic.claude-opus-5-5',
+      endpointScope: 'in-region' as const, service: 'mantle' as const, pathPrefix: '/v1' as const }
+    const catalog = { ...fixtureCatalog, models: [...fixtureCatalog.models, mantle] }
+    const policy = testPolicy({ pools: { 'anthropic-messages': { defaultTier: 'standard', models: [{ model: OPUS, failover: ['anthropic.claude-opus-5-5'] }, { model: SONNET }] } } })
+    let err: unknown
+    try { checkPolicyAgainstCatalog(policy, catalog) } catch (e) { err = e }
+    expect((err as PolicyError).issues).toEqual([
+      "pools.anthropic-messages.models[0].failover[0]: 'anthropic.claude-opus-5-5' is on bedrock-mantle and 'global.anthropic.claude-opus-5-5' on bedrock-runtime: no failover between Bedrock services",
+    ])
+    // A Mantle model may sit in a pool next to runtime models (it is another model, not a profile).
+    const both = testPolicy({ pools: { 'anthropic-messages': { defaultTier: 'standard', models: [{ model: 'anthropic.claude-opus-5-5' }, { model: SONNET }] } } })
+    expect(() => checkPolicyAgainstCatalog(both, catalog)).not.toThrow()
+  })
+
   it('createEngine cross-checks pool, failover and observe-default models against the catalog', () => {
     const store = new InMemoryStateStore()
     const bad = validatePolicy({

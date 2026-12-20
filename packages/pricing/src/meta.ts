@@ -2,7 +2,7 @@
 // v1 is the shipped data/models.json (curated, no states). v2 adds per model a state, the source of every metadata
 // field, the Bedrock display name and lifecycle, and timestamps. Pure: no I/O, no clock unless a default `now`.
 import { modelCardEntry, type ModelLifecycle, type ModelMeta, type ModelsFile, type SkuScheme } from './build.ts'
-import { CACHE_MODES, checkPrice, checkTierPrices, DIALECTS, FAMILIES, isObject, modelPriceProblems, SCOPES, SERVICE_TIERS, TIERS, TTLS } from './catalog.ts'
+import { CACHE_MODES, checkPrice, checkTierPrices, DIALECTS, FAMILIES, isObject, modelPriceProblems, SCOPES, SERVICE_TIERS, serviceProblems, TIERS, TTLS } from './catalog.ts'
 import { CatalogError } from './errors.ts'
 import { SHIPPED_MODELS } from './meta.data.ts'
 import { lineOf } from './templates.ts'
@@ -99,6 +99,8 @@ export function toModelMeta(m: StoredModel): ModelMeta {
   if (m.sku !== undefined) out.sku = { ...m.sku }
   if (m.modelCardPrice !== undefined) out.modelCardPrice = structuredClone(m.modelCardPrice)
   if (m.serviceTier !== undefined) out.serviceTier = m.serviceTier
+  if (m.service !== undefined) out.service = m.service
+  if (m.pathPrefix !== undefined) out.pathPrefix = m.pathPrefix
   return out
 }
 
@@ -299,6 +301,7 @@ function checkMeta(m: Record<string, any>, at: string, errors: string[]): void {
     }
   }
   if (m.serviceTier !== undefined && !SERVICE_TIERS.includes(m.serviceTier)) errors.push(`${p}serviceTier: invalid '${String(m.serviceTier)}' (${SERVICE_TIERS.join('|')})`)
+  errors.push(...serviceProblems(m, p))
 }
 
 /** Value of a tracked field (undefined when absent). */

@@ -1,7 +1,8 @@
 // @auto-router/catalog-service: the router stack's catalog Lambdas (catalog-grant now; catalog-refresh in C2b) and
 // the Bedrock statement builders that infra's CloudFormation grants share with them.
 export {
-  baseModelId, boundaryBedrockStatements, INVOKE_ACTIONS, invokeStatements, PROJECT_ACTIONS, responsesProjectStatement,
+  baseModelId, boundaryBedrockStatements, INVOKE_ACTIONS, invokeStatements, MANTLE_ACTIONS, mantleIds, mantleProjectArn, mantleStatement, PROJECT_ACTIONS,
+  responsesProjectStatement,
   type BoundaryStatement, type InvokeStatement, type ScopeCatalog, type ScopeEntry,
 } from './statements.ts'
 export { assertGrantModel, GrantInputError, grantModelIssues, MODEL_ID, parseGrantInput, type GrantModel } from './grant-input.ts'
