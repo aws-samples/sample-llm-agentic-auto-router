@@ -2,7 +2,7 @@
 // Never logs bodies, prompts, raw session ids or header values outside LOGGED_HEADERS.
 import { createHash } from 'node:crypto'
 import type { AssessmentStatus, Decision, RecordResult, RequestSummary, SideCall, Tier } from '@auto-router/core'
-import { costOf, findModel, tierPrice, type CostBreakdown, type Dialect, type NormalizedUsage, type PriceCatalog } from '@auto-router/pricing'
+import { costOf, findModel, priceIn, tierPrice, type CostBreakdown, type Dialect, type NormalizedUsage, type PriceCatalog } from '@auto-router/pricing'
 import type { IdentityStatus, Principal } from './identity.ts'
 
 export const LOGGED_HEADERS = ['anthropic-version', 'anthropic-beta', 'openai-beta', 'content-type'] as const
@@ -249,10 +249,11 @@ export function loggedHeaders(h: Record<string, string | string[] | undefined>):
   return out
 }
 
-export function costFor(catalog: PriceCatalog, model: string, usage: NormalizedUsage | undefined, serviceTier?: string): CostBreakdown | undefined {
+/** The call's cost; `region`: the serving Account's Region (a Mantle model is priced there when the catalog has it). */
+export function costFor(catalog: PriceCatalog, model: string, usage: NormalizedUsage | undefined, serviceTier?: string, region?: string): CostBreakdown | undefined {
   const m = usage ? findModel(catalog, model) : undefined
   if (!m || !usage) return undefined
-  try { return costOf(usage, m, serviceTier) } catch { return undefined }
+  try { return costOf(usage, priceIn(m, region), serviceTier) } catch { return undefined }
 }
 
 /**

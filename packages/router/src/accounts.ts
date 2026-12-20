@@ -7,7 +7,8 @@
 // - PR 3 picks the first Account that serves the model (the Home account first); weighted, sticky selection with
 //   cooldowns is PR 4. Logs and errors carry the Account code and error codes only: never account ids, ARNs or the
 //   ExternalId.
-import { HOME_ACCOUNT_CODE, homeWeightOf, modelRegions, type AccountsSection, type BedrockAccount, type ModelPrice } from '@auto-router/pricing'
+import { createHash } from 'node:crypto'
+import { accountServes, HOME_ACCOUNT_CODE, homeWeightOf, modelRegions, type AccountsSection, type BedrockAccount, type ModelPrice } from '@auto-router/pricing'
 import { createSigV4Signer, forward, type Signer } from './forward.ts'
 
 export type BedrockSigningName = 'bedrock' | 'bedrock-mantle'
@@ -19,6 +20,11 @@ export const ROLE_SESSION_SECONDS = 3600
 /** Refresh assumed credentials this long before they expire (requests in flight keep their signature). */
 export const REFRESH_MARGIN_MS = 5 * 60_000
 const STS_TIMEOUT_MS = 5000
+/**
+ * A failed AssumeRole is remembered this long (plus up to the same again, jittered) per Account: callers get the same
+ * error without a new STS call, so a wrong ExternalId or a deleted role does not cost every request an STS round trip.
+ */
+export const FAILURE_CACHE_MS = 30_000
 
 /** An AssumeRole failure: an STS error code (from the response) or a network code. Never the message. */
 export class AccountCredentialsError extends Error {
@@ -32,10 +38,13 @@ const xmlField = (xml: string, tag: string): string | undefined => new RegExp(`<
  * Credentials of `account`'s role through STS AssumeRole (Query API, POST to `stsUrl`, signed by `stsSigner` with the
  * task role), cached until REFRESH_MARGIN_MS before they expire. Concurrent callers share one call.
  */
-export function assumeRoleCredentials(account: Pick<BedrockAccount, 'code' | 'roleArn' | 'externalId'>, o: { stsUrl: URL; stsSigner: Signer; fetchImpl?: typeof fetch; now?: () => number }): CredentialProvider {
+export function assumeRoleCredentials(account: Pick<BedrockAccount, 'code' | 'roleArn' | 'externalId'>,
+  o: { stsUrl: URL; stsSigner: Signer; fetchImpl?: typeof fetch; now?: () => number; random?: () => number }): CredentialProvider {
   const now = o.now ?? Date.now
+  const random = o.random ?? Math.random
   let cached: AwsCredentials | undefined
   let inflight: Promise<AwsCredentials> | undefined
+  let failed: { error: AccountCredentialsError; untilMs: number } | undefined
   const fetchOnce = async (): Promise<AwsCredentials> => {
     const body = new URLSearchParams({
       Action: 'AssumeRole', Version: '2011-06-15', RoleArn: account.roleArn ?? '', RoleSessionName: `llmar-${account.code}`.slice(0, 64),
@@ -60,7 +69,12 @@ export function assumeRoleCredentials(account: Pick<BedrockAccount, 'code' | 'ro
   }
   return async () => {
     if (cached?.expiration && cached.expiration.getTime() - REFRESH_MARGIN_MS > now()) return cached
-    inflight ??= fetchOnce().then((c) => { cached = c; return c }).finally(() => { inflight = undefined })
+    if (failed && failed.untilMs > now()) throw failed.error
+    inflight ??= fetchOnce().then((c) => { cached = c; failed = undefined; return c }, (e: unknown) => {
+      const error = e instanceof AccountCredentialsError ? e : new AccountCredentialsError('sts-error')
+      failed = { error, untilMs: now() + FAILURE_CACHE_MS + Math.floor(random() * FAILURE_CACHE_MS) }
+      throw error
+    }).finally(() => { inflight = undefined })
     return inflight
   }
 }
@@ -74,10 +88,12 @@ export interface AccountChoice { code: string; region: string; account?: Bedrock
  * a Home account at weight 0 that offers the model still serves it (`fallback`), so a weight of 0 never takes a model
  * offline. Undefined: no Account can serve the model (e.g. a Mantle model of another Region without an Account there).
  */
-export function pickAccount(model: string, entry: Pick<ModelPrice, 'service' | 'regions'> | undefined, section: AccountsSection | undefined, deployRegion: string): AccountChoice | undefined {
-  const homeServes = entry !== undefined && modelRegions(entry, deployRegion).includes(deployRegion)
+export function pickAccount(model: string, entry: ModelPrice | undefined, section: AccountsSection | undefined, deployRegion: string): AccountChoice | undefined {
+  // A model without a catalog entry (e.g. a hard-locked lineage's model that left the catalog) is a bedrock-runtime id:
+  // the Home account serves it, as before Accounts.
+  const homeServes = entry === undefined || modelRegions(entry, deployRegion).includes(deployRegion)
   if (homeServes && homeWeightOf(section) > 0) return { code: HOME_ACCOUNT_CODE, region: deployRegion }
-  const a = (section?.accounts ?? []).find((x) => x.enabled && x.weight > 0 && x.models.includes(model))
+  const a = (section?.accounts ?? []).find((x) => x.enabled && x.weight > 0 && accountServes(x, model, entry, deployRegion))
   if (a) return { code: a.code, region: a.region, account: a }
   return homeServes ? { code: HOME_ACCOUNT_CODE, region: deployRegion, fallback: true } : undefined
 }
@@ -95,7 +111,15 @@ export interface AccountSignerOptions {
 }
 
 /** Signers per Account and signing name: the task role's for the Home AWS account, assumed credentials otherwise. */
-export interface AccountSigners { signerFor(choice: AccountChoice, service: BedrockSigningName): Signer }
+export interface AccountSigners {
+  signerFor(choice: AccountChoice, service: BedrockSigningName): Signer
+  /** Drops the signers and credential caches of Accounts no longer in the active document (or edited since). */
+  retain?(accounts: readonly BedrockAccount[]): void
+}
+
+/** The cache key of an Account's credentials: a hash of what changes them (never the ExternalId itself in a key). */
+const credentialKey = (a: Pick<BedrockAccount, 'code' | 'roleArn' | 'externalId'>): string =>
+  createHash('sha256').update(`${a.code}\u0000${a.roleArn ?? ''}\u0000${a.externalId ?? ''}`).digest('base64url')
 
 export function createAccountSigners(o: AccountSignerOptions): AccountSigners {
   const signers = new Map<string, Signer>()
@@ -105,13 +129,13 @@ export function createAccountSigners(o: AccountSignerOptions): AccountSigners {
     signerFor(choice, service) {
       const a = choice.account
       const own = a === undefined || a.accountId === o.homeAccountId
-      // Keyed by everything that changes the credentials, so an edited role or ExternalId gets a fresh cache.
-      const key = own ? `own|${choice.region}|${service}` : `${a.code}|${a.roleArn}|${a.externalId}|${choice.region}|${service}`
+      // Keyed by a hash of everything that changes the credentials, so an edited role or ExternalId gets a fresh cache.
+      const ck = own ? 'own' : credentialKey(a)
+      const key = `${ck}|${choice.region}|${service}`
       let s = signers.get(key)
       if (!s) {
         let c: CredentialProvider | undefined = o.credentials
         if (!own) {
-          const ck = `${a.code}|${a.roleArn}|${a.externalId}`
           c = creds.get(ck)
           if (!c) { c = assumeRoleCredentials(a, { stsUrl: o.stsUrl, stsSigner, ...(o.fetchImpl ? { fetchImpl: o.fetchImpl } : {}), ...(o.now ? { now: o.now } : {}) }); creds.set(ck, c) }
         }
@@ -119,6 +143,11 @@ export function createAccountSigners(o: AccountSignerOptions): AccountSigners {
         signers.set(key, s)
       }
       return s
+    },
+    retain(accounts) {
+      const keep = new Set(['own', ...accounts.filter((a) => a.accountId !== o.homeAccountId).map(credentialKey)])
+      for (const k of creds.keys()) if (!keep.has(k)) creds.delete(k)
+      for (const k of signers.keys()) if (!keep.has(k.split('|', 1)[0] as string)) signers.delete(k)
     },
   }
 }

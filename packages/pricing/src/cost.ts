@@ -43,6 +43,17 @@ export function tierPrice(price: ModelPrice, tier?: string): { price: UsdPerMTok
  * price; if that is missing too, PricingError is thrown. A service tier without a price is priced at the base price
  * and the breakdown carries `tierUnpriced`.
  */
+/**
+ * The entry as priced in `region`: its regionPrices for that Region (a Mantle model served by an Account there), else
+ * the entry itself.
+ */
+export function priceIn(price: ModelPrice, region: string | undefined): ModelPrice {
+  const r = region !== undefined ? price.regionPrices?.[region] : undefined
+  if (!r) return price
+  const { longContext: _l, tierPrices: _t, regionPrices: _r, ...rest } = price
+  return { ...rest, price: r.price, ...(r.longContext ? { longContext: r.longContext } : {}), ...(r.tierPrices ? { tierPrices: r.tierPrices } : {}), priceSource: r.priceSource }
+}
+
 export function costOf(usage: NormalizedUsage, price: ModelPrice, tier?: string): CostBreakdown {
   const tp = tierPrice(price, tier)
   const long = price.longContext !== undefined && tp.longContext !== undefined && usage.promptTokens > price.longContext.aboveTokens

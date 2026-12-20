@@ -401,9 +401,16 @@ function assessorDeploy(str: (k: string) => string | undefined, issues: string[]
   return out
 }
 
-/** The router VPC's CIDR and its router (isolated) subnets', as the router stack allocates them (stack.test.ts checks). */
+/**
+ * The router VPC's CIDR, and its router (isolated) subnets' as the router stack allocates them: the first two /26 of
+ * the /24 (one per AZ). Derived, so the remote stacks' SG and routes always follow the router VPC (stack.test.ts checks).
+ */
 export const ROUTER_VPC_CIDR = '10.90.0.0/24'
-export const ROUTER_SUBNET_CIDRS = ['10.90.0.0/26', '10.90.0.64/26'] as const
+export const ROUTER_SUBNET_MASK = 26
+export const ROUTER_SUBNET_CIDRS: readonly string[] = (() => {
+  const [a, b, c] = ROUTER_VPC_CIDR.split('/')[0]!.split('.')
+  return [0, 1].map((i) => `${a}.${b}.${c}.${i * 2 ** (32 - ROUTER_SUBNET_MASK)}/${ROUTER_SUBNET_MASK}`)
+})()
 
 /** -c accountIds / accountOrgIds / accountRolePrefix / accountRegions / accountRegionCidrs (ADR 0007). */
 function accountsDeploy(str: (k: string) => string | undefined, prefix: string, region: string, issues: string[]): Settings['accounts'] {
@@ -431,3 +438,5 @@ function accountsDeploy(str: (k: string) => string | undefined, prefix: string, 
 
 /** SSM parameter (router stack, with -c accountRegions): the router subnets' route table ids, comma-separated, for the link stacks. */
 export const routerRouteTablesParam = (prefix: string): string => `/${prefix}/router/route-tables`
+/** SSM parameter (router stack, with -c accountRegions): the router VPC id, for the link stacks' DNS Firewall association. */
+export const routerVpcIdParam = (prefix: string): string => `/${prefix}/router/vpc-id`

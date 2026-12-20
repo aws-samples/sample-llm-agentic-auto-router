@@ -150,6 +150,18 @@ function checkModelPrice(value: unknown, at: string, errors: string[]): void {
     }
   }
   if (m.tierPrices !== undefined) checkTierPrices(m.tierPrices, `${at}.tierPrices`, errors, cache.mode !== 'none' && Array.isArray(cache.ttls) ? cache.ttls : [], m.longContext !== undefined)
+  if (m.regionPrices !== undefined) {
+    if (!isObject(m.regionPrices) || (m.service ?? 'runtime') !== 'mantle') { errors.push(`${at}.regionPrices: Mantle models only, an object of Region to prices`); return }
+    for (const [r, rp] of Object.entries(m.regionPrices)) {
+      const ra = `${at}.regionPrices.${r.slice(0, 40)}`
+      if (!(m.regions ?? []).includes(r)) errors.push(`${ra}: not one of regions`)
+      if (!isObject(rp) || typeof rp.priceSource !== 'string') { errors.push(`${ra}: { price, longContext?, tierPrices?, priceSource } required`); continue }
+      checkPrice(rp.price, `${ra}.price`, errors)
+      if ((rp.longContext !== undefined) !== (m.longContext !== undefined)) errors.push(`${ra}.longContext: required exactly when the entry has one`)
+      else if (rp.longContext !== undefined) checkPrice(rp.longContext.price, `${ra}.longContext.price`, errors)
+      if (rp.tierPrices !== undefined) checkTierPrices(rp.tierPrices, `${ra}.tierPrices`, errors, cache.mode !== 'none' && Array.isArray(cache.ttls) ? cache.ttls : [], m.longContext !== undefined)
+    }
+  }
 }
 
 /**

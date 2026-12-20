@@ -72,6 +72,11 @@ export interface DiscoverOptions {
   incompleteRatio?: number
   /** Admin override ("refresh and accept removals"): apply availability changes even when the listing looks incomplete. */
   acceptIncomplete?: boolean
+  /**
+   * The Account Regions the deployment lists Mantle in (-c accountRegions). Given: a Mantle model's other Regions are
+   * kept to these (a Region dropped from the deployment drops out of every model's `regions`). Absent: not checked.
+   */
+  mantleRegions?: readonly string[]
 }
 
 const LOCKED = new Set(['admin', 'shipped'])
@@ -99,27 +104,33 @@ export function discover(file: ModelsFileV2, snapshot: CatalogSnapshot, now: str
   // The Regions with a known Mantle listing in this snapshot (deploy Region and Accounts' Regions).
   const listedRegions = [...(ids.mantleModelIds !== undefined ? [ids.region] : []), ...Object.keys(ids.mantleRegionModelIds ?? {})]
   /** A Mantle model's Regions after this listing: listed ones, plus its old ones whose listing is unknown. */
+  const configured = o.mantleRegions ? new Set([ids.region, ...o.mantleRegions]) : undefined
+  const dropsRegion = (m: StoredModel) => configured !== undefined && mantleRegionsOf(m, ids.region).some((r) => !configured.has(r))
   const mantleRegionsNow = (m: StoredModel): string[] => {
     const old = mantleRegionsOf(m, ids.region)
-    return [...new Set([...old, ...listedRegions])].filter((r) => { const l = mantleListing(ids, r); return l === undefined ? old.includes(r) : l.includes(m.modelId) }).sort()
+    return [...new Set([...old, ...listedRegions])].filter((r) => (configured === undefined || configured.has(r))
+      && (() => { const l = mantleListing(ids, r); return l === undefined ? old.includes(r) : l.includes(m.modelId) })()).sort()
   }
 
   const models = file.models.map((m): StoredModel => {
     const fm = fms.get(lineOf(m.modelId).baseId)
-    const offered = isOffered(m, ids)
     let next = structuredClone(m)
     if (fm?.modelName !== undefined) next.displayName = fm.modelName
     if (fm?.lifecycle !== undefined) next.lifecycle = structuredClone(fm.lifecycle)
     // Without a trusted Mantle listing (not taken, failed, or much shorter than the last one) in one of its Regions, a
     // Mantle model's availability is unknown: left as it is. With one, its Regions follow the listings.
-    const mantleKnown = m.service === 'mantle' && mantleRegionsOf(m, ids.region).some((r) => mantleListing(ids, r) !== undefined)
+    const mantleKnown = m.service === 'mantle' && (mantleRegionsOf(m, ids.region).some((r) => mantleListing(ids, r) !== undefined) || dropsRegion(m))
+    let mantleNow: string[] | undefined
     if (m.service === 'mantle' && trustMantle && mantleKnown) {
-      const now = mantleRegionsNow(m)
-      if (now.length > 0) {
-        if (now.length === 1 && now[0] === ids.region) delete next.regions
-        else next.regions = now
+      mantleNow = mantleRegionsNow(m)
+      if (mantleNow.length > 0) {
+        if (mantleNow.length === 1 && mantleNow[0] === ids.region) delete next.regions
+        else next.regions = mantleNow
       }
     }
+    // Offered by its Regions after this listing: a Mantle model that moved to another Region is still offered (judged
+    // by its old Regions it would be retired now and reoffered on the next refresh); one left in no Region is not.
+    const offered = m.service === 'mantle' ? (mantleNow?.length === 0 ? false : isOffered(next, ids)) : isOffered(m, ids)
     if (m.service === 'mantle' ? trustMantle && mantleKnown : trustListing) {
       if (offered) {
         delete next.missedRefreshes

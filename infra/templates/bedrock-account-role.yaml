@@ -30,6 +30,16 @@ Parameters:
     Type: CommaDelimitedList
     Default: us-west-2,us-east-1
     Description: Regions the router may call Bedrock in through this account (the Account Regions you configure).
+  RouterVpcEndpointIds:
+    Type: CommaDelimitedList
+    Default: ''
+    Description: >-
+      Optional. The router deployment's VPC endpoint ids for bedrock-runtime and bedrock-mantle (deploy Region and
+      every Account Region). Set: Bedrock calls with this role's sessions are refused unless they arrive through one of
+      them (aws:SourceVpce), so credentials taken out of the router cannot be used elsewhere. Empty: no such limit.
+
+Conditions:
+  HasSourceVpce: !Not [!Equals [!Join ['', !Ref RouterVpcEndpointIds], '']]
 
 Resources:
   Role:
@@ -83,12 +93,24 @@ Resources:
                 Condition:
                   StringEquals: { 'aws:RequestedRegion': !Ref AllowedRegions }
               # First use of a third-party model subscribes the account through AWS Marketplace (Bedrock does it).
+              # Inference needs only Subscribe and ViewSubscriptions.
               - Sid: MarketplaceForBedrock
                 Effect: Allow
-                Action: [aws-marketplace:Subscribe, aws-marketplace:Unsubscribe, aws-marketplace:ViewSubscriptions]
+                Action: [aws-marketplace:Subscribe, aws-marketplace:ViewSubscriptions]
                 Resource: '*'
                 Condition:
                   StringEquals: { 'aws:CalledViaLast': [bedrock.amazonaws.com, bedrock-mantle.amazonaws.com] }
+              # Optional (RouterVpcEndpointIds): Bedrock calls only through the router's VPC endpoints. Verify a call
+              # through a global profile after setting it (the profile's other Regions see the same request context).
+              - !If
+                - HasSourceVpce
+                - Sid: OnlyThroughRouterEndpoints
+                  Effect: Deny
+                  Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream, bedrock-mantle:CreateInference]
+                  Resource: '*'
+                  Condition:
+                    StringNotEquals: { 'aws:SourceVpce': !Ref RouterVpcEndpointIds }
+                - !Ref AWS::NoValue
 
 Outputs:
   RoleArn:

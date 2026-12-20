@@ -1615,7 +1615,7 @@
   "accounts.form.roleArn": "Role ARN",
   "accounts.form.roleArn.help": "The role the router assumes in that account. Its name must start with the boundary's prefix.",
   "accounts.form.externalId": "External ID",
-  "accounts.form.externalId.help": "The ExternalId in the role's trust policy.",
+  "accounts.form.externalId.help": "The ExternalId in the role's trust policy. Write-only: a stored value is shown as ******** and kept unless you replace it.",
   "accounts.form.home": "This is the Home AWS account in another Region: the router's task role signs for it, so there is no role or External ID.",
   "accounts.form.models.help": "The models this account serves. Outside the deploy Region, only Mantle models offered in that Region."
 }

@@ -5,15 +5,21 @@
 //       admits only the router subnets on 443, inter-Region VPC peering to the router VPC, routes back to it, and a
 //       Route 53 private hosted zone for bedrock-mantle.<region>.api.aws associated with the router VPC (an alias
 //       record to the endpoint), so the router resolves the real host name to the endpoint's private addresses;
-//   <prefix>-mantle-link-<region>  (in the deploy Region): the router subnets' routes to that VPC over the peering.
-// No NAT and no internet route anywhere. Deploy order: router stack, then these two (they look up the router VPC by
-// its Name tag); destroy them before the router stack. The router stack already opens 443 from its SG to the CIDR and
-// allows the name in the nat-dns DNS Firewall list.
-import { Aws, CfnOutput, Fn, RemovalPolicy, Stack, Tags, aws_ec2 as ec2, aws_iam as iam, aws_logs as logs, aws_route53 as route53, aws_ssm as ssm, type StackProps } from 'aws-cdk-lib'
+//   <prefix>-mantle-link-<region>  (in the deploy Region): the router subnets' routes to that VPC over the peering, and
+//       (providerEgressMode=nat-dns) the DNS Firewall rule that lets the router VPC resolve bedrock-mantle.<region>.api.aws.
+// No NAT and no internet route anywhere. Deploy order: router stack, then the remote stack (it creates the zone), then
+// the link stack; destroy in reverse: the link stack, the remote stack, then the router stack. The name is resolvable
+// only while the link stack exists, and the link stack depends on the remote stack (the peering export), so the allow
+// never outlives the zone: without the zone the name meets the router's BLOCK rule (NXDOMAIN) instead of resolving to
+// public bedrock-mantle and leaving through the NAT (PR #11 review B1). The router also checks every call fail-closed:
+// the name must resolve inside this CIDR (packages/router private-path.ts, ROUTER_ACCOUNT_REGION_CIDRS). The router
+// stack opens 443 from its SG to the CIDR.
+import { Aws, CfnOutput, Fn, RemovalPolicy, Stack, Tags, aws_ec2 as ec2, aws_iam as iam, aws_logs as logs, aws_route53 as route53, aws_route53resolver as r53r, aws_ssm as ssm, type StackProps } from 'aws-cdk-lib'
 import type { Construct } from 'constructs'
 import { MANTLE_ACTIONS } from '@auto-router/catalog-service'
 import type { AccountBoundary } from '@auto-router/pricing'
-import { routerRouteTablesParam, ROUTER_SUBNET_CIDRS, ROUTER_VPC_CIDR } from './settings.ts'
+import { DNS_FIREWALL_ASSOCIATION_PRIORITY } from './egress.ts'
+import { routerRouteTablesParam, routerVpcIdParam, ROUTER_SUBNET_CIDRS, ROUTER_VPC_CIDR } from './settings.ts'
 import { accountEndpointStatements } from './stack.ts'
 
 export interface MantleRegionProps extends StackProps {
@@ -88,8 +94,18 @@ export interface MantleLinkProps extends StackProps {
   region: string
   cidr: string
   peeringId: string
+  /**
+   * providerEgressMode=nat-dns: the router VPC resolves names through its DNS Firewall, so this stack allows the
+   * Region's bedrock-mantle name (an association evaluated before the router's own rule group and its BLOCK rule).
+   */
+  natDns?: boolean
+  /** The DNS Firewall association's priority (unique per VPC; mantleLinkDnsPriority). */
+  dnsPriority?: number
   tags: Record<string, string>
 }
+
+/** The link stacks' DNS Firewall association priorities: before the router's (lower runs first), one per Region. */
+export const mantleLinkDnsPriority = (index: number): number => DNS_FIREWALL_ASSOCIATION_PRIORITY - 100 + index
 
 /** The router subnets' routes to an Account Region's VPC over the peering (deploy Region). */
 export class MantleLinkStack extends Stack {
@@ -98,6 +114,14 @@ export class MantleLinkStack extends Stack {
     // The router subnets' route tables, as the router stack publishes them (an SSM parameter, read at deploy time).
     const tables = Fn.split(',', ssm.StringParameter.valueForStringParameter(this, routerRouteTablesParam(props.prefix)), ROUTER_SUBNET_CIDRS.length)
     ROUTER_SUBNET_CIDRS.forEach((_, i) => new ec2.CfnRoute(this, `ToMantle${i}`, { routeTableId: Fn.select(i, tables), destinationCidrBlock: props.cidr, vpcPeeringConnectionId: props.peeringId }))
+    if (props.natDns) {
+      const n = (x: string) => `${props.prefix}-${x}`
+      const list = new r53r.CfnFirewallDomainList(this, 'DomainList', { name: n(`egress-mantle-${props.region}`), domains: [mantleHostOf(props.region)] })
+      const group = new r53r.CfnFirewallRuleGroup(this, 'DnsFirewall', { name: n(`egress-mantle-${props.region}`),
+        firewallRules: [{ firewallDomainListId: list.attrId, priority: 100, action: 'ALLOW', firewallDomainRedirectionAction: 'TRUST_REDIRECTION_DOMAIN' }] })
+      new r53r.CfnFirewallRuleGroupAssociation(this, 'DnsFirewallAssociation', { name: n(`egress-mantle-${props.region}`), firewallRuleGroupId: group.attrId,
+        vpcId: ssm.StringParameter.valueForStringParameter(this, routerVpcIdParam(props.prefix)), priority: props.dnsPriority ?? mantleLinkDnsPriority(0), mutationProtection: 'DISABLED' })
+    }
     for (const [k, v] of Object.entries(props.tags)) Tags.of(this).add(k, v)
   }
 }

@@ -62,6 +62,11 @@ export interface CaptureOptions {
   capturedAt?: string
   /** Other Regions whose Mantle models to list (Accounts there), priced from that Region's Price List. */
   mantleRegions?: readonly string[]
+  /**
+   * List the deploy Region's Mantle models too (default true). False with -c mantle=off: the deploy Region has no
+   * bedrock-mantle endpoint, so its listing is skipped instead of failing on every refresh.
+   */
+  mantleDeployRegion?: boolean
 }
 
 /** Merged snapshot (parent design §1: catalog/snapshots/<capturedAt>.json): price rows plus ids. */
@@ -112,7 +117,7 @@ export async function captureSnapshot(clients: CaptureClients, o: CaptureOptions
   // A failed Mantle listing must not look like "Mantle offers nothing" (that would retire every Mantle model).
   let mantleModelIds: string[] | undefined
   let mantleListingError: string | undefined
-  if (clients.listMantleModels) {
+  if (clients.listMantleModels && o.mantleDeployRegion !== false) {
     try { mantleModelIds = [...new Set((await clients.listMantleModels(o.region)).filter((id) => providers.test(id)))].sort(byCodePoint) } catch (e) {
       mantleModelIds = undefined
       mantleListingError = String((e as Error)?.message ?? e).replace(/[^\x20-\x7e]/g, '?').slice(0, 120)
@@ -153,7 +158,9 @@ export async function captureSnapshot(clients: CaptureClients, o: CaptureOptions
   for (const [r, list] of Object.entries(mantleRegionModelIds)) {
     const want = new Set(skuNames)
     for (const id of list) for (const n of skuNameCandidates(id, modelName.get(id))) want.add(n)
-    if (list.length > 0 && want.size > 0) regionRows[r] = await priceRows(clients, r, want)
+    // A failed Price List read of an Account Region leaves that Region unpriced (its models are excluded, or priced from
+    // another Region they are offered in); it never fails the deploy Region's capture.
+    if (list.length > 0 && want.size > 0) { try { regionRows[r] = await priceRows(clients, r, want) } catch { /* unpriced */ } }
   }
   return {
     schemaVersion: 1, capturedAt: o.capturedAt ?? new Date().toISOString(), region: o.region, rows, fallback,

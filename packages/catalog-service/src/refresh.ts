@@ -40,6 +40,8 @@ export interface RefreshDeps {
   region: string
   /** Other Regions whose Mantle models are listed and priced (Accounts of the Home AWS account there). */
   mantleRegions?: string[]
+  /** List the deploy Region's Mantle models (-c mantle=on; default true). */
+  mantleDeployRegion?: boolean
   now: () => Date
   /** Async invoke of catalog-grant `{ action: 'sync' }` (after a publish, and on every manual or deploy refresh). */
   invokeGrant?: () => Promise<void>
@@ -165,10 +167,11 @@ export async function runRefresh(deps: RefreshDeps, input: RefreshInput): Promis
   const previous = await publishedSnapshot(store, current?.catalog)
 
   const skuNames = models.file.models.flatMap((m) => (m.sku ? [m.sku.name] : []))
-  const captured = await captureSnapshot(deps.capture, { region, skuNames, providers: ALL_PROVIDERS, capturedAt: at, ...(deps.mantleRegions?.length ? { mantleRegions: deps.mantleRegions } : {}) })
+  const captured = await captureSnapshot(deps.capture, { region, skuNames, providers: ALL_PROVIDERS, capturedAt: at, ...(deps.mantleRegions?.length ? { mantleRegions: deps.mantleRegions } : {}),
+    ...(deps.mantleDeployRegion === false ? { mantleDeployRegion: false } : {}) })
 
   // discover on the file that is actually written: a lost If-Match re-reads and re-runs it (same snapshot).
-  let found = discover(models.file, captured, at, { ...(previous ? { previous } : {}), ...(input.acceptIncomplete ? { acceptIncomplete: true } : {}) })
+  let found = discover(models.file, captured, at, { ...(previous ? { previous } : {}), ...(input.acceptIncomplete ? { acceptIncomplete: true } : {}), mantleRegions: deps.mantleRegions ?? [] })
   // The stored snapshot is the baseline of the next refresh (and the build input here). An untrusted Mantle listing
   // (failed, or much shorter than the last trusted one) keeps the last trusted Mantle ids, so a refresh that publishes
   // for another reason never makes a failed or short listing the next baseline (review R1).
@@ -176,7 +179,9 @@ export async function runRefresh(deps: RefreshDeps, input: RefreshInput): Promis
   // Other Regions alike: a failed Region's listing (no key), or every Region's when the listing as a whole is
   // untrusted, keeps the last trusted one.
   const regionLists: Record<string, string[]> = { ...(captured.mantleRegionModelIds ?? {}) }
+  // Only Regions the deployment still lists (-c accountRegions): a dropped Region's last listing is not carried on.
   for (const [r, ids] of Object.entries(previous?.mantleRegionModelIds ?? {})) {
+    if (!(deps.mantleRegions ?? []).includes(r)) continue
     if (regionLists[r] === undefined || found.mantleListingIncomplete !== undefined) regionLists[r] = [...ids]
   }
   const carriedRegions = JSON.stringify(regionLists) !== JSON.stringify(captured.mantleRegionModelIds ?? {})
@@ -194,7 +199,7 @@ export async function runRefresh(deps: RefreshDeps, input: RefreshInput): Promis
       if (attempt >= MODELS_ATTEMPTS) throw new RefreshConflictError('models-conflict', `catalog/models.json changed during ${MODELS_ATTEMPTS} attempts`)
       await sleep(200 + Math.floor(random() * 600))
       models = await loadModels(store, at)
-      found = discover(models.file, captured, at, { ...(previous ? { previous } : {}), ...(input.acceptIncomplete ? { acceptIncomplete: true } : {}) })
+      found = discover(models.file, captured, at, { ...(previous ? { previous } : {}), ...(input.acceptIncomplete ? { acceptIncomplete: true } : {}), mantleRegions: deps.mantleRegions ?? [] })
     }
   }
   const file = models.file

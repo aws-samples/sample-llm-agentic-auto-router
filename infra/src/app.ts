@@ -14,7 +14,7 @@ import { ConsoleStack, resolveConsoleSettings } from './console-stack.ts'
 import { DEFAULT_POLICY_FILE, deployModels } from './models.ts'
 import { stagePacksArchive } from './packs.ts'
 import { resolveSettings } from './settings.ts'
-import { MantleLinkStack, mantleLinkStackName, MantleRegionStack, mantleRegionStackName } from './mantle-region.ts'
+import { MantleLinkStack, mantleLinkDnsPriority, mantleLinkStackName, MantleRegionStack, mantleRegionStackName } from './mantle-region.ts'
 import { RouterStack } from './stack.ts'
 
 const app = new App()
@@ -28,7 +28,7 @@ new RouterStack(app, `${settings.prefix}-router`, {
 })
 // Accounts in other Regions (-c accountRegions, ADR 0007): per Region a small VPC with a bedrock-mantle endpoint there,
 // peered to the router VPC, and the router subnets' routes to it. Deployed after the router stack (they look up its VPC).
-for (const region of settings.accounts.boundary.regions) {
+settings.accounts.boundary.regions.forEach((region, i) => {
   const cidr = settings.accounts.regionCidrs[region] as string
   const remote = new MantleRegionStack(app, mantleRegionStackName(settings.prefix, region), {
     env: { account: settings.account, region }, prefix: settings.prefix, homeRegion: settings.region, region, cidr, boundary: settings.accounts.boundary, tags: settings.tags,
@@ -36,9 +36,10 @@ for (const region of settings.accounts.boundary.regions) {
   })
   new MantleLinkStack(app, mantleLinkStackName(settings.prefix, region), {
     env: { account: settings.account, region: settings.region }, prefix: settings.prefix, homeRegion: settings.region, region, cidr, peeringId: remote.peering.ref, tags: settings.tags,
-    description: `llm-auto-router: router routes to bedrock-mantle in ${region}. Delete before the router stack.`,
+    natDns: settings.providerEgressMode === 'nat-dns', dnsPriority: mantleLinkDnsPriority(i),
+    description: `llm-auto-router: router routes and DNS to bedrock-mantle in ${region}. Delete before the remote and router stacks.`,
   })
-}
+})
 // Admin console (-c console=true): deployed after the router stack, destroyed before it; see console-stack.ts for the
 // deploy order (-c consoleBundle / -c ingest / -c adminEmail).
 if (['true', '1', 'on'].includes(String(app.node.tryGetContext('console') ?? ''))) {

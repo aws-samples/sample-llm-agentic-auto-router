@@ -85,6 +85,24 @@ export interface AccountsContext {
   deployRegion: string
   /** The effective catalog; absent = model lists are checked for shape only. */
   catalog?: PriceCatalog
+  /**
+   * Where a model the catalog no longer serves for an Account goes (not in it, not a Bedrock model, not offered in the
+   * Account's Region). Absent: an issue (the console refuses the document). The router passes a warning sink, so a
+   * catalog that drops a model never holds every new catalog back; the router then skips the model for that Account.
+   */
+  staleModel?: (warning: string) => void
+}
+
+/**
+ * Whether `account` can serve `model` with the effective catalog entry `m`: it lists the model, and the catalog still
+ * offers it there (a Bedrock model; outside the deploy Region a Mantle model of that Region; ADR 0007). The check
+ * accountsIssues makes, for documents whose model lists the catalog has since moved past.
+ */
+export function accountServes(account: Pick<BedrockAccount, 'region' | 'models'>, model: string, m: ModelPrice | undefined, deployRegion: string): boolean {
+  if (!account.models.includes(model) || m === undefined) return false
+  if ((m.provider ?? 'bedrock') !== 'bedrock' || model.includes('/')) return false
+  if (account.region !== deployRegion && serviceOf(m) !== 'mantle') return false
+  return modelRegions(m, deployRegion).includes(account.region)
 }
 
 /** The Regions where a catalog entry can be served: Mantle `regions`, else the catalog's (deploy) Region. */
@@ -156,13 +174,15 @@ export function accountsIssues(section: unknown, ctx: AccountsContext): string[]
       return
     }
     if (!ctx.catalog || !region) return
+    const stale = (msg: string) => (ctx.staleModel ? ctx.staleModel(`${msg} (skipped for this Account)`) : issues.push(msg))
     for (const id of models as string[]) {
       const m = byId.get(id)
-      if (!m) { issues.push(`${at}.models: '${id.slice(0, 80)}' is not in the catalog`); continue }
-      if ((m.provider ?? 'bedrock') !== 'bedrock' || id.includes('/')) { issues.push(`${at}.models: '${id}' is not a Bedrock model`); continue }
+      const shown = id.slice(0, 80)
+      if (!m) { stale(`${at}.models: '${shown}' is not in the catalog`); continue }
+      if ((m.provider ?? 'bedrock') !== 'bedrock' || id.includes('/')) { stale(`${at}.models: '${shown}' is not a Bedrock model`); continue }
       // Outside the deploy Region the private path reaches bedrock-mantle only (ADR 0007): runtime models stay Home-Region.
-      if (region !== ctx.deployRegion && serviceOf(m) !== 'mantle') issues.push(`${at}.models: '${id}' is a bedrock-runtime model; an Account outside ${ctx.deployRegion} serves Mantle models only`)
-      else if (!modelRegions(m, ctx.deployRegion).includes(region)) issues.push(`${at}.models: '${id}' is not offered in ${region}`)
+      if (region !== ctx.deployRegion && serviceOf(m) !== 'mantle') stale(`${at}.models: '${shown}' is a bedrock-runtime model; an Account outside ${ctx.deployRegion} serves Mantle models only`)
+      else if (!modelRegions(m, ctx.deployRegion).includes(region)) stale(`${at}.models: '${shown}' is not offered in ${region}`)
     }
   })
   return issues

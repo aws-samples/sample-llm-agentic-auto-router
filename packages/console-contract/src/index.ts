@@ -11,3 +11,4 @@ export {
   CUSTOM_RULE_PK, CUSTOM_RULE_SAMPLES, CUSTOM_RULES_VERSION_RE, MAX_CUSTOM_MARK, MAX_CUSTOM_RULES, MAX_TRANSLATED_ASSESSOR_RULES, customServedCounter,
   customShadowCounter,
 } from './custom-rules.ts'
+export { EXTERNAL_ID_MASK, maskExternalIds, unmaskExternalIds } from './accounts.ts'

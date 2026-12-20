@@ -370,7 +370,10 @@ export function validateConfigDocument(raw: unknown, bedrockOrEffective: PriceCa
   // Accounts (ADR 0006, 0007): inside the deployment's Account boundary, models from the effective catalog.
   let accounts: AccountsSection | undefined
   if (raw.accounts !== undefined && opts.accounts) {
-    const ai = accountsIssues(raw.accounts, { ...opts.accounts, ...(catalog ? { catalog } : {}) })
+    // The router (unknownPolicyKeys 'warn': the active document on every catalog apply) warns about models the
+    // catalog has since dropped and skips them (accountServes); the console refuses them.
+    const ai = accountsIssues(raw.accounts, { ...opts.accounts, ...(catalog ? { catalog } : {}),
+      ...(opts.unknownPolicyKeys === 'warn' ? { staleModel: (w: string) => { warnings.push(w) } } : {}) })
     if (ai.length > 0) issues.push(...ai)
     else accounts = structuredClone(raw.accounts) as AccountsSection
   }

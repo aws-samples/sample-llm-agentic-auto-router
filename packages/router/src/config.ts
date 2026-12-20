@@ -43,6 +43,12 @@ export interface RouterConfig {
    * deploy account. Absent (either env missing): a configuration document may have no accounts section.
    */
   accounts?: { boundary: AccountBoundary; homeAccountId: string }
+  /**
+   * ROUTER_ACCOUNT_REGION_CIDRS (JSON { region: CIDR }): the VPC CIDR of each Account Region's <prefix>-mantle-<region>
+   * stack. A call to another Region's bedrock-mantle goes out only while its name resolves inside that CIDR
+   * (private-path.ts); a Region without an entry is refused.
+   */
+  accountRegionCidrs?: Record<string, string>
   /** https://sts.<region>.amazonaws.com (through its interface endpoint) unless ROUTER_STS_URL (loopback, tests). */
   stsUrl?: URL
   hopAuth: HopAuth
@@ -234,6 +240,16 @@ export function loadConfig(env: NodeJS.ProcessEnv, readFile: (p: string) => stri
       if (/^\d{12}$/.test(home)) accounts = { boundary, homeAccountId: home }
     } catch (e) { issues.push(`ROUTER_ACCOUNT_BOUNDARY: ${(e as Error).message.split('\n')[0]}`) }
   }
+  let accountRegionCidrs: Record<string, string> | undefined
+  if (env.ROUTER_ACCOUNT_REGION_CIDRS !== undefined) {
+    try {
+      const v = JSON.parse(env.ROUTER_ACCOUNT_REGION_CIDRS) as unknown
+      const ok = typeof v === 'object' && v !== null && !Array.isArray(v)
+        && Object.entries(v).every(([r, c]) => /^[a-z]{2}(-[a-z]+)+-\d$/.test(r) && typeof c === 'string' && /^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/.test(c))
+      if (ok) accountRegionCidrs = v as Record<string, string>
+      else issues.push('ROUTER_ACCOUNT_REGION_CIDRS: JSON object of region to IPv4 CIDR required')
+    } catch { issues.push('ROUTER_ACCOUNT_REGION_CIDRS: JSON object of region to IPv4 CIDR required') }
+  }
   let stsUrl = new URL(`https://sts.${region}.amazonaws.com`)
   if (env.ROUTER_STS_URL) {
     try {
@@ -375,7 +391,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, readFile: (p: string) => stri
   const shutdownGraceMs = int(env, 'ROUTER_SHUTDOWN_GRACE_MS', DEFAULT_SHUTDOWN_GRACE_MS, issues, 0)
   if (shutdownGraceMs > timeouts.streamCapMs) issues.push(`ROUTER_SHUTDOWN_GRACE_MS: at most ROUTER_STREAM_CAP_MS (${timeouts.streamCapMs})`)
   if (issues.length || !policy || !catalog) throw new ConfigError(issues)
-  return { bind, port, maxBodyBytes, region, upstream, mantleUpstream, ...(accounts ? { accounts } : {}), stsUrl, hopAuth, hints: h, policy, catalog, catalogSource, ...(providers ? { providers } : {}),
+  return { bind, port, maxBodyBytes, region, upstream, mantleUpstream, ...(accounts ? { accounts } : {}), ...(accountRegionCidrs ? { accountRegionCidrs } : {}), stsUrl, hopAuth, hints: h, policy, catalog, catalogSource, ...(providers ? { providers } : {}),
     providerBoundary, ...(secretPrefix !== undefined ? { secretPrefix } : {}), fault, timeouts, assessor, packs,
     ...(modelUniverse ? { modelUniverse } : {}), ...(configSource ? { configSource } : {}), ...(identity ? { identity } : {}),
     ...(stateTable !== undefined ? { stateTable } : {}), ...(assessorHoldTiers ? { assessorHoldTiers } : {}), shutdownGraceMs }

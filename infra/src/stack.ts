@@ -22,11 +22,11 @@ import type { Construct } from 'constructs'
 import { BAKED_KEY, bakedArtifact, bakedVersionKey, type BakedArtifact } from './baked.ts'
 import { routerParamName, type RouterParam } from './console-stack.ts'
 import {
-  baseModelId, INVOKE_ACTIONS, invokeStatements, MANTLE_ACTIONS, mantleIds, mantleProjectArn, mantleStatement, PROJECT_ACTIONS, responsesProjectStatement,
+  baseModelId, INVOKE_ACTIONS, invokeStatements, MANTLE_ACTIONS, mantleIds, mantleProjectArn, mantleStatements, PROJECT_ACTIONS, responsesProjectStatement,
   type DeployModels,
 } from './models.ts'
 import { EgressFirewall, EgressNatDns } from './egress.ts'
-import { routerRouteTablesParam, type Settings } from './settings.ts'
+import { ROUTER_SUBNET_MASK, ROUTER_VPC_CIDR, routerRouteTablesParam, routerVpcIdParam, type Settings } from './settings.ts'
 
 export const ROUTER_PORT = 8080
 /** REST API stage name: the gateway appends the operation path, so `/v1/messages` maps with no providerPath. */
@@ -224,8 +224,8 @@ export class RouterStack extends Stack {
 
     // ---------------------------------------------------------------- network: private isolated subnets only
     const vpc = new ec2.Vpc(this, 'Vpc', {
-      vpcName: n('vpc'), ipAddresses: ec2.IpAddresses.cidr('10.90.0.0/24'), maxAzs: 2, natGateways: 0,
-      subnetConfiguration: [{ name: 'private', subnetType: ec2.SubnetType.PRIVATE_ISOLATED, cidrMask: 26 }],
+      vpcName: n('vpc'), ipAddresses: ec2.IpAddresses.cidr(ROUTER_VPC_CIDR), maxAzs: 2, natGateways: 0,
+      subnetConfiguration: [{ name: 'private', subnetType: ec2.SubnetType.PRIVATE_ISOLATED, cidrMask: ROUTER_SUBNET_MASK }],
       restrictDefaultSecurityGroup: true, // strips the default SG's rules (CDK custom resource)
     })
     vpc.isolatedSubnets.forEach((subnet, i) => {
@@ -296,7 +296,9 @@ export class RouterStack extends Stack {
     }
     // nat-dns: the provider allow list's content is not in the template; provider-dns-sync (below) keeps it.
     const natDns = cfg.providerEgressMode === 'nat-dns'
-      ? new EgressNatDns(this, 'ProviderEgress', { prefix: cfg.prefix, mantleRegions: [...(cfg.mantle ? [cfg.region] : []), ...acct.regions], vpc, routerSubnets: vpc.isolatedSubnets, azIds: cfg.azIds, azs: cfg.providerEgressAzs ?? 2 })
+      // Only the deploy Region's bedrock-mantle name: an Account Region's name is allowed by its link stack, which lives
+      // only while that Region's private hosted zone does (PR #11 review B1; mantle-region.ts).
+      ? new EgressNatDns(this, 'ProviderEgress', { prefix: cfg.prefix, mantleRegions: cfg.mantle ? [cfg.region] : [], vpc, routerSubnets: vpc.isolatedSubnets, azIds: cfg.azIds, azs: cfg.providerEgressAzs ?? 2 })
       : undefined
     if (cfg.providerEgressMode === 'bring-your-own') {
       new CfnOutput(this, 'RouterRouteTableIds', {
@@ -365,9 +367,12 @@ export class RouterStack extends Stack {
       const mantle = mantleIds(ids, models.meta)
       const project = responsesProjectStatement(responsesIds.filter((id) => !mantle.includes(id)), cfg.region, Aws.ACCOUNT_ID)
       if (project) role.addToPolicy(new iam.PolicyStatement({ sid: `${sidPrefix}${project.sid}`, actions: [...PROJECT_ACTIONS], resources: project.resources, conditions: project.conditions }))
-      // Mantle models of the base universe (a catalogFile can list them): CreateInference on the default project, by model.
-      const m = mantleStatement(mantle, cfg.region, Aws.ACCOUNT_ID)
-      if (m) role.addToPolicy(new iam.PolicyStatement({ sid: `${sidPrefix}${m.sid}`, actions: [...MANTLE_ACTIONS], resources: m.resources, conditions: m.conditions }))
+      // Mantle models of the base universe (a catalogFile can list them): CreateInference on the default project of each
+      // Region that offers them (the deploy Region with -c mantle=on, Account Regions), by model.
+      const mantleAllowed = [...(cfg.mantle ? [cfg.region] : []), ...cfg.accounts.boundary.regions]
+      for (const m of mantleStatements(mantle, models.meta, cfg.region, Aws.ACCOUNT_ID, mantleAllowed)) {
+        role.addToPolicy(new iam.PolicyStatement({ sid: `${sidPrefix}${m.sid}`, actions: [...MANTLE_ACTIONS], resources: m.resources, conditions: m.conditions }))
+      }
     }
 
     // ---------------------------------------------------------------- execute-api endpoint (private DNS off) + NLB
@@ -627,6 +632,9 @@ export class RouterStack extends Stack {
       // The Account boundary and the deploy account (ADR 0007): an accounts section of the configuration is checked
       // against them. The account id is the stack's (resolved at deploy), never a committed value.
       ROUTER_ACCOUNT_BOUNDARY: JSON.stringify(acct), ROUTER_HOME_ACCOUNT: Aws.ACCOUNT_ID,
+      // The Account Regions' VPC CIDRs: the router calls another Region's bedrock-mantle only while its name resolves
+      // inside that CIDR (private-path.ts, fail closed; PR #11 review B1).
+      ...(acct.regions.length ? { ROUTER_ACCOUNT_REGION_CIDRS: JSON.stringify(Object.fromEntries(acct.regions.map((r) => [r, cfg.accounts.regionCidrs[r] as string]))) } : {}),
       ...identityEnv(cfg.identity.mode, `https://cognito-idp.${Aws.REGION}.amazonaws.com/${pool.userPoolId}`, invokeScope),
       // Graceful stop: how long in-flight requests may finish after SIGTERM (the container's stopTimeout less a margin).
       ROUTER_SHUTDOWN_GRACE_MS: String(SHUTDOWN_GRACE_MS),
@@ -792,6 +800,8 @@ export class RouterStack extends Stack {
     // The router subnets' route tables for the <prefix>-mantle-link-<region> stacks (only with Account Regions).
     if (acct.regions.length) new ssm.StringParameter(this, 'Param-routeTables', { parameterName: routerRouteTablesParam(cfg.prefix),
       stringValue: Fn.join(',', vpc.isolatedSubnets.map((x) => x.routeTable.routeTableId)), description: 'llm-auto-router router subnet route tables (read by the mantle link stacks)' })
+    if (acct.regions.length) new ssm.StringParameter(this, 'Param-vpcId', { parameterName: routerVpcIdParam(cfg.prefix),
+      stringValue: vpc.vpcId, description: 'llm-auto-router router VPC id (read by the mantle link stacks)' })
     for (const [k, v] of Object.entries(params) as Array<[RouterParam, string]>) {
       new ssm.StringParameter(this, `Param-${k}`, { parameterName: routerParamName(cfg.prefix, k), stringValue: v, description: `llm-auto-router ${k} (read by the console stack)` })
     }

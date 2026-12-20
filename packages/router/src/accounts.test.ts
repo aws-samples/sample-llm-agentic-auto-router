@@ -5,12 +5,14 @@ import { createServer, type IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { validatePolicy } from '@auto-router/core'
-import { findModel, loadCatalog, type AccountBoundary, type ModelPrice, type PriceCatalog } from '@auto-router/pricing'
-import { AccountCredentialsError, assumeRoleCredentials, pickAccount, REFRESH_MARGIN_MS, type AccountSigners } from './accounts.ts'
+import { accountServes, findModel, loadCatalog, type AccountBoundary, type ModelPrice, type PriceCatalog } from '@auto-router/pricing'
+import { AccountCredentialsError, assumeRoleCredentials, createAccountSigners, FAILURE_CACHE_MS, pickAccount, REFRESH_MARGIN_MS, type AccountSigners } from './accounts.ts'
+import { createPrivatePath, inCidr } from './private-path.ts'
 import { ConfigError, loadConfig } from './config.ts'
 import type { Signer } from './forward.ts'
 import { createRuntime, type RuntimeRef } from './runtime.ts'
 import { bakedDocument, validateConfigDocument } from './settings.ts'
+import type { RouterDeps } from './server.ts'
 import { compatReply, hopHeaders, LUNA, startFakeBedrock, startFakeMantle, startRouter, waitForLogs } from './test-helpers.ts'
 
 const REGION = 'ap-northeast-1'
@@ -101,6 +103,43 @@ describe('AssumeRole (fake STS on 127.0.0.1)', () => {
     expect(sts.seen).toHaveLength(2)
   })
 
+  it('a failed AssumeRole is remembered 30-60 s per Account: no STS call per request (S4)', async () => {
+    let t = Date.parse('2026-12-20T00:00:00Z')
+    let fail = true
+    const sts = await fakeSts(() => (fail ? { status: 403, body: '<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>' } : { status: 200, body: okXml(new Date(t + 3600_000).toISOString()) }))
+    const creds = assumeRoleCredentials(bWest, { stsUrl: sts.url, stsSigner, now: () => t, random: () => 0.5 })
+    for (let i = 0; i < 3; i++) await expect(creds()).rejects.toMatchObject({ code: 'AccessDenied' })
+    expect(sts.seen).toHaveLength(1)
+    t += FAILURE_CACHE_MS + FAILURE_CACHE_MS / 2 - 1
+    await expect(creds()).rejects.toMatchObject({ code: 'AccessDenied' })
+    expect(sts.seen).toHaveLength(1)
+    t += 2
+    fail = false
+    await expect(creds()).resolves.toMatchObject({ accessKeyId: 'ASIAEXAMPLE' })
+    expect(sts.seen).toHaveLength(2)
+  })
+
+  it('signers and credential caches of Accounts no longer in the document are dropped (N9)', async () => {
+    const t = Date.parse('2026-12-20T00:00:00Z')
+    const sts = await fakeSts(() => ({ status: 200, body: okXml(new Date(t + 3600_000).toISOString()) }))
+    const signers = createAccountSigners({ region: REGION, homeAccountId: HOME, stsUrl: sts.url, now: () => t,
+      credentials: async () => ({ accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'task-secret' }) })
+    const choice = { code: 'b', region: REGION, account: bWest }
+    const sign = () => signers.signerFor(choice, 'bedrock').sign({ method: 'POST', url: new URL(`https://bedrock-runtime.${REGION}.amazonaws.com/x`), headers: {}, body: Buffer.from('{}') })
+    await sign(); await sign()
+    expect(sts.seen).toHaveLength(1)
+    signers.retain?.([bWest])
+    await sign()
+    expect(sts.seen).toHaveLength(1)
+    signers.retain?.([])
+    await sign()
+    expect(sts.seen).toHaveLength(2)
+    // An edited ExternalId is a new key: the old one is pruned.
+    signers.retain?.([{ ...bWest, externalId: 'ext-SECRET-0002' }])
+    await sign()
+    expect(sts.seen).toHaveLength(3)
+  })
+
   it('an STS error surfaces as its code only (never the message, never the ExternalId)', async () => {
     const sts = await fakeSts(() => ({ status: 403, body: '<ErrorResponse><Error><Code>AccessDenied</Code><Message>role ext-SECRET-0001 denied</Message></Error></ErrorResponse>' }))
     const err = await assumeRoleCredentials(bWest, { stsUrl: sts.url, stsSigner })().catch((e) => e)
@@ -119,15 +158,27 @@ describe('the Account that serves a request', () => {
     expect(pickAccount(ASTRA3, findModel(c, ASTRA3), undefined, REGION)).toBeUndefined()
     expect(pickAccount(ASTRA3, findModel(c, ASTRA3), { accounts: [homeEast] }, REGION)).toMatchObject({ code: 'home-use1', region: EAST })
   })
+  it('a model without a catalog entry is served by the Home account, with or without Accounts (S1)', () => {
+    expect(pickAccount('global.anthropic.claude-gone-1', undefined, undefined, REGION)).toEqual({ code: 'home', region: REGION })
+    expect(pickAccount('global.anthropic.claude-gone-1', undefined, { homeWeight: 0, accounts: [{ ...bWest, models: ['global.anthropic.claude-gone-1'] }] }, REGION))
+      .toEqual({ code: 'home', region: REGION, fallback: true })
+  })
+  it('an Account skips a model the catalog no longer offers in its Region (S2)', () => {
+    const astra = findModel(c, ASTRA3)!
+    expect(accountServes(homeEast, ASTRA3, astra, REGION)).toBe(true)
+    expect(accountServes(homeEast, ASTRA3, { ...astra, regions: [REGION] }, REGION)).toBe(false)
+    expect(accountServes(homeEast, ASTRA3, undefined, REGION)).toBe(false)
+    expect(pickAccount(ASTRA3, { ...astra, regions: [REGION, 'eu-west-1'] }, { homeWeight: 0, accounts: [homeEast] }, REGION)).toEqual({ code: 'home', region: REGION, fallback: true })
+  })
 
-  async function setup(accounts: unknown) {
+  async function setup(accounts: unknown, more: Partial<RouterDeps> = {}) {
     const runtime = await startFakeBedrock((r) => compatReply(r.path.endsWith('/responses') ? 'openai-responses' : 'openai-chat', r.json))
     const east = await startFakeMantle({ [ASTRA3]: '/openai/v1' })
     const signed: string[] = []
     const accountSigners: AccountSigners = { signerFor: (choice, service) => ({ async sign({ headers }) { signed.push(`${choice.code}:${choice.region}:${service}`); return { ...headers, authorization: `FAKE ${choice.code} ${service}` } } }) }
     let rt: RuntimeRef | undefined
     const router = await startRouter(runtime.url, { catalog: catalogWithEast(), policy: policy(),
-      deps: { accountSigners, mantleUpstreamFor: (r) => { if (r !== EAST) throw new Error(r); return east.url } },
+      deps: { accountSigners, mantleUpstreamFor: (r) => { if (r !== EAST) throw new Error(r); return east.url }, ...more },
       runtime: ({ catalog, store, sink, policy: p }) => { rt = createRuntime(bakedDocument(p), { catalog, store, sink, buildAssessor: () => ({ ok: true }), accounts: ACTX }); return rt } })
     cleanups.push(runtime.close, east.close, router.close)
     if (accounts !== undefined) expect(rt!.applyDocument(doc(accounts)).outcome).toBe('applied')
@@ -176,5 +227,87 @@ describe('the Account that serves a request', () => {
     expect(runtime.requests).toHaveLength(0)
     await waitForLogs(router, 2)
     expect(router.logs.find((l) => 'status' in l)).toMatchObject({ status: 502, account: 'b', accountError: 'AccessDenied', reason: 'upstream-account-credentials' })
+  })
+
+  it('a stale Account model does not hold back new catalogs: applied with a warning, the model skipped (S2)', async () => {
+    const runtime = await startFakeBedrock((r) => compatReply('openai-chat', r.json))
+    let rt: RuntimeRef | undefined
+    const router = await startRouter(runtime.url, { catalog: catalogWithEast(), policy: policy(), deps: { mantleUpstreamFor: () => runtime.url },
+      runtime: ({ catalog, store, sink, policy: p }) => { rt = createRuntime(bakedDocument(p), { catalog, store, sink, buildAssessor: () => ({ ok: true }), accounts: ACTX }); return rt } })
+    cleanups.push(runtime.close, router.close)
+    expect(rt!.applyDocument(doc({ accounts: [homeEast] })).outcome).toBe('applied')
+    // us-east-1 stops listing Astra 3 (the deploy Region lists it now): the Account's Region no longer offers it.
+    const next = catalogWithEast()
+    next.version = `${next.version}.2`
+    next.models = next.models.map((m) => (m.modelId === ASTRA3 ? { ...m, regions: [REGION] } : m))
+    const applied = rt!.applyCatalog(next)
+    expect(applied.outcome, JSON.stringify(applied)).toBe('applied')
+    expect(rt!.current().catalog.version).toBe(next.version)
+    // The console still refuses the document as it stands (strict mode).
+    const strict = validateConfigDocument(doc({ accounts: [homeEast] }), next, { accounts: ACTX })
+    expect(strict.ok ? [] : strict.issues).toEqual([`accounts.accounts[0] (home-use1).models: '${ASTRA3}' is not offered in ${EAST}`])
+    const warn = validateConfigDocument(doc({ accounts: [homeEast] }), next, { accounts: ACTX, unknownPolicyKeys: 'warn' })
+    expect(warn.ok && warn.warnings).toEqual([`accounts.accounts[0] (home-use1).models: '${ASTRA3}' is not offered in ${EAST} (skipped for this Account)`])
+    // The router serves Astra 3 from the Home account now, not through the stale Account.
+    expect(pickAccount(ASTRA3, findModel(rt!.current().catalog, ASTRA3), rt!.current().document.accounts, REGION)).toEqual({ code: 'home', region: REGION })
+  })
+})
+
+describe('the private path to another Region\'s bedrock-mantle (fail closed, B1)', () => {
+  it('inCidr', () => {
+    expect(inCidr('10.91.0.5', '10.91.0.0/24')).toBe(true)
+    expect(inCidr('10.91.1.5', '10.91.0.0/24')).toBe(false)
+    expect(inCidr('3.5.1.2', '10.91.0.0/24')).toBe(false)
+    expect(inCidr('2600:1f18::1', '10.91.0.0/24')).toBe(false)
+    expect(inCidr('10.91.0.5', 'bad')).toBe(false)
+  })
+  it('every address inside the Region\'s CIDR, else refused with one alert line per change; re-checked after 30 s', async () => {
+    let t = 0
+    let addrs = ['3.5.1.2']
+    const lookups: string[] = []
+    const alerts: Array<Record<string, unknown>> = []
+    const pp = createPrivatePath({ cidrs: { [EAST]: '10.91.0.0/24' }, now: () => t, alert: (l) => alerts.push(l), lookup: async (h) => { lookups.push(h); return addrs } })
+    expect(await pp.ok(EAST)).toBe(false)
+    expect(await pp.ok(EAST)).toBe(false)
+    expect(lookups).toEqual(['bedrock-mantle.us-east-1.api.aws'])
+    expect(alerts).toEqual([{ kind: 'account-private-path', region: EAST, reason: 'outside-cidr', cooldownMs: 30_000 }])
+    addrs = ['10.91.0.5', '10.91.0.77']
+    t += 29_999
+    expect(await pp.ok(EAST)).toBe(false)
+    t += 1
+    expect(await pp.ok(EAST)).toBe(true)
+    expect(alerts.at(-1)).toEqual({ kind: 'account-private-path', region: EAST, reason: 'restored' })
+    addrs = ['10.91.0.5', '3.5.1.2'] // one public address is enough to refuse
+    t += 30_000
+    expect(await pp.ok(EAST)).toBe(false)
+    expect(await createPrivatePath({ cidrs: {}, lookup: async () => ['10.91.0.5'] }).ok(EAST)).toBe(false) // no CIDR: refused
+    expect(await createPrivatePath({ cidrs: { [EAST]: '10.91.0.0/24' }, lookup: async () => { throw new Error('ENOTFOUND') } }).ok(EAST)).toBe(false)
+  })
+  it('the router answers 503 no-private-path and calls nothing while the name resolves publicly', async () => {
+    let addrs = ['3.5.1.2']
+    const runtime = await startFakeBedrock((r) => compatReply('openai-chat', r.json))
+    const east = await startFakeMantle({ [ASTRA3]: '/openai/v1' })
+    const accountSigners: AccountSigners = { signerFor: (choice, service) => ({ async sign({ headers }) { return { ...headers, authorization: `FAKE ${choice.code} ${service}` } } }) }
+    let t = 0
+    const lines: string[] = []
+    const privatePath = createPrivatePath({ cidrs: { [EAST]: '10.91.0.0/24' }, now: () => t, lookup: async () => addrs, alert: (l) => lines.push(JSON.stringify(l)) })
+    let rt: RuntimeRef | undefined
+    const router = await startRouter(runtime.url, { catalog: catalogWithEast(), policy: policy(), deps: { accountSigners, mantleUpstreamFor: () => east.url, privatePath },
+      runtime: ({ catalog, store, sink, policy: p }) => { rt = createRuntime(bakedDocument(p), { catalog, store, sink, buildAssessor: () => ({ ok: true }), accounts: ACTX }); return rt } })
+    cleanups.push(runtime.close, east.close, router.close)
+    expect(rt!.applyDocument(doc({ accounts: [homeEast] })).outcome).toBe('applied')
+    const post = () => fetch(`${router.url}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', ...hopHeaders(), 'x-session-id': 'pp' },
+      body: JSON.stringify({ model: ASTRA3, messages: [{ role: 'user', content: 'hi' }] }) })
+    const res = await post()
+    expect(res.status).toBe(503)
+    expect(await res.json()).toMatchObject({ code: 'no-private-path' })
+    expect(east.requests).toHaveLength(0)
+    expect(lines.map((l) => JSON.parse(l))).toEqual([{ kind: 'account-private-path', region: EAST, reason: 'outside-cidr', cooldownMs: 30_000 }])
+    await waitForLogs(router, 2)
+    expect(router.logs.find((l) => 'status' in l)).toMatchObject({ status: 503, account: 'home-use1', reason: 'no-private-path' })
+    addrs = ['10.91.0.9']
+    t += 30_000
+    expect((await post()).status).toBe(200)
+    expect(east.requests).toHaveLength(1)
   })
 })

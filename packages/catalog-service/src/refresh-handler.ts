@@ -38,7 +38,7 @@ export async function handler(event: unknown): Promise<RefreshResult> {
     const regions = mantleRegionsFromEnv(env)
     const mantle = regions.length ? (r: string) => (regions.includes(r) ? listMantleModels(r) : Promise.reject(new Error('not a Mantle Region'))) : undefined
     deps = {
-      mantleRegions: regions.filter((r) => r !== region),
+      mantleRegions: regions.filter((r) => r !== region), mantleDeployRegion: regions.includes(region),
       store: s3Store(new S3Client({ region }), bucketFromEnv(env)), capture: sdkCaptureClients(pricingClient(), bedrockClient(region), mantle), region, now: () => new Date(),
       baseUniverse: (env.BASE_UNIVERSE ?? '').split(',').map((x) => x.trim()).filter(Boolean),
       ...(env.DEPLOY_INPUTS && /^[0-9a-f]{8,64}$/.test(env.DEPLOY_INPUTS) ? { deployInputs: env.DEPLOY_INPUTS } : {}),

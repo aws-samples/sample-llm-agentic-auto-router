@@ -4,10 +4,11 @@
 import { App, Validations, aws_ecr as ecr, aws_ecs as ecs, aws_lambda as lambda } from 'aws-cdk-lib'
 import { Template } from 'aws-cdk-lib/assertions'
 import { AwsSolutionsChecks } from 'cdk-nag'
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { MantleLinkStack, MantleRegionStack } from './mantle-region.ts'
-import { DEFAULT_POLICY_FILE, deployModels } from './models.ts'
-import { resolveSettings, ROUTER_SUBNET_CIDRS, type Settings } from './settings.ts'
+import { MantleLinkStack, mantleLinkDnsPriority, MantleRegionStack } from './mantle-region.ts'
+import { DEFAULT_POLICY_FILE, deployModels, mantleStatements } from './models.ts'
+import { resolveSettings, ROUTER_SUBNET_CIDRS, ROUTER_VPC_CIDR, type Settings } from './settings.ts'
 import { RouterStack } from './stack.ts'
 import { testTempDir } from './test-outdir.ts'
 
@@ -87,6 +88,34 @@ describe('router stack with Accounts (cdk-nag green)', () => {
     const refresh = ofType(res, 'AWS::Lambda::Function').find(([, x]) => x.Properties?.FunctionName === 'llmar-catalog-refresh')?.[1]
     expect(refresh?.Properties?.Environment.Variables.MANTLE_REGIONS).toBe('ap-southeast-1,us-east-1')
   })
+  it('the router knows each Account Region\'s CIDR (private-path check) and publishes its VPC id for the link stacks', () => {
+    const env = Object.fromEntries(ofType(res, 'AWS::ECS::TaskDefinition')[0]![1].Properties!.ContainerDefinitions[0].Environment.map((x: any) => [x.Name, x.Value]))
+    expect(JSON.parse(env.ROUTER_ACCOUNT_REGION_CIDRS)).toEqual({ 'us-east-1': '10.91.0.0/24' })
+    expect(ofType(res, 'AWS::SSM::Parameter').map(([, x]) => x.Properties?.Name)).toContain('/llmar/router/vpc-id')
+    const plainEnv = JSON.stringify(ofType(router(settings({ mantle: 'on' })).res, 'AWS::ECS::TaskDefinition'))
+    expect(plainEnv).not.toContain('ROUTER_ACCOUNT_REGION_CIDRS')
+  })
+  it('nat-dns: the router\'s own DNS Firewall list allows only the deploy Region\'s bedrock-mantle name (B1)', () => {
+    const nat = router(settings({ ...ACCTS, providerEgressMode: 'nat-dns', providerEgressAzs: '1', providerHosts: '*' })).res
+    const lists = ofType(nat, 'AWS::Route53Resolver::FirewallDomainList').map(([, x]) => x.Properties?.Domains).filter(Boolean)
+    expect(lists.flat()).toContain('bedrock-mantle.ap-southeast-1.api.aws')
+    expect(JSON.stringify(nat)).not.toContain('bedrock-mantle.us-east-1.api.aws')
+  })
+  it('router subnets follow the router VPC CIDR (derived, not hard-coded)', () => {
+    expect(ofType(res, 'AWS::EC2::VPC')[0]?.[1].Properties?.CidrBlock).toBe(ROUTER_VPC_CIDR)
+    expect(ROUTER_SUBNET_CIDRS).toEqual(['10.90.0.0/26', '10.90.0.64/26'])
+  })
+  it('base-universe Mantle models get CreateInference in each Region that offers them, with that Region\'s models only (S3, N4)', () => {
+    const st = mantleStatements(['openai.a', 'openai.b', 'openai.c'], { models: [
+      { modelId: 'openai.a', endpointScope: 'in-region', service: 'mantle' },
+      { modelId: 'openai.b', endpointScope: 'in-region', service: 'mantle', regions: ['us-east-1'] },
+      { modelId: 'openai.c', endpointScope: 'in-region', service: 'mantle', regions: [REGION, 'us-east-1', 'eu-west-1'] },
+    ] }, REGION, ACCOUNT, [REGION, 'us-east-1'])
+    expect(st).toEqual([
+      { sid: 'MantleInference', resources: [`arn:aws:bedrock-mantle:${REGION}:${ACCOUNT}:project/default`], conditions: { StringEquals: { 'bedrock-mantle:Model': ['openai.a', 'openai.c'] } } },
+      { sid: 'MantleInferenceUsEast1', resources: [`arn:aws:bedrock-mantle:us-east-1:${ACCOUNT}:project/default`], conditions: { StringEquals: { 'bedrock-mantle:Model': ['openai.b', 'openai.c'] } } },
+    ])
+  })
   it('without a boundary: no STS endpoint, no AssumeRole, the endpoints admit the task role only', () => {
     const plain = router(settings({ mantle: 'on' })).res
     expect(JSON.stringify(plain)).not.toMatch(/aws:ResourceAccount|\.sts"|aws:PrincipalAccount|TaskRoleAccounts/)
@@ -130,5 +159,38 @@ describe('the private path to bedrock-mantle in us-east-1', () => {
     const routes = ofType(l, 'AWS::EC2::Route').map(([, x]) => x.Properties)
     expect(routes.map((x) => x?.DestinationCidrBlock)).toEqual(['10.91.0.0/24', '10.91.0.0/24'])
     expect(JSON.stringify(routes)).toContain('Fn::Split')
+    // Without nat-dns the link stack has no DNS Firewall rule (the VPC resolver answers the private hosted zone).
+    expect(ofType(l, 'AWS::Route53Resolver::FirewallRuleGroupAssociation')).toEqual([])
+  })
+  it('nat-dns: the link stack, not the router stack, allows the name, before the router\'s BLOCK rule (B1)', () => {
+    const app2 = new App({ outdir: testTempDir('infra-mantle-link-dns') })
+    const remote2 = new MantleRegionStack(app2, 'llmar-mantle-us-east-1', { env: { account: ACCOUNT, region: 'us-east-1' }, prefix: 'llmar', homeRegion: REGION, region: 'us-east-1',
+      cidr: '10.91.0.0/24', boundary: s.accounts.boundary, tags: s.tags })
+    const link2 = new MantleLinkStack(app2, 'llmar-mantle-link-us-east-1', { env: { account: ACCOUNT, region: REGION }, prefix: 'llmar', homeRegion: REGION, region: 'us-east-1',
+      cidr: '10.91.0.0/24', peeringId: remote2.peering.ref, natDns: true, dnsPriority: mantleLinkDnsPriority(0), tags: s.tags })
+    Validations.of(app2).addPlugins(new AwsSolutionsChecks(app2))
+    expect(() => app2.synth()).not.toThrow()
+    const t = Template.fromStack(link2).toJSON()
+    const lr = t.Resources as Res
+    expect(ofType(lr, 'AWS::Route53Resolver::FirewallDomainList').map(([, x]) => x.Properties?.Domains)).toEqual([['bedrock-mantle.us-east-1.api.aws']])
+    expect(ofType(lr, 'AWS::Route53Resolver::FirewallRuleGroup')[0]?.[1].Properties?.FirewallRules).toEqual([expect.objectContaining({ Action: 'ALLOW', Priority: 100 })])
+    const assoc = ofType(lr, 'AWS::Route53Resolver::FirewallRuleGroupAssociation')[0]?.[1].Properties
+    expect(assoc?.Priority).toBe(900)
+    expect(assoc?.Priority).toBeLessThan(1000) // the router's association (and its BLOCK rule) comes after
+    // The router VPC id comes from the router stack's SSM parameter; the stack depends on the remote stack's peering,
+    // so it is deployed after the zone exists and destroyed before it goes.
+    expect(JSON.stringify(t.Parameters)).toContain('/llmar/router/vpc-id')
+    expect(JSON.stringify(ofType(lr, 'AWS::EC2::Route'))).toMatch(/ExportsReader|Peering/i)
+  })
+})
+
+describe('the Account role template (account side)', () => {
+  const text = readFileSync(new URL('../templates/bedrock-account-role.yaml', import.meta.url), 'utf8')
+  it('Marketplace: Subscribe and ViewSubscriptions only (N1); optional aws:SourceVpce limit (N2)', () => {
+    expect(text).not.toContain('Unsubscribe')
+    expect(text).toContain('[aws-marketplace:Subscribe, aws-marketplace:ViewSubscriptions]')
+    expect(text).toMatch(/RouterVpcEndpointIds:\n\s+Type: CommaDelimitedList\n\s+Default: ''/)
+    expect(text).toMatch(/- !If\n\s+- HasSourceVpce\n\s+- Sid: OnlyThroughRouterEndpoints\n\s+Effect: Deny/)
+    expect(text).toContain("StringNotEquals: { 'aws:SourceVpce': !Ref RouterVpcEndpointIds }")
   })
 })

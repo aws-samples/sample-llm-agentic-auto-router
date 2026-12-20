@@ -8,7 +8,7 @@ import type {
   DeploymentInfo, Dialect, HealthRange, HealthReport, InviteRequest, LaneBinding, Member, MemberDetail, MemberPatch, PrincipalKey, Profile, RecordQuery, Role,
   SaveDraftRequest, SavingsQuery, Series, SettingsPatch, SetupInfo, StatusClass, Tier, UsageDimension, UsageQuery, ValidateRequest, TranslateRulesRequest, TranslateRulesResponse,
 } from '@auto-router/console-contract'
-import { allowed, isDay, matchRoute, qBool, qList, qStr } from '@auto-router/console-contract'
+import { allowed, isDay, maskExternalIds, unmaskExternalIds, matchRoute, qBool, qList, qStr } from '@auto-router/console-contract'
 import { guardedModelIds, isLaneName } from '@auto-router/core'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -369,9 +369,14 @@ export function createApi(o: ApiOptions) {
       catalog: { ...catalogRef(), models: routed().models.map((m) => ({ modelId: m.modelId, tier: m.tier as Tier, dialects: m.dialects as Dialect[], contextWindow: m.contextWindow, price: { input: m.price.input, output: m.price.output }, ...(m.serviceTier ? { serviceTier: m.serviceTier } : {}), ...(m.provider ? { provider: m.provider } : {}) })) },
       ...(db.rulesTranslator ? { rulesTranslator: db.rulesTranslator } : {}),
     }
-    if (db.draft) s.draft = db.draft
+    if (db.draft) s.draft = { ...db.draft, document: maskExternalIds(db.draft.document) }
+    // ExternalIds are write-only (console-api config.ts).
+    s.active = { ...s.active, document: maskExternalIds(s.active.document) }
+    if (s.effective?.document) s.effective.document = maskExternalIds(s.effective.document)
     return s
   }
+  /** A document sent back with masked ExternalIds: the stored values of the same Accounts. */
+  const unmask = <T,>(doc: T): T => unmaskExternalIds(doc, [db.draft?.document, active().document, ...[...db.versions].reverse().map((v) => v.document)])
 
   // ---------------------------------------------------------------- handlers
   async function dispatch(id: string, params: Record<string, string>, sp: URLSearchParams, req: IncomingMessage, c: Caller): Promise<[number, unknown]> {
@@ -610,7 +615,7 @@ export function createApi(o: ApiOptions) {
       case 'admin.config.saveDraft': {
         const b = asBody<SaveDraftRequest>(await readJson(req))
         if (!isObj(b.document) || typeof b.baseVersion !== 'string') throw new HttpError(400, 'bad-request', 'document and baseVersion are required')
-        db.draft = { document: b.document as ConfigDocument, author: c.name, updatedAt: new Date().toISOString(), baseVersion: b.baseVersion }
+        db.draft = { document: unmask(b.document as ConfigDocument), author: c.name, updatedAt: new Date().toISOString(), baseVersion: b.baseVersion }
         audit(c, 'config.draft', 'config draft', 'Saved a draft')
         return [200, configState()]
       }
@@ -635,16 +640,18 @@ export function createApi(o: ApiOptions) {
         const v = db.versions.find((x) => x.version === params.version)
         if (!v) throw new HttpError(404, 'not-found', 'version not found')
         const { document, ...meta } = v
-        return [200, { meta, document }]
+        return [200, { meta, document: maskExternalIds(document) }]
       }
       case 'admin.config.validate': {
         const b = asBody<ValidateRequest>(await readJson(req))
+        b.document = unmask(b.document)
         const issues = validator.validate(b.document)
         const doc = b.document as ConfigDocument
         return [200, { ok: issues.length === 0, issues, effects: issues.length ? [] : validator.effects(active().document, doc), changed: issues.length ? [] : changedSections(active().document, doc) }]
       }
       case 'admin.config.activate': {
         const b = asBody<ActivateRequest>(await readJson(req))
+        b.document = unmask(b.document)
         if (typeof b.comment !== 'string' || !b.comment.trim()) throw new HttpError(400, 'bad-request', 'a comment is required')
         if (b.baseVersion !== active().version) throw new HttpError(409, 'config-version-moved', `version ${active().version} was activated while you were editing`)
         const n = active().n + 1
@@ -746,7 +753,7 @@ export function createApi(o: ApiOptions) {
       case 'admin.accounts.get': {
         const section = (inForce() as { accounts?: AccountsSectionDoc }).accounts
         return [200, { boundary: MOCK_ACCOUNT_BOUNDARY, home: { code: 'home', accountId: MOCK_HOME_ACCOUNT, region: REGION, weight: section?.homeWeight ?? 100 },
-          accounts: section?.accounts ?? [], source: section ? 'document' : 'none' } satisfies AccountsView]
+          accounts: maskExternalIds({ accounts: section ?? { accounts: [] } }).accounts.accounts, source: section ? 'document' : 'none' } satisfies AccountsView]
       }
       case 'admin.providers.get': {
         const s = sectionFor(inForce(), db.baked)

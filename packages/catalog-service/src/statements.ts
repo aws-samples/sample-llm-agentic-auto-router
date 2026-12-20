@@ -90,6 +90,27 @@ export function mantleStatement(ids: readonly string[], regions: string | readon
   return { sid: 'MantleInference', resources: rs.map((r) => mantleProjectArn(r, account)), conditions: { StringEquals: { 'bedrock-mantle:Model': [...ids].sort() } } }
 }
 
+/** `MantleInference` for the deploy Region, `MantleInference<Region>` (e.g. `MantleInferenceUsEast1`) for another. */
+export const mantleSid = (region: string, deployRegion: string): string =>
+  region === deployRegion ? 'MantleInference' : `MantleInference${region.split('-').map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join('')}`
+
+/**
+ * One mantleStatement per Region, each with the Mantle models among `ids` offered there (their catalog `regions`, else
+ * the deploy Region), so a model is granted only in the Regions that list it. `allowed`: the Regions to grant in (the
+ * others are left out); absent = every Region the models list.
+ */
+export function mantleStatements(ids: readonly string[], catalog: ScopeCatalog, region: string, account: string, allowed?: readonly string[]): InvokeStatement[] {
+  const byRegion = new Map<string, string[]>()
+  for (const id of mantleIds(ids, catalog)) {
+    const m = catalog.models.find((x) => x.modelId === id)
+    for (const r of m?.regions?.length ? m.regions : [region]) {
+      if (allowed && !allowed.includes(r)) continue
+      byRegion.set(r, [...(byRegion.get(r) ?? []), id])
+    }
+  }
+  return [...byRegion.keys()].sort().map((r) => ({ ...(mantleStatement(byRegion.get(r)!, r, account) as InvokeStatement), sid: mantleSid(r, region) }))
+}
+
 /**
  * The Bedrock part of the router task role's permissions boundary: every resource shape invokeStatements and
  * responsesProjectStatement and (with `mantle`) mantleStatement can produce, and nothing else. No conditions: the identity policies carry them.

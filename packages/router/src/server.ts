@@ -6,13 +6,14 @@ import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Cap, CardContext, Decision, DecisionPatch, DeferredField, Engine, RequestSummary, StateStore } from '@auto-router/core'
 import { AccessCapError, LaneError, PinNotPortableError, pinAllowedByCap, RETRYABLE_STATUS, tierOfPoolModel, tierWithinCap } from '@auto-router/core'
-import { BEDROCK_PROVIDER, providerOf, serviceOf, splitModelId, type ModelPrice, type PriceCatalog } from '@auto-router/pricing'
+import { accountServes, BEDROCK_PROVIDER, providerOf, serviceOf, splitModelId, type ModelPrice, type PriceCatalog } from '@auto-router/pricing'
 import { ASSESSOR_GRACE_MS, type AssessorTrace, type RouterAssessor } from './assessor.ts'
 import { costBound, costFor, emit, hitRate, hopTokenOf, lineageLabel, loggedHeaders, stdoutSink, type LogSink, type RequestLog } from './account.ts'
 import { betaVeto, parseBetas, type BetaTable } from './beta.ts'
 import { chatTokenLimit, chatToolsReasoning, sanitizeMetadata, serviceTierFor, stripBetas } from './bedrock-compat.ts'
 import { BodyError, dropArrayItems, readBody, spliceTopLevel, topLevelMembers } from './body.ts'
 import { mantleUrl, type RouterConfig } from './config.ts'
+import { createPrivatePath, type PrivatePath } from './private-path.ts'
 import { failoverTargets, jitterMs, rotationTarget } from './failover.ts'
 import { AccountCredentialsError, createAccountSigners, pickAccount, type AccountSigners } from './accounts.ts'
 import { forward, upstreamHeaders, type Signer } from './forward.ts'
@@ -57,6 +58,11 @@ export interface RouterDeps {
   accountSigners?: AccountSigners
   /** bedrock-mantle of another Region (tests: a fake). Default https://bedrock-mantle.<region>.api.aws. */
   mantleUpstreamFor?: (region: string) => URL
+  /**
+   * The private-path check of another Region's bedrock-mantle (private-path.ts). Default: from
+   * config.accountRegionCidrs with the system resolver; none when mantleUpstreamFor is given (tests: a fake upstream).
+   */
+  privatePath?: PrivatePath
   /**
    * Registry provider upstreams of generations that carry none (Generation.providers: main's runtime builds one set per
    * generation). Default: built from config.providers with process.env and no Secrets Manager reader.
@@ -223,6 +229,9 @@ export function createRouter(deps: RouterDeps): Router {
   const inbound = deps.inbound ?? createInboundCheck(config.hopAuth)
   const sink = deps.sink ?? stdoutSink
   const now = deps.now ?? Date.now
+  const privatePath = deps.privatePath ?? (deps.mantleUpstreamFor ? undefined
+    : createPrivatePath({ cidrs: config.accountRegionCidrs ?? {}, now, alert: (line) => sink(JSON.stringify({ ts: new Date(now()).toISOString(), ...line })) }))
+  let retainedAccounts: unknown
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   // upstream-503-once[:<n>]: the n-th upstream attempt of this process (first tries and failovers alike) gets a 503.
   const faultAt = config.fault.startsWith('upstream-503-once') ? Number(config.fault.split(':')[1] ?? 1) : 0
@@ -582,6 +591,7 @@ export function createRouter(deps: RouterDeps): Router {
       return
     }
     // The Account that serves a Bedrock request (ADR 0006; PR 3: the first that serves the model, the Home account first).
+    if (gen.document.accounts !== retainedAccounts) { retainedAccounts = gen.document.accounts; accountSigners?.retain?.(gen.document.accounts?.accounts ?? []) }
     const choice = bedrock ? pickAccount(decision.model, entryOf(catalog, decision.model), gen.document.accounts, config.region) : undefined
     const homeHere = choice !== undefined && choice.account === undefined && choice.region === config.region
     if (bedrock && (!choice || (!homeHere && !accountSigners))) {
@@ -687,6 +697,9 @@ export function createRouter(deps: RouterDeps): Router {
       if (noSecret) return { network: 'secret' }
       const url = upstreamUrl(model, route.dialect, { runtime: config.upstream, mantle: mantleFor(choice?.region ?? config.region), entry: (id) => entryOf(catalog, id) }, providers.get)
       if (!url) return { network: 'network' } // not reachable: the request's provider was resolved above
+      // Another Region's bedrock-mantle only over the private path (ADR 0007, fail closed): its name must resolve inside
+      // that Region's VPC CIDR, or the call would leave through an egress NAT.
+      if (bedrock && privatePath && choice && choice.region !== config.region && !(await privatePath.ok(choice.region))) return { network: 'no-private-path' }
       try {
         return await forward({ url, body: b, headers, ...(bedrock ? { signer: signerOf(model) } : {}),
           signal: AbortSignal.any([abort.signal, deadline.signal]), ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) })
@@ -712,7 +725,7 @@ export function createRouter(deps: RouterDeps): Router {
       // ... and never between the Bedrock services (runtime vs mantle; the policy check refuses such a list too).
       // ... and an Account other than the Home account rotates only to profiles it lists.
       const to = rotationTarget(failoverTargets(gen.policy, route.dialect, decision.model, decision.lane?.name)
-        .filter((m) => choice?.account === undefined || choice.account.models.includes(m)), decision.model, universe, (id) => entryOf(catalog, id))
+        .filter((m) => choice?.account === undefined || accountServes(choice.account, m, entryOf(catalog, m), config.region)), decision.model, universe, (id) => entryOf(catalog, id))
       if (to) {
         const status = up instanceof Response ? up.status : up.network
         if (up instanceof Response) await up.body?.cancel().catch(() => undefined)
@@ -736,6 +749,13 @@ export function createRouter(deps: RouterDeps): Router {
       if (flight.cut) { await cutBeforeAnswer(); return }
       log.reason = `upstream-${up.network}`
       if (up.network === 'aborted') { log.clientAborted = true; respond(499); res.destroy(); await settleLog(); emitLog(); return }
+      if (up.network === 'no-private-path') {
+        // Not a model failure: nothing is recorded (the Account's Region is unreachable until its private path is back).
+        log.reason = 'no-private-path'
+        respond(503, { error: 'no private path to this Account\'s Region', code: 'no-private-path' })
+        await settleLog(); emitLog()
+        return
+      }
       respond(502, { error: 'upstream unavailable' })
       await record(engine, summary, decision, served, 502)
       await settleLog()
@@ -787,7 +807,7 @@ export function createRouter(deps: RouterDeps): Router {
     log.usage = r.usage
     const tier = r.serviceTier ?? askedTier
     if (tier !== undefined) log.serviceTier = tier
-    log.costUsd = costFor(catalog, served, r.usage, tier)
+    log.costUsd = costFor(catalog, served, r.usage, tier, choice?.region)
     log.hitRate = hitRate(r.usage)
     if (r.usage === undefined && up.status < 400) {
       // No usage event at all (0.3c): the call was billed but its size is unknown, so log an approximate bound.

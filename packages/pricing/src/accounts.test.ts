@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { accountsIssues, modelRegions, validateAccountBoundary, type AccountsContext } from './accounts.ts'
 import { buildCatalog, isOffered, type IdsSnapshot, type PriceListSnapshot } from './build.ts'
-import { findModel, loadCatalog } from './catalog.ts'
+import { findModel, loadCatalog, validateCatalog } from './catalog.ts'
+import { priceIn } from './cost.ts'
 import { captureSnapshot, mergeSnapshots, type CaptureClients } from './capture.ts'
 import { discover } from './discover.ts'
 import { seedModelsFile, shippedModelsFile, toModelMeta, type ModelsFileV2, type StoredModel } from './meta.ts'
@@ -116,5 +117,67 @@ describe('Mantle models of other Regions', () => {
     expect(s.mantleModelIds).toEqual(['openai.gpt-6-astra'])
     expect(s.mantleRegionModelIds).toEqual({ 'us-east-1': ['openai.gpt-6.3-astra'] })
     expect(calls).toContain('prices:us-east-1')
+  })
+
+  it('a model offered in both Regions carries the other Region\'s prices; priceIn picks the serving Region\'s (N6)', () => {
+    const r = discover(seedModelsFile(shippedModelsFile(), NOW), snap(), NOW)
+    const s = snap()
+    const meta = { ...toModelMeta(get(r.file, 'openai.gpt-6.3-astra')), regions: ['us-east-1', 'us-west-2'] }
+    const west = { input_tokens_standard: 8, output_tokens_standard: 40, cache_read_tokens_standard: 0.4, cache_write_tokens_30m_standard: 10,
+      input_tokens_long_ctx_standard: 16, output_tokens_long_ctx_standard: 60, cache_read_tokens_long_ctx_standard: 0.8, cache_write_tokens_30m_long_ctx_standard: 20 }
+    const built = buildCatalog({ schemaVersion: 1, models: [meta] }, { capturedAt: '2026-12-20', region: 'us-west-2', rows: { ...s.rows, 'OpenAI GPT-6.3 Astra': west }, fallback: s.fallback, regionRows: s.regionRows! },
+      { ...s, mantleModelIds: ['openai.gpt-6.3-astra'] })
+    const e = built.models[0]!
+    expect(e).toMatchObject({ price: { input: 8, output: 40 }, priceSource: 'price-list:us-west-2' })
+    expect(e.regionPrices?.['us-east-1']).toMatchObject({ price: { input: 8.8, output: 44 }, priceSource: 'price-list:us-east-1' })
+    expect(() => validateCatalog({ ...built, models: [e] })).not.toThrow()
+    expect(priceIn(e, 'us-east-1')).toMatchObject({ price: { input: 8.8 }, longContext: { price: { input: 17.6 } }, priceSource: 'price-list:us-east-1' })
+    expect(priceIn(e, 'us-east-1').regionPrices).toBeUndefined()
+    expect(priceIn(e, 'us-west-2')).toBe(e)
+    expect(priceIn(e, undefined)).toBe(e)
+    expect(() => validateCatalog({ ...built, models: [{ ...e, regionPrices: { 'eu-west-1': e.regionPrices!['us-east-1']! } }] })).toThrow(/not one of regions/)
+  })
+
+  it('a Mantle model that moved to another Region stays offered: no retire-then-reoffer flap (S5)', () => {
+    const first = discover(seedModelsFile(shippedModelsFile(), NOW), snap(), NOW).file
+    const x = get(first, 'openai.gpt-6-astra')
+    const file: ModelsFileV2 = { ...first, models: first.models.map((m) => (m.modelId === x.modelId ? { ...m, regions: undefined } : m)) }
+    delete (file.models.find((m) => m.modelId === x.modelId) as StoredModel).regions
+    const s = snap()
+    s.mantleModelIds = [] // us-west-2 stops listing it
+    s.mantleRegionModelIds = { 'us-east-1': ['openai.gpt-6-astra', 'openai.gpt-6.3-astra'] }
+    const r = discover(file, s, NOW, { mantleRegions: ['us-east-1'] })
+    const after = get(r.file, 'openai.gpt-6-astra')
+    expect(after).toMatchObject({ regions: ['us-east-1'], state: x.state })
+    expect(after.state).not.toBe('retired')
+    expect(after.missedRefreshes).toBeUndefined()
+    expect(r.changes.filter((c) => c.modelId === 'openai.gpt-6-astra').map((c) => c.kind)).not.toContain('reoffered')
+  })
+
+  it('a Region dropped from the deployment drops out of the models\' Regions (S6)', () => {
+    const first = discover(seedModelsFile(shippedModelsFile(), NOW), snap(), NOW).file
+    const s = snap()
+    delete s.mantleRegionModelIds // us-east-1 is no longer listed at all
+    const kept = discover(first, s, NOW, { mantleRegions: ['us-east-1'] }) // still configured, listing unknown: kept
+    expect(get(kept.file, 'openai.gpt-6-astra').regions).toEqual(['us-east-1', 'us-west-2'])
+    expect(get(kept.file, 'openai.gpt-6.3-astra').regions).toEqual(['us-east-1'])
+    const dropped = discover(first, s, NOW, { mantleRegions: [] })
+    expect(get(dropped.file, 'openai.gpt-6-astra').regions).toBeUndefined() // the deploy Region only
+    expect(get(dropped.file, 'openai.gpt-6.3-astra').missedRefreshes ?? get(dropped.file, 'openai.gpt-6.3-astra').state).not.toBe(get(kept.file, 'openai.gpt-6.3-astra').missedRefreshes ?? get(kept.file, 'openai.gpt-6.3-astra').state)
+  })
+
+  it('a failed Price List read of an Account Region never fails the capture (N5); mantle=off skips the deploy Region listing (N7)', async () => {
+    const listed: string[] = []
+    const clients: CaptureClients = {
+      async *getProducts({ regionCode }) { if (regionCode === 'us-east-1') throw new Error('ThrottlingException') },
+      listInferenceProfiles: async () => [], listFoundationModels: async () => [],
+      listMantleModels: async (r) => { listed.push(r); return ['openai.gpt-6.3-astra'] },
+    }
+    const s = await captureSnapshot(clients, { region: 'us-west-2', skuNames: ['OpenAI GPT-6.3 Astra'], mantleRegions: ['us-east-1'], mantleDeployRegion: false, fallbackRegion: 'us-west-2' })
+    expect(listed).toEqual(['us-east-1'])
+    expect(s.mantleModelIds).toBeUndefined()
+    expect(s.mantleListingError).toBeUndefined()
+    expect(s.mantleRegionModelIds).toEqual({ 'us-east-1': ['openai.gpt-6.3-astra'] })
+    expect(s.regionRows).toBeUndefined()
   })
 })

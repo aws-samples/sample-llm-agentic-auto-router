@@ -5,7 +5,7 @@
 // config/redeliver repeats it. With nat-dns (ADR 0003) the DNS Firewall provider list is synced to the document
 // before config/active.json is written: before the transaction on activation (a failure activates nothing), and in
 // every delivery of a version not synced yet (a failure leaves it undelivered).
-import type { ActivateResponse, ConfigState, ConfigVersionMeta, Page, RouterConfigState, SwapEffect, ValidateResponse } from '@auto-router/console-contract'
+import { maskExternalIds, unmaskExternalIds, type ActivateResponse, type ConfigState, type ConfigVersionMeta, type Page, type RouterConfigState, type SwapEffect, type ValidateResponse } from '@auto-router/console-contract'
 import { policySwapEffects, validatePolicy } from '@auto-router/core/policy'
 import { hasAssessorAdapter } from '@auto-router/router'
 import { changedSections, validateConfigDocument, versionNumber, versionString, type DocResult } from '../config-doc.ts'
@@ -22,7 +22,12 @@ import { boundaryOf, documentRegistry, registryModelIds, registryObject, routing
 
 const ACTIVE_KEY = 'config/active.json'
 export const versionKey = (n: number) => `config/versions/${n}.json`
-const view = (v: StoredVersion): ConfigVersionMeta & { document: ConfigDocument } => ({ ...v.meta, document: v.document })
+// ExternalIds are write-only (PR #11 review N3): masked in every answer, restored from the stored document on save.
+const view = (v: StoredVersion): ConfigVersionMeta & { document: ConfigDocument } => ({ ...v.meta, document: maskExternalIds(v.document) })
+/** `raw` with masked ExternalIds restored from the effective document and the saved draft (then `extra`). */
+async function unmasked(deps: Deps, raw: unknown, extra: readonly unknown[] = []): Promise<unknown> {
+  return unmaskExternalIds(raw, [...extra, (await effectiveConfig(deps)).document, (await deps.console.getDraft())?.document])
+}
 
 /**
  * The configuration in force, as a version: the active console-written version (n ≥ 1), else the baked document
@@ -209,6 +214,7 @@ const activate: Handler = async (ctx) => {
   const eff = await effectiveConfig(deps)
   const prevDoc = eff.document ?? active.document
   let rollbackOf: string | undefined
+  let rollbackDoc: ConfigDocument | undefined
   if (body.rollbackOf !== undefined) {
     const n = versionNumber(body.rollbackOf)
     const bakedSha = typeof body.rollbackOf === 'string' ? BAKED_VERSION.exec(body.rollbackOf)?.[1]?.slice(1) : undefined
@@ -216,10 +222,11 @@ const activate: Handler = async (ctx) => {
     const old = bakedSha ? await deps.console.getBakedVersion(bakedSha) : n === undefined ? undefined : await deps.console.getVersion(n)
     if (!old || old.meta.version !== body.rollbackOf) throw new HttpError(404, 'not-found', 'rollbackOf: no such version')
     rollbackOf = old.meta.version
+    rollbackDoc = old.document
   }
   // Validated against the image the router runs now, also for a roll back (an old version may name a pack or a
   // model that is gone).
-  const r = await validateDraft(deps, body.document)
+  const r = await validateDraft(deps, await unmasked(deps, body.document, rollbackDoc ? [rollbackDoc] : []))
   if (!r.ok) failValidation(r)
   // identity require with no signing keys loaded would answer 401 to every request (0d, C2 review).
   if (r.document.identity?.mode === 'require' && prevDoc.identity?.mode !== 'require') {
@@ -286,11 +293,11 @@ export async function configState(deps: Deps): Promise<ConfigState> {
   const draft = await deps.console.getDraft()
   const eff = await effectiveConfig(deps)
   return {
-    effective: { ...eff.settings, sources: eff.sources, ...(eff.document ? { document: eff.document } : {}), ...(eff.baked ? { bakedVersion: eff.baked.version } : {}),
+    effective: { ...eff.settings, sources: eff.sources, ...(eff.document ? { document: maskExternalIds(eff.document) } : {}), ...(eff.baked ? { bakedVersion: eff.baked.version } : {}),
       ...(eff.bakedProviders ? { bakedProviders: eff.bakedProviders } : {}) },
     // What each running task really runs: its latest state line (≤ 15 min), not a scan of past config lines.
     reported: reportedConfigs(await freshStates(deps), eff.settings, deps.now()),
-    active: view(active) as ConfigState['active'], ...(draft ? { draft: draft as ConfigState['draft'] } : {}),
+    active: view(active) as ConfigState['active'], ...(draft ? { draft: { ...draft, document: maskExternalIds(draft.document) } as ConfigState['draft'] } : {}),
     router: await routerState(deps, active),
     delivery: pointer && pointer.n >= 1 && pointer.delivered === false ? { state: 'notDelivered', errorCode: 'delivery-failed' } : { state: 'delivered' },
     // Registry models are routable outside the IAM universe (external providers P3).
@@ -315,7 +322,7 @@ export const configHandlers = {
     requireObject(b.document, 'document')
     if (typeof b.baseVersion !== 'string' || versionNumber(b.baseVersion) === undefined) throw new HttpError(400, 'bad-request', 'baseVersion: a version string')
     // Drafts may be invalid (work in progress); validation happens on validate and activate.
-    const draft = { document: b.document as ConfigDocument, author: ctx.caller.key, updatedAt: iso(ctx.deps.now()), baseVersion: b.baseVersion }
+    const draft = { document: await unmasked(ctx.deps, b.document) as ConfigDocument, author: ctx.caller.key, updatedAt: iso(ctx.deps.now()), baseVersion: b.baseVersion }
     await ctx.deps.console.putDraft(draft)
     await audit(ctx, { action: 'config.draft', target: 'config:draft', summary: `draft saved on ${b.baseVersion}` })
     return { body: await configState(ctx.deps) }
@@ -351,7 +358,7 @@ export const configHandlers = {
   'admin.config.validate': async ({ event, deps }: Ctx) => {
     const b = requireObject(jsonBody(event))
     await activeVersion(deps) // 503 config-unavailable when nothing can be compared against
-    const r = await validateDraft(deps, b.document)
+    const r = await validateDraft(deps, await unmasked(deps, b.document))
     const eff = await effectiveConfig(deps)
     const prev = eff.document
     const body: ValidateResponse & { warnings: unknown[] } = r.ok

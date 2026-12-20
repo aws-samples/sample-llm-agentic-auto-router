@@ -1615,7 +1615,7 @@
   "accounts.form.roleArn": "角色 ARN",
   "accounts.form.roleArn.help": "Router 在该账户中扮演的角色，名称必须以边界的前缀开头。",
   "accounts.form.externalId": "External ID",
-  "accounts.form.externalId.help": "该角色信任策略里的 ExternalId。",
+  "accounts.form.externalId.help": "该角色信任策略里的 ExternalId。只写：已保存的值显示为 ********，不替换就保留原值。",
   "accounts.form.home": "这是主 AWS 账户在另一个 Region：由 router 任务角色直接签名，没有角色和 External ID。",
   "accounts.form.models.help": "该账户承载的模型。部署 Region 之外只能是该 Region 提供的 Mantle 模型。"
 }

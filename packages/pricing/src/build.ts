@@ -3,7 +3,7 @@
 // scripts/build-catalog.ts, by store.ts (buildFromStore) and by the tests (which rebuild every bundled catalog and
 // compare). buildCatalog itself is not exported publicly; the types are.
 import { PRICED_SERVICE_TIERS } from './catalog.ts'
-import type { CacheTtl, ModelPrice, PriceCatalog, PricedServiceTier, ServiceTier, TierPrice, UsdPerMTok } from './types.ts'
+import type { CacheTtl, ModelPrice, PriceCatalog, PricedServiceTier, RegionPrice, ServiceTier, TierPrice, UsdPerMTok } from './types.ts'
 
 export type SkuScheme = 'claude' | 'claude-legacy' | 'gpt' | 'mantle'
 
@@ -244,7 +244,29 @@ export function buildCatalog(models: ModelsFile, prices: PriceListSnapshot, ids:
       return { price: p, ...(lc ? { longContext: lc } : {}) }
     }, 'no Price List row') : { notes: '' }
     const source = fb ? `price-list:${fb.region} global SKU (no ${region} SKU published)` : `price-list:${priceRegion}`
-    out.push(toEntry(meta, base.price, longPrice, `${source}${tiers.notes}`, tiers.prices))
+    const entry = toEntry(meta, base.price, longPrice, `${source}${tiers.notes}`, tiers.prices)
+    // A Mantle model offered in more Regions: each other Region with captured rows prices its own Accounts (ADR 0006).
+    if (meta.service === 'mantle') {
+      const regionPrices: Record<string, RegionPrice> = {}
+      for (const r of mantleRegionsOf(meta, region)) {
+        if (r === priceRegion) continue
+        const rr = r === region ? prices.rows[meta.sku.name] : prices.regionRows?.[r]?.[meta.sku.name]
+        const rb = rr ? priceFrom(meta, rr, false).price : undefined
+        if (!rr || !rb) continue
+        const rl = meta.longContextAboveTokens !== undefined ? priceFrom(meta, rr, true).price ?? meta.modelCardPrice?.longContext : undefined
+        if (meta.longContextAboveTokens !== undefined && !rl) continue
+        const rt = prices.tierRows ? tierPricesOf(meta, rb, rl, (t) => {
+          const p = priceFrom(meta, rr, false, t).price
+          if (!p) return undefined
+          const lc = meta.longContextAboveTokens !== undefined ? priceFrom(meta, rr, true, t).price : undefined
+          return { price: p, ...(lc ? { longContext: lc } : {}) }
+        }, 'no Price List row') : { notes: '' }
+        regionPrices[r] = { price: rb, ...(rl && meta.longContextAboveTokens !== undefined ? { longContext: { aboveTokens: meta.longContextAboveTokens, price: rl } } : {}),
+          ...(rt.prices ? { tierPrices: rt.prices } : {}), priceSource: `price-list:${r}${rt.notes}` }
+      }
+      if (Object.keys(regionPrices).length) entry.regionPrices = regionPrices
+    }
+    out.push(entry)
   }
   const asOf = o.asOf ?? prices.capturedAt
   return {
