@@ -6,7 +6,7 @@ import { InMemoryStateStore, validatePolicy } from '@auto-router/core'
 import { findModel, loadCatalog, type AccountBoundary, type ModelPrice, type PriceCatalog } from '@auto-router/pricing'
 import type { AccountSigners } from './accounts.ts'
 import { createRuntime, type RuntimeRef } from './runtime.ts'
-import { ALERT_EVERY_MS, chooseAccount, classifyFailure, COOLDOWN, Cooldowns, isOutputCutoff } from './selection.ts'
+import { ALERT_EVERY_MS, chooseAccount, classifyFailure, COOLDOWN, Cooldowns, isOutputCutoff, redactIds } from './selection.ts'
 import { bakedDocument } from './settings.ts'
 import { bodyErrorCode, finishOf, mayFinish } from './stream.ts'
 import { compatReply, hopHeaders, HAIKU, HAIKU_JP, startFakeBedrock, startFakeMantle, startRouter, testPolicy, waitForRequests, type Recorded, type Reply } from './test-helpers.ts'
@@ -560,5 +560,33 @@ describe('Account rules with Accounts (review B1, S1, S3-S10)', () => {
     expect(mayFinish('anthropic-messages', '{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}')).toBe(true)
     expect(mayFinish('openai-responses', '{"type":"response.output_text.delta","delta":"x"}')).toBe(false)
     expect(mayFinish('openai-responses', '{"type":"response.incomplete","response":{}}')).toBe(true)
+  })
+})
+
+describe('error body redaction keeps JSON valid (re-review R1)', () => {
+  const ARN_B = 'arn:aws:sts::222222222222:assumed-role/llmar-bedrock-invoke/llmar-b'
+  it('the AWS envelope, the Anthropic shape and the OpenAI shape stay valid JSON with their type and code', () => {
+    const aws = JSON.stringify({ message: `User: ${ARN_B} is not authorized to perform: bedrock:InvokeModel on account 222222222222` })
+    expect(JSON.parse(redactIds(aws))).toEqual({ message: 'User: arn:<redacted> is not authorized to perform: bedrock:InvokeModel on account <account>' })
+    const anthropic = JSON.stringify({ type: 'error', error: { type: 'permission_error', message: `denied for ${ARN_B}` } })
+    expect(JSON.parse(redactIds(anthropic))).toEqual({ type: 'error', error: { type: 'permission_error', message: 'denied for arn:<redacted>' } })
+    const openai = JSON.stringify({ error: { message: `no access in 222222222222`, type: 'invalid_request_error', param: null, code: 'access_denied' } })
+    expect(JSON.parse(redactIds(openai))).toEqual({ error: { message: 'no access in <account>', type: 'invalid_request_error', param: null, code: 'access_denied' } })
+  })
+  it('an ARN next to an escaped quote ends at the quote: the body stays valid JSON', () => {
+    const body = `{"message":"resource \\"${ARN_B}\\" is denied"}`
+    const out = redactIds(body)
+    expect(() => JSON.parse(out)).not.toThrow()
+    expect(JSON.parse(out)).toEqual({ message: 'resource "arn:<redacted>" is denied' })
+  })
+  it('numbers, keys and codes are never touched; a body without ids is returned byte for byte', () => {
+    const body = '{"error":{"code":"123456789012","type":"x","limit":123456789012,"tokens":[123456789012]},"123456789012":"k"}'
+    expect(redactIds(body)).toBe(body)
+    const plain = '{ "message" : "Too many requests" }'
+    expect(redactIds(plain)).toBe(plain)
+    expect(redactIds('{"message":"a 1234567890123 and 3.123456789012 and 123456789012"}')).toBe('{"message":"a 1234567890123 and 3.123456789012 and <account>"}')
+  })
+  it('a body that is not JSON gets the text redaction', () => {
+    expect(redactIds(`<Error>User: ${ARN_B} in 222222222222</Error>`)).toBe('<Error>User: arn:<redacted> in <account></Error>')
   })
 })

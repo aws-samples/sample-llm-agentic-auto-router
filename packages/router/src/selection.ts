@@ -197,11 +197,37 @@ export function isOutputCutoff(finish: string | undefined, outputTokens: number 
   return (requestedMax === undefined || outputTokens < requestedMax) && (modelMax === undefined || outputTokens < modelMax)
 }
 
+/** An ARN, up to the first character that cannot be in one inside a message (a quote, a backslash, whitespace, …). */
+const ARN = /arn:aws[a-z-]*:[A-Za-z0-9-]*:[a-z0-9-]*:\d{0,12}:[^\s"'\\,;()<>]*/g
+/** A 12-digit run on its own (not part of a longer number or a decimal): an AWS account id. */
+const ACCOUNT_ID = /(?<![\d.])\d{12}(?![\d.])/g
+/** Keys whose string values are codes clients act on: never changed. */
+const CODE_KEYS = new Set(['type', 'code', '__type', 'param'])
+
+/** A message text with ARNs and account ids replaced. */
+export const redactText = (t: string): string => t.replace(ARN, 'arn:<redacted>').replace(ACCOUNT_ID, '<account>')
+
 /**
- * An upstream error body with account ids and ARNs replaced (review S6): every Account, the Home account included, may
- * name a principal or resource in its message ("User: arn:aws:sts::<id>:assumed-role/…"). The JSON shape, the error
- * type and code stay; only the identifying substrings change.
+ * An upstream error body with account ids and ARNs replaced (review S6, R1): every Account, the Home account included,
+ * may name a principal or resource in its message ("User: arn:aws:sts::<id>:assumed-role/…"). A JSON body is redacted
+ * only inside its string values (never keys, numbers, or the type / code fields), and re-serialized only when something
+ * changed, so it stays valid JSON with its type and code; a body that is not JSON gets the text redaction.
  */
 export function redactIds(text: string): string {
-  return text.replace(/arn:aws[a-z-]*:[A-Za-z0-9-]*:[a-z0-9-]*:\d{0,12}:[^\s"',;)]*/g, 'arn:<redacted>').replace(/(?<![\d.])\d{12}(?![\d.])/g, '<account>')
+  let json: unknown
+  try { json = JSON.parse(text) } catch { return redactText(text) }
+  let changed = false
+  const walk = (v: unknown, key?: string): unknown => {
+    if (typeof v === 'string') {
+      if (key !== undefined && CODE_KEYS.has(key)) return v
+      const r = redactText(v)
+      if (r !== v) changed = true
+      return r
+    }
+    if (Array.isArray(v)) return v.map((x) => walk(x))
+    if (v !== null && typeof v === 'object') return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, walk(x, k)]))
+    return v
+  }
+  const out = walk(json)
+  return changed ? JSON.stringify(out) : text
 }
