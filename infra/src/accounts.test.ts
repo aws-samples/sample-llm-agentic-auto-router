@@ -74,6 +74,10 @@ describe('router stack with Accounts (cdk-nag green)', () => {
         Condition: { StringEquals: { 'aws:PrincipalAccount': [B, C] }, ArnLike: { 'aws:PrincipalArn': 'arn:aws:iam::*:role/llmar-bedrock-*' } } }))
     }
   })
+  it('publishes the router subnets\' route tables for the link stacks', () => {
+    expect(ofType(res, 'AWS::SSM::Parameter').map(([, x]) => x.Properties?.Name)).toContain('/llmar/router/route-tables')
+    expect(ofType(router(settings({ mantle: 'on' })).res, 'AWS::SSM::Parameter').map(([, x]) => x.Properties?.Name)).not.toContain('/llmar/router/route-tables')
+  })
   it('router SG reaches the us-east-1 VPC on 443; the router knows the boundary; catalog-refresh lists both Regions', () => {
     const sg = ofType(res, 'AWS::EC2::SecurityGroup').find(([, x]) => x.Properties?.GroupName === 'llmar-router')?.[1]
     expect(sg?.Properties?.SecurityGroupEgress).toContainEqual(expect.objectContaining({ CidrIp: '10.91.0.0/24', FromPort: 443, ToPort: 443 }))
@@ -124,6 +128,7 @@ describe('the private path to bedrock-mantle in us-east-1', () => {
     expect(zone?.VPCs).toEqual([{ VPCId: expect.any(String), VPCRegion: REGION }])
     expect(ofType(r, 'AWS::Route53::RecordSet')[0]?.[1].Properties).toMatchObject({ Name: 'bedrock-mantle.us-east-1.api.aws', Type: 'A' })
     const routes = ofType(l, 'AWS::EC2::Route').map(([, x]) => x.Properties)
-    expect(routes.every((x) => x?.DestinationCidrBlock === '10.91.0.0/24')).toBe(true)
+    expect(routes.map((x) => x?.DestinationCidrBlock)).toEqual(['10.91.0.0/24', '10.91.0.0/24'])
+    expect(JSON.stringify(routes)).toContain('Fn::Split')
   })
 })

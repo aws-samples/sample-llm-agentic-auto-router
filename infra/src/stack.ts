@@ -26,7 +26,7 @@ import {
   type DeployModels,
 } from './models.ts'
 import { EgressFirewall, EgressNatDns } from './egress.ts'
-import type { Settings } from './settings.ts'
+import { routerRouteTablesParam, type Settings } from './settings.ts'
 
 export const ROUTER_PORT = 8080
 /** REST API stage name: the gateway appends the operation path, so `/v1/messages` maps with no providerPath. */
@@ -789,6 +789,9 @@ export class RouterStack extends Stack {
       providerDnsSyncFunction: natDns ? n('provider-dns-sync') : 'none',
       accountBoundary: JSON.stringify(acct),
     }
+    // The router subnets' route tables for the <prefix>-mantle-link-<region> stacks (only with Account Regions).
+    if (acct.regions.length) new ssm.StringParameter(this, 'Param-routeTables', { parameterName: routerRouteTablesParam(cfg.prefix),
+      stringValue: Fn.join(',', vpc.isolatedSubnets.map((x) => x.routeTable.routeTableId)), description: 'llm-auto-router router subnet route tables (read by the mantle link stacks)' })
     for (const [k, v] of Object.entries(params) as Array<[RouterParam, string]>) {
       new ssm.StringParameter(this, `Param-${k}`, { parameterName: routerParamName(cfg.prefix, k), stringValue: v, description: `llm-auto-router ${k} (read by the console stack)` })
     }

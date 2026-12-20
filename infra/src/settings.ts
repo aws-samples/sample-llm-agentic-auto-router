@@ -428,3 +428,6 @@ function accountsDeploy(str: (k: string) => string | undefined, prefix: string, 
   if (new Set(Object.values(regionCidrs)).size !== Object.keys(regionCidrs).length) issues.push('accountRegionCidrs: every Region needs its own CIDR')
   return { boundary, regionCidrs }
 }
+
+/** SSM parameter (router stack, with -c accountRegions): the router subnets' route table ids, comma-separated, for the link stacks. */
+export const routerRouteTablesParam = (prefix: string): string => `/${prefix}/router/route-tables`

@@ -9,11 +9,11 @@
 // No NAT and no internet route anywhere. Deploy order: router stack, then these two (they look up the router VPC by
 // its Name tag); destroy them before the router stack. The router stack already opens 443 from its SG to the CIDR and
 // allows the name in the nat-dns DNS Firewall list.
-import { Aws, CfnOutput, Fn, RemovalPolicy, Stack, Tags, aws_ec2 as ec2, aws_iam as iam, aws_logs as logs, aws_route53 as route53, type StackProps } from 'aws-cdk-lib'
+import { Aws, CfnOutput, Fn, RemovalPolicy, Stack, Tags, aws_ec2 as ec2, aws_iam as iam, aws_logs as logs, aws_route53 as route53, aws_ssm as ssm, type StackProps } from 'aws-cdk-lib'
 import type { Construct } from 'constructs'
 import { MANTLE_ACTIONS } from '@auto-router/catalog-service'
 import type { AccountBoundary } from '@auto-router/pricing'
-import { ROUTER_SUBNET_CIDRS, ROUTER_VPC_CIDR } from './settings.ts'
+import { routerRouteTablesParam, ROUTER_SUBNET_CIDRS, ROUTER_VPC_CIDR } from './settings.ts'
 import { accountEndpointStatements } from './stack.ts'
 
 export interface MantleRegionProps extends StackProps {
@@ -31,9 +31,12 @@ export const mantleHostOf = (region: string): string => `bedrock-mantle.${region
 export const mantleRegionStackName = (prefix: string, region: string): string => `${prefix}-mantle-${region}`
 export const mantleLinkStackName = (prefix: string, region: string): string => `${prefix}-mantle-link-${region}`
 
-/** The router VPC, looked up by its Name tag (`<prefix>-vpc`) in the deploy Region. */
+/**
+ * The router VPC, looked up by its Name tag (`<prefix>-vpc`) in the deploy Region: its id only (subnets are grouped by
+ * their Name tag, since the NAT subnets of an egress mode carry no aws-cdk:subnet-name tag).
+ */
 const routerVpc = (scope: Construct, prefix: string, homeRegion: string): ec2.IVpc =>
-  ec2.Vpc.fromLookup(scope, 'RouterVpc', { vpcName: `${prefix}-vpc`, region: homeRegion, subnetGroupNameTag: 'aws-cdk:subnet-name' })
+  ec2.Vpc.fromLookup(scope, 'RouterVpc', { vpcName: `${prefix}-vpc`, region: homeRegion, subnetGroupNameTag: 'Name' })
 
 export class MantleRegionStack extends Stack {
   readonly peering: ec2.CfnVPCPeeringConnection
@@ -92,8 +95,9 @@ export interface MantleLinkProps extends StackProps {
 export class MantleLinkStack extends Stack {
   constructor(scope: Construct, id: string, props: MantleLinkProps) {
     super(scope, id, { ...props, crossRegionReferences: true })
-    const router = routerVpc(this, props.prefix, props.homeRegion)
-    router.isolatedSubnets.forEach((s, i) => new ec2.CfnRoute(this, `ToMantle${i}`, { routeTableId: s.routeTable.routeTableId, destinationCidrBlock: props.cidr, vpcPeeringConnectionId: props.peeringId }))
+    // The router subnets' route tables, as the router stack publishes them (an SSM parameter, read at deploy time).
+    const tables = Fn.split(',', ssm.StringParameter.valueForStringParameter(this, routerRouteTablesParam(props.prefix)), ROUTER_SUBNET_CIDRS.length)
+    ROUTER_SUBNET_CIDRS.forEach((_, i) => new ec2.CfnRoute(this, `ToMantle${i}`, { routeTableId: Fn.select(i, tables), destinationCidrBlock: props.cidr, vpcPeeringConnectionId: props.peeringId }))
     for (const [k, v] of Object.entries(props.tags)) Tags.of(this).add(k, v)
   }
 }
