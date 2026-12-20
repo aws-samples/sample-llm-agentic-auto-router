@@ -35,7 +35,10 @@ interface Shared {
 // Per StateStore object, so the engines of different configuration generations that share the router's store share
 // the write order and the carried projections.
 const shared = new WeakMap<StateStore, Shared>()
-export function sharedOf(store: StateStore): Shared {
+/** A wrapping store (decide()'s read observer) names the store it wraps here: they share one Shared. */
+export const BASE_STORE: unique symbol = Symbol('base-store')
+export function sharedOf(store0: StateStore): Shared {
+  const store = (store0 as StateStore & { [BASE_STORE]?: StateStore })[BASE_STORE] ?? store0
   let s = shared.get(store)
   if (s === undefined) {
     s = { queue: new Map(), carried: new Map() }

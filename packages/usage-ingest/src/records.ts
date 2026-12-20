@@ -13,7 +13,7 @@
 // (baseline tier → served model's tier) is a rollup read. Money is integer nano-USD everywhere.
 import type { Policy } from '@auto-router/core'
 import { nano } from './savings.ts'
-import type { PriceCatalog } from '@auto-router/pricing'
+import { ACCOUNT_CODE_PATTERN, type PriceCatalog } from '@auto-router/pricing'
 import { BASELINE_TAG, BASELINES, parseReason, projectedOf, tierOfPoolModel, type LineFigures } from './savings.ts'
 import type { ConfigLine, Item, ItemKey, Principal, ResolvedConfig, RouterLine, TxAdd, TxPut } from './types.ts'
 import { familyAdd } from './family.ts'
@@ -226,6 +226,9 @@ function tierList(v: unknown): string[] | undefined {
   return HOLD_TIERS.filter((t) => v.includes(t))
 }
 
+/** An Account code as the router logs it (pricing ACCOUNT_CODE_PATTERN or the Home account), else undefined. */
+const accountCode = (v: unknown): string | undefined => (typeof v === 'string' && ACCOUNT_CODE_PATTERN.test(v) ? v : undefined)
+
 const dropZero = (r: Record<string, number>): Record<string, number> => Object.fromEntries(Object.entries(r).filter(([, v]) => v !== 0))
 
 function recordFields(line: RouterLine, f: LineFigures, resolved: ResolvedConfig | undefined, catalog: PriceCatalog, principal: string): Item {
@@ -239,6 +242,13 @@ function recordFields(line: RouterLine, f: LineFigures, resolved: ResolvedConfig
     dialect: line.dialect, requested: line.requested, session: line.session, lineage: line.lineage,
     configVersion: line.configVersion, catalogVersion: line.catalogVersion,
     servedModel: served,
+    // The serving Account (a code; anything else is dropped) and what moved it (codes only).
+    account: accountCode(line.account),
+    accountRegion: typeof line.accountRegion === 'string' && /^[a-z]{2}(-[a-z]+)+-\d$/.test(line.accountRegion) ? line.accountRegion : undefined,
+    accountRetries: Array.isArray(line.accountRetries) && line.accountRetries.length ? line.accountRetries.length : undefined,
+    accountSwitchedFrom: accountCode(line.accountSwitchedFrom),
+    accountSwitchBound: line.accountSwitchBound === true ? true : undefined,
+    outputCutoff: line.outputCutoff === true ? true : undefined,
     servedTier: servedTierOf(line, policy, catalog),
     serviceTier: typeof line.serviceTier === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(line.serviceTier) ? line.serviceTier : undefined,
     servedDiffers: d && served && served !== d.model ? true : undefined,

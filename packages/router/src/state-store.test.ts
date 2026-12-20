@@ -249,6 +249,44 @@ describe('router on a shared state table', () => {
   })
 })
 
+describe('Account assignments in DynamoDB items (PR 4)', () => {
+  it('an item written before Accounts (no accounts field) loads, keeps its fields, and gains the assignment on the next call', async () => {
+    const db = fakeDynamo()
+    const fake = await startFakeBedrock(() => ({ chunks: ['{"id":"msg_1","type":"message","usage":{"input_tokens":10,"output_tokens":2}}'] }))
+    // A fresh process (no local copy) reads every state from the table.
+    const task = () => startRouter(fake.url, { store: store(db, [], new InMemoryStateStore()) })
+    const a = await task()
+    try {
+      const call = (url: string, messages: unknown[]) => fetch(url + '/v1/messages', { method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-claude-code-session-id': 'sess-old', ...hopHeaders() },
+        body: JSON.stringify({ model: 'auto:fast', max_tokens: 16, messages }) })
+      expect((await call(a.url, [{ role: 'user', content: 'hi' }])).status).toBe(200)
+      await vi.waitFor(() => expect(a.logs).toHaveLength(1))
+      // Make the stored item an old one: drop the accounts field from its JSON.
+      const [pk, item] = [...db.items.entries()].find(([, it]) => it.v?.S?.includes('"accounts"')) as [string, Item]
+      const old = JSON.parse(item.v!.S!) as SessionState & { accounts?: unknown }
+      expect(old.accounts).toEqual({ home: 'home' })
+      delete old.accounts
+      db.items.set(pk, { ...item, v: { S: JSON.stringify(old) } })
+      const b = await task()
+      try {
+        const r = await call(b.url, [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'more' }])
+        expect(r.status).toBe(200)
+        expect(r.headers.get('x-router-model')).toBe(HAIKU)
+        await vi.waitFor(() => expect(b.logs).toHaveLength(1))
+        expect(b.logs[0]).toMatchObject({ account: 'home' })
+        expect(b.logs[0]!.accountSwitchedFrom).toBeUndefined()
+        const now = JSON.parse((db.items.get(pk) as Item).v!.S!) as SessionState
+        expect(now).toMatchObject({ accounts: { home: 'home' }, current: HAIKU })
+        expect(now.turns).toBeGreaterThan(old.turns)
+        expect(now.accountSwitches).toBeUndefined()
+      } finally { await b.close() }
+    } finally {
+      await Promise.all([a.close(), fake.close()])
+    }
+  })
+})
+
 describe('DynamoStateStore root lanes (ADR 0004)', () => {
   it('a root keeps its first lane; another task reads it; the root item keeps its lineage index', async () => {
     const db = fakeDynamo()

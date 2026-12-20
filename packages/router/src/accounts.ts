@@ -4,11 +4,10 @@
 // - An Account in another AWS account is signed with temporary credentials from STS AssumeRole (with its ExternalId),
 //   called through the Region's STS interface endpoint and signed by the task role. They are cached per Account and
 //   refreshed REFRESH_MARGIN_MS before they expire; a role chain is capped at one hour, so DurationSeconds is 3600.
-// - PR 3 picks the first Account that serves the model (the Home account first); weighted, sticky selection with
-//   cooldowns is PR 4. Logs and errors carry the Account code and error codes only: never account ids, ARNs or the
-//   ExternalId.
+// - Which Account serves a request (weighted, sticky, with cooldowns) is selection.ts. Logs and errors carry the
+//   Account code and error codes only: never account ids, ARNs or the ExternalId.
 import { createHash } from 'node:crypto'
-import { accountServes, HOME_ACCOUNT_CODE, homeWeightOf, modelRegions, type AccountsSection, type BedrockAccount, type ModelPrice } from '@auto-router/pricing'
+import type { BedrockAccount } from '@auto-router/pricing'
 import { createSigV4Signer, forward, type Signer } from './forward.ts'
 
 export type BedrockSigningName = 'bedrock' | 'bedrock-mantle'
@@ -81,22 +80,6 @@ export function assumeRoleCredentials(account: Pick<BedrockAccount, 'code' | 'ro
 
 /** What serves a request: an Account code, its Region, and (for another AWS account) the Account itself. */
 export interface AccountChoice { code: string; region: string; account?: BedrockAccount; fallback?: true }
-
-/**
- * The Account for `model` (PR 3: the first that serves it). The Home account serves every catalog model its Region
- * offers, unless its weight is 0; then the first enabled Account with a weight above 0 that lists the model. With none,
- * a Home account at weight 0 that offers the model still serves it (`fallback`), so a weight of 0 never takes a model
- * offline. Undefined: no Account can serve the model (e.g. a Mantle model of another Region without an Account there).
- */
-export function pickAccount(model: string, entry: ModelPrice | undefined, section: AccountsSection | undefined, deployRegion: string): AccountChoice | undefined {
-  // A model without a catalog entry (e.g. a hard-locked lineage's model that left the catalog) is a bedrock-runtime id:
-  // the Home account serves it, as before Accounts.
-  const homeServes = entry === undefined || modelRegions(entry, deployRegion).includes(deployRegion)
-  if (homeServes && homeWeightOf(section) > 0) return { code: HOME_ACCOUNT_CODE, region: deployRegion }
-  const a = (section?.accounts ?? []).find((x) => x.enabled && x.weight > 0 && accountServes(x, model, entry, deployRegion))
-  if (a) return { code: a.code, region: a.region, account: a }
-  return homeServes ? { code: HOME_ACCOUNT_CODE, region: deployRegion, fallback: true } : undefined
-}
 
 export interface AccountSignerOptions {
   /** The deploy Region and the Home AWS account. */

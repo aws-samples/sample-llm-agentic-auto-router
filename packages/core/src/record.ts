@@ -70,9 +70,11 @@ async function recordNow(
 
   // 1. Failures never touch cache state or counters; 429/5xx arm failover for the next decide().
   if (outcome.status >= 400) {
-    if (outcome.status === 429 || outcome.status >= 500) {
-      state.lastFailure = { model: served, status: outcome.status, atMs: nowMs }
-      state.failureStatus = { ...state.failureStatus, [served]: outcome.status }
+    if ((outcome.status === 429 || outcome.status >= 500 || outcome.capacity === true) && outcome.accountFailover !== true) {
+      // A capacity failure with another status (ServiceQuotaExceededException, 400) is recorded as a 429.
+      const status = outcome.status === 429 || outcome.status >= 500 ? outcome.status : 429
+      state.lastFailure = { model: served, status, atMs: nowMs }
+      state.failureStatus = { ...state.failureStatus, [served]: status }
       setFailures(state, { ...state.failures, [served]: nowMs }, nowMs, policy.failover.windowMs, failureBound)
       await store.put(state)
       if (waits.has('assessment')) writeLate(ctx, s, decision, late as Late, new Set(['assessment']), { turnKey, prev: state.current, served, nowMs, ok: false })
@@ -127,6 +129,21 @@ async function recordNow(
     const rest = { ...state.failures }
     delete rest[served]
     setFailures(state, rest, nowMs, policy.failover.windowMs, failureBound)
+  }
+
+  // Bedrock Accounts (ADR 0006): prompt caches are per account, so a new assignment within a serving set starts that
+  // set's models cold (the served model and its set's other models); models of other serving sets keep theirs.
+  // Review N2: two tasks drawing a lineage's first assignment at once both record; the last write wins (rare: the
+  // other task's next call then counts one switch).
+  const acct = outcome.account
+  if (acct !== undefined) {
+    const was = state.accounts?.[acct.set]
+    if (was !== undefined && was !== acct.code) {
+      result.accountSwitchedFrom = was
+      for (const m of [served, ...(acct.setModels ?? [])]) delete state.perModel[m]
+      state.accountSwitches = (state.accountSwitches ?? 0) + 1
+    }
+    if (was !== acct.code) state.accounts = { ...state.accounts, [acct.set]: acct.code }
   }
 
   // 3. Cache state for the served model: up to 4 prefix records (forks keep the parent's record).
@@ -194,8 +211,8 @@ async function recordNow(
   // current model's entry stays, because idle-expired detection reads it.
   pruneExpired(state, at)
 
-  // 4. Miss attribution, only with real usage.
-  if (usage && expected > 0 && expected >= minTokensOf(decision.model) && usage.cacheReadTokens < 0.5 * expected) {
+  // 4. Miss attribution, only with real usage. An Account switch is reported as such, not also as a miss.
+  if (usage && result.accountSwitchedFrom === undefined && expected > 0 && expected >= minTokensOf(decision.model) && usage.cacheReadTokens < 0.5 * expected) {
     const miss: MissAttribution = { reason: 'unknown', expectedTokens: expected, readTokens: usage.cacheReadTokens }
     if (servedDiffers) miss.reason = 'model_changed'
     else if (preEntry && matched && at - matched.touchMs > 0.8 * recordTtlMs(matched, preEntry)) miss.reason = 'ttl_expired'
@@ -223,6 +240,8 @@ async function recordNow(
     const e = state.perModel[served]
     if (e) alias.perModel[served] = e
     if (state.lastPrefixHash !== undefined) alias.lastPrefixHash = state.lastPrefixHash
+    // A chain stays on its Account: the alias carries the assignments (chains without session headers read them here).
+    if (state.accounts !== undefined) alias.accounts = { ...state.accounts }
     await store.put(alias)
   }
 

@@ -92,6 +92,14 @@ export interface RouterLine {
   catalogVersion?: string
   decision?: DecisionLine
   servedModel?: string
+  /** Bedrock Accounts (router PR 4): the serving Account's code (never an account id), its retries and lineage moves. */
+  account?: string
+  /** The serving Account's Region when it is not the deploy Region: the router priced the call there. */
+  accountRegion?: string
+  accountRetries?: Array<{ from?: string; to?: string; status?: number | string; code?: string }>
+  accountSwitchedFrom?: string
+  accountSwitchBound?: boolean
+  outputCutoff?: boolean
   /**
    * OpenAI shapes: the Bedrock service tier that served the request (router log field since 11-17; absent on older
    * lines and Messages = default). `costUsd` was priced at it, and so is every figure of the served model.

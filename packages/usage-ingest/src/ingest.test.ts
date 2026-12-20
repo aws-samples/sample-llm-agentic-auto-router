@@ -123,6 +123,15 @@ describe('ingest over 0d fixtures', () => {
     expect(store.records().map((r) => r.upstreamError)).toEqual(['ValidationException', undefined, undefined])
   })
 
+  it('stores the serving Account as a code with its retries and moves; anything else is dropped (PR 4)', async () => {
+    const store = new FakeStore()
+    await ingest(payload([
+      { ...F1[0]!, account: 'b-use1', accountRetries: [{ from: 'home', to: 'b-use1', status: 429, code: 'ThrottlingException' }], accountSwitchedFrom: 'home', accountSwitchBound: true, outputCutoff: true },
+      { ...F2[0]!, account: '222222222222', accountSwitchedFrom: 'arn:aws:iam::x' }, F3[0]!]), deps(store))
+    expect(store.records().map((r) => [r.account, r.accountRetries, r.accountSwitchedFrom, r.accountSwitchBound, r.outputCutoff]))
+      .toEqual([['b-use1', 1, 'home', true, true], [undefined, undefined, undefined, undefined, undefined], [undefined, undefined, undefined, undefined, undefined]])
+  })
+
   it('is idempotent: a re-delivered batch adds nothing; a partly new batch adds only the new lines', async () => {
     const store = new FakeStore()
     await ingest(payload(as(alice, F1)), deps(store))

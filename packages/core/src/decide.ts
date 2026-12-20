@@ -2,7 +2,7 @@
 import { cachedAssessment, memoKey, opinionOf, remember, runAssessor, turnKeyOf, type AssessorConfig } from './assess.ts'
 import { tierWithinCap, type Cap } from './cap.ts'
 import { estimateCost } from './cost.ts'
-import { lateOf, sharedOf, type Carried, type DecisionPatch, type DeferredField, type LateRegistry } from './deferred.ts'
+import { BASE_STORE, lateOf, sharedOf, type Carried, type DecisionPatch, type DeferredField, type LateRegistry } from './deferred.ts'
 import { laneModelIds, laneOfAlias, STRIP_KEYS_MAX, STRIPPABLE_TAGS, tierRank, TIERS, type LineageKind, type Policy, type PolicyRule, type PoolEntry, type Portability, type Tier } from './policy.ts'
 import { requestedServiceTier, tierPrice, type Dialect, type ModelPrice } from './pricing-types.ts'
 import { templateFamilyOf } from './summarize/index.ts'
@@ -111,7 +111,38 @@ export const BREAK_POINTS: ReadonlySet<DecisionPoint> = new Set(['session-start'
 /** Points where a lineage keeps its model whatever the policy or cap says (I3). */
 const HOLD_POINTS: ReadonlySet<DecisionPoint> = new Set(['hard-lock-tool-loop', 'hard-lock-response-chain', 'hard-lock-state', 'failover'])
 
-export async function decide(ctx: DecideContext, s: RequestSummary, extras?: DecideExtras): Promise<Decision> {
+export async function decide(ctx0: DecideContext, s: RequestSummary, extras?: DecideExtras): Promise<Decision> {
+  // The state reads of this call are observed (never cached), so the Account assignments below cost no extra read.
+  const seen = observeGets(ctx0.store)
+  const d = await decideAny({ ...ctx0, store: seen.store }, s, extras)
+  seen.end()
+  // Synchronous when decide() read the keys (no extra await: callers racing a deferred write see the same timing).
+  const own = seen.last.has(s.session.lineage) ? seen.last.get(s.session.lineage) : await ctx0.store.get(s.session.lineage)
+  let accounts = own?.accounts
+  if (own === undefined && s.previousResponseId && s.hints.sideCall === undefined) {
+    const alias = `resp:${s.previousResponseId}`
+    accounts = (seen.last.has(alias) ? seen.last.get(alias) : await ctx0.store.get(alias))?.accounts
+  }
+  return accounts === undefined ? d : { ...d, accounts }
+}
+
+/** A pass-through store that remembers the last value get() returned per key while one decide() call runs. */
+function observeGets(store: StateStore): { store: StateStore; last: Map<string, SessionState | undefined>; end(): void } {
+  const last = new Map<string, SessionState | undefined>()
+  let live = true
+  const out: StateStore = {
+    get: async (lineage) => { const v = await store.get(lineage); if (live) last.set(lineage, v); return v },
+    put: (state) => store.put(state),
+  }
+  if (store.noteRoot) out.noteRoot = (r, l) => store.noteRoot!(r, l)
+  if (store.rootLineage) out.rootLineage = (r) => store.rootLineage!(r)
+  if (store.rootLane) out.rootLane = (r) => store.rootLane!(r)
+  if (store.noteRootLane) out.noteRootLane = (r, l) => store.noteRootLane!(r, l)
+  ;(out as StateStore & { [BASE_STORE]?: StateStore })[BASE_STORE] = (store as StateStore & { [BASE_STORE]?: StateStore })[BASE_STORE] ?? store
+  return { store: out, last, end: () => { live = false } }
+}
+
+async function decideAny(ctx: DecideContext, s: RequestSummary, extras?: DecideExtras): Promise<Decision> {
   const { policy } = ctx
   // ADR 0004: the request's lane (binding, held, alias, rule), before pins (a pin must name a lane model). Without
   // lanes and without a binding, nothing is read here (no extra store call).

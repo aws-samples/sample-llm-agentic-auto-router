@@ -1,19 +1,20 @@
 // Bedrock Accounts in the router (task 12-20 multi-account-mantle, PR 3): the accounts section of a configuration
 // document, AssumeRole with an ExternalId and the credential cache (fake STS on 127.0.0.1), and the Account that
-// serves a request (PR 3: the first that serves the model, the Home account first).
+// serves a request (PR 4: selection.ts; the weighted, sticky draw is in selection.test.ts).
 import { createServer, type IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { validatePolicy } from '@auto-router/core'
 import { accountServes, findModel, loadCatalog, type AccountBoundary, type ModelPrice, type PriceCatalog } from '@auto-router/pricing'
-import { AccountCredentialsError, assumeRoleCredentials, createAccountSigners, FAILURE_CACHE_MS, pickAccount, REFRESH_MARGIN_MS, type AccountSigners } from './accounts.ts'
+import { AccountCredentialsError, assumeRoleCredentials, createAccountSigners, FAILURE_CACHE_MS, REFRESH_MARGIN_MS, type AccountSigners } from './accounts.ts'
 import { createPrivatePath, inCidr } from './private-path.ts'
+import { chooseAccount, Cooldowns } from './selection.ts'
 import { ConfigError, loadConfig } from './config.ts'
 import type { Signer } from './forward.ts'
 import { createRuntime, type RuntimeRef } from './runtime.ts'
 import { bakedDocument, validateConfigDocument } from './settings.ts'
 import type { RouterDeps } from './server.ts'
-import { compatReply, hopHeaders, LUNA, startFakeBedrock, startFakeMantle, startRouter, waitForLogs } from './test-helpers.ts'
+import { compatReply, hopHeaders, LUNA, startFakeBedrock, startFakeMantle, startRouter, waitForLogs, waitForRequests } from './test-helpers.ts'
 
 const REGION = 'ap-northeast-1'
 const HOME = '111111111111'
@@ -23,6 +24,9 @@ const ASTRA3 = 'openai.gpt-6.3-astra'
 const BOUNDARY: AccountBoundary = { accountIds: [B], orgIds: [], rolePrefix: 'llmar-bedrock-', regions: [EAST] }
 const ACTX = { boundary: BOUNDARY, homeAccountId: HOME, deployRegion: REGION }
 const cleanups: Array<() => Promise<void>> = []
+/** The Account a new lineage draws (no cooldowns; the first by weight). */
+const pickAccount = (model: string, entry: ModelPrice | undefined, section: Parameters<typeof chooseAccount>[0]['section'], deployRegion: string) =>
+  chooseAccount({ model, entry, section, deployRegion, cooldowns: new Cooldowns(), random: () => 0 })?.choice
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!() })
 
 /** The region's catalog plus GPT-6.3 Astra on bedrock-mantle in us-east-1 only. */
@@ -150,13 +154,15 @@ describe('AssumeRole (fake STS on 127.0.0.1)', () => {
 
 describe('the Account that serves a request', () => {
   const c = catalogWithEast()
-  it('Home first; weight 0 moves to the first enabled Account listing the model; Home serves as a fallback; other-Region models need an Account', () => {
+  it('weight 0 moves to an enabled Account listing the model; Home serves as a fallback; other-Region models need an Account', () => {
     const sol = findModel(c, 'global.openai.gpt-6.1-sol')
-    expect(pickAccount('global.openai.gpt-6.1-sol', sol, undefined, REGION)).toEqual({ code: 'home', region: REGION })
-    expect(pickAccount('global.openai.gpt-6.1-sol', sol, { homeWeight: 0, accounts: [bWest] }, REGION)).toMatchObject({ code: 'b', region: REGION })
-    expect(pickAccount('global.openai.gpt-6.1-sol', sol, { homeWeight: 0, accounts: [{ ...bWest, enabled: false }] }, REGION)).toEqual({ code: 'home', region: REGION, fallback: true })
-    expect(pickAccount(ASTRA3, findModel(c, ASTRA3), undefined, REGION)).toBeUndefined()
-    expect(pickAccount(ASTRA3, findModel(c, ASTRA3), { accounts: [homeEast] }, REGION)).toMatchObject({ code: 'home-use1', region: EAST })
+    const pick = (model: string, entry: ModelPrice | undefined, section: Parameters<typeof chooseAccount>[0]['section']) =>
+      chooseAccount({ model, entry, section, deployRegion: REGION, cooldowns: new Cooldowns(), random: () => 0 })?.choice
+    expect(pick('global.openai.gpt-6.1-sol', sol, undefined)).toEqual({ code: 'home', region: REGION })
+    expect(pick('global.openai.gpt-6.1-sol', sol, { homeWeight: 0, accounts: [bWest] })).toMatchObject({ code: 'b', region: REGION })
+    expect(pick('global.openai.gpt-6.1-sol', sol, { homeWeight: 0, accounts: [{ ...bWest, enabled: false }] })).toEqual({ code: 'home', region: REGION, fallback: true })
+    expect(pick(ASTRA3, findModel(c, ASTRA3), undefined)).toBeUndefined()
+    expect(pick(ASTRA3, findModel(c, ASTRA3), { accounts: [homeEast] })).toMatchObject({ code: 'home-use1', region: EAST })
   })
   it('a model without a catalog entry is served by the Home account, with or without Accounts (S1)', () => {
     expect(pickAccount('global.anthropic.claude-gone-1', undefined, undefined, REGION)).toEqual({ code: 'home', region: REGION })
@@ -214,7 +220,7 @@ describe('the Account that serves a request', () => {
     expect(JSON.stringify(router.logs)).not.toMatch(/111111111111|222222222222|ext-SECRET|llmar-bedrock-invoke/)
   })
 
-  it('a failed AssumeRole is a 502 with the STS error code on the log line', async () => {
+  it('a failed AssumeRole cools the Account (access, alert line) and the request is retried on the Home account', async () => {
     const runtime = await startFakeBedrock((r) => compatReply('openai-chat', r.json))
     const accountSigners: AccountSigners = { signerFor: () => ({ async sign() { throw new AccountCredentialsError('AccessDenied') } }) }
     let rt: RuntimeRef | undefined
@@ -223,10 +229,32 @@ describe('the Account that serves a request', () => {
     cleanups.push(runtime.close, router.close)
     expect(rt!.applyDocument(doc({ homeWeight: 0, accounts: [bWest] })).outcome).toBe('applied')
     const res = await post(router.url, 'global.openai.gpt-6.1-sol', 's4')
+    expect(res.status).toBe(200)
+    expect(runtime.requests.map((r) => r.headers.authorization)).toEqual(['AWS4-HMAC-SHA256 FAKE-SIG'])
+    await waitForLogs(router, 3)
+    expect(router.logs.find((l) => 'status' in l)).toMatchObject({ status: 200, account: 'home', accountError: 'AccessDenied',
+      accountRetries: [{ from: 'b', to: 'home', status: 'account-credentials', code: 'assume-role' }] })
+    expect(router.logs.find((l) => l.kind === 'account-access')).toMatchObject({ account: 'b', model: 'global.openai.gpt-6.1-sol', reason: 'assume-role', cooldownMs: 600_000 })
+    expect(JSON.stringify(router.logs)).not.toMatch(/111111111111|222222222222|ext-SECRET|llmar-bedrock-invoke/)
+  })
+
+  it('a failed AssumeRole with no other Account is a 502 with the STS error code on the log line', async () => {
+    const runtime = await startFakeBedrock((r) => compatReply('openai-chat', r.json))
+    const east = await startFakeMantle({ [ASTRA3]: '/openai/v1' })
+    const accountSigners: AccountSigners = { signerFor: () => ({ async sign() { throw new AccountCredentialsError('AccessDenied') } }) }
+    let rt: RuntimeRef | undefined
+    const router = await startRouter(runtime.url, { catalog: catalogWithEast(), policy: policy(), deps: { accountSigners, mantleUpstreamFor: () => east.url },
+      runtime: ({ catalog, store, sink, policy: p }) => { rt = createRuntime(bakedDocument(p), { catalog, store, sink, buildAssessor: () => ({ ok: true }), accounts: ACTX }); return rt } })
+    cleanups.push(runtime.close, east.close, router.close)
+    expect(rt!.applyDocument(doc({ accounts: [homeEast] })).outcome).toBe('applied')
+    const res = await post(router.url, ASTRA3, 's5')
     expect(res.status).toBe(502)
-    expect(runtime.requests).toHaveLength(0)
-    await waitForLogs(router, 2)
-    expect(router.logs.find((l) => 'status' in l)).toMatchObject({ status: 502, account: 'b', accountError: 'AccessDenied', reason: 'upstream-account-credentials' })
+    expect(east.requests).toHaveLength(0)
+    const [line] = await waitForRequests(router, 1)
+    expect(line).toMatchObject({ status: 502, account: 'home-use1', accountError: 'AccessDenied', reason: 'upstream-account-credentials' })
+    // The model's only Account is never cooled, so no alert line (review S1); the failure is not the model's (S7).
+    expect(router.logs.some((l) => l.kind === 'account-access')).toBe(false)
+    expect((await rt!.current().engine.decide(rt!.current().engine.summarize('openai-chat', { model: ASTRA3, messages: [{ role: 'user', content: 'hi' }] }, { 'x-session-id': 's5' }, Date.now()))).reason).not.toMatch(/^failover/)
   })
 
   it('a stale Account model does not hold back new catalogs: applied with a warning, the model skipped (S2)', async () => {

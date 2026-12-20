@@ -7,7 +7,7 @@ import { buildCard } from '@auto-router/assessor'
 import { costOf, createStreamUsageAccumulator, findModel, loadCatalog, normalizeUsage, parseSse, type Dialect } from '@auto-router/pricing'
 import { RETRYABLE_STATUS } from './index.ts'
 import {
-  chop, fixture, HAIKU, HAIKU_JP, hopHeaders, TEST_GATEWAY_ARN, LUNA, startFakeBedrock, startRouter, testPolicy, waitForLogs, type Reply, type Script,
+  chop, fixture, HAIKU, HAIKU_JP, hopHeaders, TEST_GATEWAY_ARN, LUNA, startFakeBedrock, startRouter, testPolicy, waitForLogs, waitForRequests, type Reply, type Script,
 } from './test-helpers.ts'
 
 const catalog = loadCatalog('ap-northeast-1')
@@ -826,8 +826,8 @@ describe('upstream error code (log.upstreamError)', () => {
     const { router } = await setup(() => reply)
     const res = await post(router.url, PATHS[dialect], requestBody(dialect, MODEL[dialect], stream))
     const text = await res.text()
-    await waitForLogs(router, 1)
-    return { status: res.status, text, log: router.logs[0] as Record<string, unknown>, lines: router.lines }
+    const [log] = await waitForRequests(router, 1)
+    return { status: res.status, text, log: log as Record<string, unknown>, lines: router.lines }
   }
 
   it('takes the code from x-amzn-errortype without its namespace; the body reaches the client unchanged', async () => {
@@ -867,7 +867,7 @@ describe('upstream error code (log.upstreamError)', () => {
       { status: 500, chunks: ['upstream exploded'] },                     // not JSON
       { status: 400, chunks: ['{"error":"just text"}'] },                 // error is not an object
       { status: 400, chunks: ['[1,2]'] },
-      { status: 503, chunks: ['{"message":"busy"}'] },                    // no code field
+      { status: 503, noErrorType: true, chunks: ['{"message":"busy"}'] }, // no code field, no error-type header
     ]
     for (const reply of none) {
       const r = await call(reply)

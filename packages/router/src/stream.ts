@@ -129,6 +129,30 @@ export interface RelayResult {
   heartbeats: number
   /** Non-2xx JSON answer (relayed unchanged, so never SSE): bodyErrorCode of the body. */
   errorCode?: string
+  /**
+   * Why the answer ended, as the model reported it (finishOf: chat finish_reason, Responses incomplete reason or
+   * status, Messages stop_reason); the last one seen. A code only.
+   */
+  finish?: string
+}
+
+/**
+ * The finish reason a response object or stream event carries: Chat `choices[].finish_reason`, Responses
+ * `incomplete_details.reason` (else `status`), Messages `stop_reason` / `delta.stop_reason`. Codes only.
+ */
+export function finishOf(dialect: Dialect, d: Record<string, unknown>): string | undefined {
+  const code = (v: unknown) => (typeof v === 'string' && /^[a-z_]{1,40}$/.test(v) ? v : undefined)
+  if (dialect === 'openai-chat') {
+    const c = Array.isArray(d.choices) ? (d.choices as Array<Record<string, unknown>>).map((x) => code(x?.finish_reason)).find((x) => x !== undefined) : undefined
+    return c
+  }
+  if (dialect === 'openai-responses') {
+    const r = (typeof d.response === 'object' && d.response !== null ? d.response : d) as Record<string, unknown>
+    const inc = r.incomplete_details as Record<string, unknown> | null | undefined
+    return code(inc?.reason) ?? (r.status === 'incomplete' || r.status === 'completed' ? (r.status as string) : undefined)
+  }
+  const delta = d.delta as Record<string, unknown> | undefined
+  return code(d.stop_reason) ?? code(delta?.stop_reason)
 }
 
 /** SSE comment line: valid SSE that clients and SDKs ignore; keeps idle timers on the hop alive. */
@@ -160,6 +184,19 @@ export interface RelayOptions {
   pauseAfterFirstFrameMs?: number
   /** A registry provider's non-standard usage fields (quirks.usage). */
   usageQuirks?: UsageQuirks
+  /** Read the finish reason (RelayResult.finish): only where it is used (Mantle output-TPM cutoff detection). */
+  finish?: boolean
+}
+
+/**
+ * Whether an SSE data payload can carry a terminal finish reason, by a cheap string test (so ordinary chunks are never
+ * parsed for it): a Chat chunk with a string finish_reason (not null), a Messages message_delta stop_reason, a Responses
+ * completed or incomplete event.
+ */
+export function mayFinish(dialect: Dialect, data: string): boolean {
+  if (dialect === 'openai-chat') return /"finish_reason":\s*"/.test(data)
+  if (dialect === 'openai-responses') return data.includes('"response.incomplete"') || data.includes('"response.completed"')
+  return /"stop_reason":\s*"/.test(data)
 }
 
 export class IdleTimeoutError extends Error {
@@ -202,11 +239,13 @@ export async function relay(upstream: Response, res: ServerResponse, o: RelayOpt
       acc?.push({ ...(f.event !== undefined ? { event: f.event } : {}), data: f.data })
       const wantId = out.responseId === undefined
       const wantTier = tiers && f.data.includes('"service_tier"')
-      if ((wantId || wantTier) && f.data.startsWith('{')) {
+      const wantFinish = o.finish === true && mayFinish(o.dialect, f.data)
+      if ((wantId || wantTier || wantFinish) && f.data.startsWith('{')) {
         try {
           const d = JSON.parse(f.data) as Record<string, unknown>
           if (wantId) out.responseId = responseIdOf(o.dialect, d)
           if (wantTier) out.serviceTier = serviceTierOf(d) ?? out.serviceTier
+          if (wantFinish) out.finish = finishOf(o.dialect, d) ?? out.finish
         } catch { /* not JSON */ }
       }
     }
@@ -272,6 +311,7 @@ export async function relay(upstream: Response, res: ServerResponse, o: RelayOpt
         if (tiers) { const t = serviceTierOf(json); if (t !== undefined) out.serviceTier = t }
         // Before usage: normalizeUsage may throw on an error body.
         if (!upstream.ok) out.errorCode = bodyErrorCode(json)
+        else if (o.finish === true) { const fin = finishOf(o.dialect, json); if (fin !== undefined) out.finish = fin }
         out.usage = normalizeUsage(o.dialect, json, usageOpts)
       } catch { /* error bodies carry no usage */ }
       if (!(await write(res, all))) { out.clientAborted = true; return out }

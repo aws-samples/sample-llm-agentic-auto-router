@@ -106,6 +106,11 @@ export interface Decision {
   strip?: StripSet
   /** ADR 0004: the request was served in a lane; how it got there. Absent = the tier ladder decided. */
   lane?: LaneDecision
+  /**
+   * Bedrock Accounts (ADR 0006): the lineage's Account assignments (SessionState.accounts) as decide() read them (the
+   * lineage, or the resp: alias of a chain), so the router needs no state read of its own. Never logged.
+   */
+  accounts?: Record<string, string>
 }
 
 /** Decision.lane. `source` 'binding': the caller is bound to the lane (DecideExtras.lane). */
@@ -288,6 +293,8 @@ export interface RecordResult {
   switchedFrom?: { model: string; warmTokens: number }
   /** Follow-up 2026-11-04 (item 3): previous_response_id arrived without router state (reason code chain-state-missing). */
   chainStateMissing?: true
+  /** The Account assignment moved from this Account code on this call (its caches stay behind). */
+  accountSwitchedFrom?: string
 }
 
 export interface SessionState {
@@ -303,6 +310,14 @@ export interface SessionState {
   lastSwitchTurn?: number
   costSwitches?: number
   lastFailure?: { model: string; status: number; atMs: number }
+  /**
+   * Bedrock Accounts (ADR 0006): the lineage's Account assignment per serving set (the sorted codes of the Accounts that
+   * serve a model, e.g. 'home' for a deploy-Region runtime model), set by record() from a served call. A model whose
+   * serving set differs from the previous model's has its own assignment: moving between them is no Account switch.
+   */
+  accounts?: Record<string, string>
+  /** Times an assignment moved to another Account within its serving set (each cold for that set's models). */
+  accountSwitches?: number
   lastMiss?: MissAttribution & { atMs: number }
   // Follow-up 2026-11-04 (optional, backward compatible)
   /** Item 1: model/profile id → atMs of its last 429/5xx; pruned to failover.windowMs, bounded by the pool size. */
@@ -368,7 +383,34 @@ export interface StateStore {
   noteRootLane?(root: string, lane: RootLane): Promise<RootLane>
 }
 
-export interface RecordOutcome { servedModel: string; status: number; usage?: NormalizedUsage; responseId?: string }
+export interface RecordOutcome {
+  servedModel: string; status: number; usage?: NormalizedUsage; responseId?: string
+  /**
+   * Bedrock Accounts (ADR 0006): the code of the Account that served the call. A served call stores it as the lineage's
+   * Account assignment; an assignment that changes leaves every cache record behind (prompt caches are per account), so
+   * the switch is cold. Absent: the assignment is unchanged.
+   */
+  account?: AccountServed
+  /**
+   * The failure is handled by moving to another Account for the same model (the router's cooldown): a 429/5xx does not
+   * arm model or profile failover for the next decide().
+   */
+  accountFailover?: boolean
+  /**
+   * A capacity failure outside 429/5xx (Bedrock ServiceQuotaExceededException, a 400): recorded like a 429 (design Q6).
+   */
+  capacity?: boolean
+}
+
+/** RecordOutcome.account: the serving Account within its serving set. */
+export interface AccountServed {
+  /** The serving set's key (SessionState.accounts). */
+  set: string
+  /** The Account code that served the call. */
+  code: string
+  /** The other models of the serving set (their cache records stay behind with the old Account on a switch). */
+  setModels?: readonly string[]
+}
 
 export interface Engine {
   summarize(dialect: Dialect, body: unknown, headers: Record<string, string | undefined>, nowMs: number): RequestSummary
