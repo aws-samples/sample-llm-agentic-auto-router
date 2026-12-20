@@ -227,8 +227,7 @@ export function capIssues(cap: unknown, at: string): Issue[] {
   return out
 }
 
-/** Top-level sections that differ (deep compare by JSON). */
-/** The sections that differ, the accounts section included (ADR 0006: it is in no effective-settings section). */
+/** Top-level sections that differ (deep compare by JSON), the accounts section included (ADR 0006). */
 export function changedSections(prev: ConfigDocument | undefined, next: ConfigDocument): string[] {
   return [...CONFIG_SECTIONS, 'accounts' as const].filter((s) => JSON.stringify(prev?.[s]) !== JSON.stringify(next[s]))
 }

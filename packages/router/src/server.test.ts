@@ -249,7 +249,7 @@ describe('router pipeline against a fake bedrock-runtime', () => {
     for (const d of emfDocs) {
       expect(d.session).toBeUndefined()
       const dims = (d._aws.CloudWatchMetrics as Array<{ Dimensions: string[][] }>).flatMap((m) => m.Dimensions.flat())
-      expect(new Set(dims)).toEqual(new Set(['Account', 'Dialect', 'ServedModel', 'Mode', 'StatusClass', 'Reason']))
+      expect(new Set(dims)).toEqual(new Set(['Dialect', 'ServedModel', 'Mode', 'StatusClass', 'Reason']))
     }
   })
 
@@ -867,7 +867,7 @@ describe('upstream error code (log.upstreamError)', () => {
       { status: 500, chunks: ['upstream exploded'] },                     // not JSON
       { status: 400, chunks: ['{"error":"just text"}'] },                 // error is not an object
       { status: 400, chunks: ['[1,2]'] },
-      { status: 503, chunks: ['{"message":"busy"}'] },                    // no code field
+      { status: 503, noErrorType: true, chunks: ['{"message":"busy"}'] }, // no code field, no error-type header
     ]
     for (const reply of none) {
       const r = await call(reply)

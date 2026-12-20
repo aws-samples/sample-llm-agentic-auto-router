@@ -125,7 +125,7 @@ export class Harness {
     dialect: Dialect,
     body: unknown,
     headers: Record<string, string | undefined> = {},
-    o: { at?: number; status?: number; served?: string; usage?: NormalizedUsage | null; responseId?: string; ttl?: '5m' | '1h'; account?: string; accountFailover?: boolean } = {},
+    o: { at?: number; status?: number; served?: string; usage?: NormalizedUsage | null; responseId?: string; ttl?: '5m' | '1h'; account?: string | { set: string; code: string; setModels?: string[] }; accountFailover?: boolean; capacity?: boolean } = {},
   ): Promise<Step> {
     if (o.at !== undefined) this.now = o.at
     const summary = this.engine.summarize(dialect, body, headers, this.now)
@@ -134,7 +134,7 @@ export class Harness {
     const status = o.status ?? 200
     const u = o.usage === null ? undefined : (o.usage ?? (status < 400 ? this.provider.call(served, summary, o.ttl) : undefined))
     const outcome = { servedModel: served, status, ...(u ? { usage: u } : {}), ...(o.responseId ? { responseId: o.responseId } : {}),
-      ...(o.account !== undefined ? { account: o.account } : {}), ...(o.accountFailover ? { accountFailover: true } : {}) }
+      ...(o.account !== undefined ? { account: typeof o.account === 'string' ? { set: 'home', code: o.account } : o.account } : {}), ...(o.accountFailover ? { accountFailover: true } : {}), ...(o.capacity ? { capacity: true } : {}) }
     const result = await this.engine.record(summary, decision, outcome)
     return { summary, decision, result, ...(u ? { usage: u } : {}) }
   }

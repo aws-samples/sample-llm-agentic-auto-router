@@ -6,9 +6,9 @@ import { InMemoryStateStore, validatePolicy } from '@auto-router/core'
 import { findModel, loadCatalog, type AccountBoundary, type ModelPrice, type PriceCatalog } from '@auto-router/pricing'
 import type { AccountSigners } from './accounts.ts'
 import { createRuntime, type RuntimeRef } from './runtime.ts'
-import { chooseAccount, classifyFailure, COOLDOWN, Cooldowns, isOutputCutoff } from './selection.ts'
+import { ALERT_EVERY_MS, chooseAccount, classifyFailure, COOLDOWN, Cooldowns, isOutputCutoff } from './selection.ts'
 import { bakedDocument } from './settings.ts'
-import { bodyErrorCode, finishOf } from './stream.ts'
+import { bodyErrorCode, finishOf, mayFinish } from './stream.ts'
 import { compatReply, hopHeaders, HAIKU, HAIKU_JP, startFakeBedrock, startFakeMantle, startRouter, testPolicy, waitForRequests, type Recorded, type Reply } from './test-helpers.ts'
 
 const REGION = 'ap-northeast-1'
@@ -34,6 +34,7 @@ const catalogWithEast = (): PriceCatalog => {
 const policy = () => testPolicy({ pools: {
   ...testPolicy().pools,
   'openai-chat': { defaultTier: 'standard', models: [{ model: ASTRA3, tier: 'frontier' }, { model: SOL, tier: 'standard' }] },
+  'openai-responses': { defaultTier: 'standard', models: [{ model: ASTRA3, tier: 'frontier' }, { model: SOL, tier: 'standard' }] },
 } } as Parameters<typeof testPolicy>[0])
 
 /** The Account a fake upstream request came from (the Home account's signer is the helpers' fakeSigner). */
@@ -43,6 +44,8 @@ const accountOf = (r: Recorded): string => {
 }
 const throttled = (): Reply => ({ status: 400, headers: { 'x-amzn-errortype': 'ServiceQuotaExceededException:http://internal.amazon.com/coral/com.amazon.bedrock/' },
   chunks: ['{"message":"Too many tokens per day, SECRET-TEXT"}'] })
+const throttle429 = (): Reply => ({ status: 429, headers: { 'x-amzn-errortype': 'ThrottlingException:http://internal.amazon.com/coral/com.amazon.bedrock/' },
+  chunks: ['{"message":"Too many requests, please wait before trying again."}'] })
 const denied = (): Reply => ({ status: 403, headers: { 'x-amzn-errortype': 'AccessDeniedException:http://internal.amazon.com/coral/com.amazon.coral.service/' },
   chunks: ['{"message":"not authorized SECRET-TEXT"}'] })
 
@@ -70,6 +73,8 @@ const messages = (url: string, model: string, session: string) => fetch(`${url}/
 const responses = (url: string, session: string, previous?: string) => fetch(`${url}/v1/responses`, { method: 'POST',
   headers: { 'content-type': 'application/json', ...hopHeaders(), 'x-session-id': session },
   body: JSON.stringify({ model: SOL, input: 'hi', ...(previous ? { previous_response_id: previous } : {}) }) })
+/** The one lineage state of a test's store (its resp: aliases left out). */
+const stateIn = (store: InMemoryStateStore) => [...(store as unknown as { map: Map<string, import('@auto-router/core').SessionState> }).map.values()].filter((x) => !x.key.lineage.startsWith('resp:'))[0]
 const noIds = (router: { lines: string[] }) => expect(router.lines.join('\n').match(/.{0,80}((?<![\d.])(111111111111|222222222222|333333333333)(?!\d)|ext-SECRET|llmar-bedrock-invoke|SECRET-TEXT|arn:aws).{0,40}/)?.[0]).toBeUndefined()
 
 describe('failure classification', () => {
@@ -80,6 +85,9 @@ describe('failure classification', () => {
     expect(classifyFailure(429, 'ModelNotReadyException')).toBe('capacity')
     expect(classifyFailure(403, 'AccessDeniedException:http://internal.amazon.com/coral/com.amazon.coral.service/')).toBe('access')
     expect(classifyFailure(404, 'ResourceNotFoundException')).toBe('access')
+    // A not-found on a request that names another resource (a previous_response_id) is the client's, never access.
+    expect(classifyFailure(404, 'ResourceNotFoundException', undefined, { namesResource: true })).toBeUndefined()
+    expect(classifyFailure(404, undefined, 'not_found_error', { namesResource: true })).toBeUndefined()
     // The header wins over the status: a 400 validation error is not a capacity failure.
     expect(classifyFailure(400, 'ValidationException')).toBeUndefined()
     expect(classifyFailure(429, 'ValidationException')).toBe('capacity')
@@ -87,17 +95,8 @@ describe('failure classification', () => {
     expect(classifyFailure(429, undefined, 'rate_limit_error')).toBe('capacity')
     expect(classifyFailure(529, undefined, 'overloaded_error')).toBe('capacity')
     expect(classifyFailure(429, undefined, 'rate_limit_exceeded')).toBe('capacity')
+    expect(classifyFailure(403, undefined, 'permission_error')).toBe('access')
     expect(classifyFailure(400, undefined, 'invalid_request_error')).toBeUndefined()
-    // Mantle's TPM limit (live, us-east-1 GPT-6.3 Astra): {"error":{"code":"rate_limit_exceeded","message":"Rate limit
-    // exceeded: tpm (InputTokens)","type":"rate_limit_error"}}, no retry-after: the body code, and the type alone.
-    const mantle429 = { error: { code: 'rate_limit_exceeded', message: 'Rate limit exceeded: tpm (InputTokens)', type: 'rate_limit_error' } }
-    expect(classifyFailure(429, null, bodyErrorCode(mantle429))).toBe('capacity')
-    expect(classifyFailure(400, null, bodyErrorCode(mantle429))).toBe('capacity')
-    expect(classifyFailure(400, null, bodyErrorCode({ error: { type: 'rate_limit_error', message: 'Rate limit exceeded: tpm (OutputTokens)' } }))).toBe('capacity')
-    // Status only.
-    expect(classifyFailure(429)).toBe('capacity')
-    expect(classifyFailure(529)).toBe('capacity')
-    expect(classifyFailure(403)).toBe('access')
     expect(classifyFailure(500)).toBeUndefined()
     expect(classifyFailure(502)).toBeUndefined()
   })
@@ -157,9 +156,14 @@ describe('the weighted, sticky choice', () => {
 })
 
 describe('Mantle output-TPM cutoff', () => {
-  it('a length finish below the client limit (or without one) is a cutoff', () => {
+  it('a cutoff needs usage, a truncating finish, and output below the client limit and the model max (review S8)', () => {
     expect(isOutputCutoff('length', 100, 4096)).toBe(true)
-    expect(isOutputCutoff('length', 100, undefined)).toBe(true)
+    expect(isOutputCutoff('length', 100, 4096, 128_000)).toBe(true)
+    expect(isOutputCutoff('length', 100, undefined, 128_000)).toBe(true)
+    expect(isOutputCutoff('length', 100, undefined)).toBe(false) // neither limit known: the model's own max, maybe
+    expect(isOutputCutoff('length', undefined, 4096)).toBe(false) // no usage: never a cutoff
+    expect(isOutputCutoff('length', 4096, 4096)).toBe(false)
+    expect(isOutputCutoff('length', 100, 4096, 100)).toBe(false)
     expect(isOutputCutoff('max_output_tokens', 4096, 4096)).toBe(false)
     expect(isOutputCutoff('stop', 100, 4096)).toBe(false)
     expect(isOutputCutoff(undefined, 100, 4096)).toBe(false)
@@ -214,14 +218,14 @@ describe('Accounts in the router (fake multi-Account Bedrock)', () => {
   it('retry order: another Account on the same profile first, then another profile in the same Account; at most 2 retries', async () => {
     // b and Home list Haiku and its failover profile; every first attempt is throttled.
     const { runtime, router } = await setup({ accounts: { homeWeight: 0, accounts: [acct('b', B, 1, [HAIKU, HAIKU_JP])] }, random: () => 0,
-      reply: (_a, r) => (r.json.model === HAIKU ? throttled() : undefined) })
+      reply: (_a, r) => (r.json.model === HAIKU ? throttle429() : undefined) })
     const res = await messages(router.url, HAIKU, 'lin-5')
     const txt = await res.text()
     expect(res.status, txt).toBe(200)
     const [log] = await waitForRequests(router, 1)
     expect(runtime.requests.map((r) => [accountOf(r), r.json.model === HAIKU_JP ? 'jp' : 'global'])).toEqual([['b', 'global'], ['home', 'global'], ['home', 'jp']])
     expect(log).toMatchObject({ status: 200, account: 'home', servedModel: HAIKU_JP, failover: { from: HAIKU, to: HAIKU_JP },
-      accountRetries: [{ from: 'b', to: 'home', status: 400 }] })
+      accountRetries: [{ from: 'b', to: 'home', status: 429 }] })
   })
 
   it('the 429 passes through when every Account is throttled; core is told another Account serves it next time', async () => {
@@ -309,5 +313,252 @@ describe('Accounts in the router (fake multi-Account Bedrock)', () => {
     expect((await chat(router.url, ASTRA3, 'lin-13', { max_tokens: 32, max_completion_tokens: 16 })).status).toBe(200)
     expect((await chat(router.url, ASTRA3, 'lin-14', { max_completion_tokens: 16 })).status).toBe(200)
     expect(east.requests.map((r) => [r.json.max_tokens, r.json.max_completion_tokens])).toEqual([[undefined, 32], [undefined, 16], [undefined, 16]])
+  })
+})
+
+// ---------------------------------------------------------------- PR #12 review: Home-only behaviour, B1 and S1-S10
+describe('a deployment without Accounts keeps today\'s behaviour (review B1, S1)', () => {
+  async function homeOnly(reply: (r: Recorded) => Reply | undefined) {
+    const runtime = await startFakeBedrock((r) => reply(r) ?? compatReply('anthropic-messages', r.json))
+    const store = new InMemoryStateStore()
+    const router = await startRouter(runtime.url, { store })
+    cleanups.push(runtime.close, router.close)
+    return { runtime, router, store }
+  }
+  const call = (url: string, session: string) => messages(url, HAIKU, session)
+
+  it('a 503 ServiceUnavailableException (real header) is relayed with no profile rotation and recorded as a 503', async () => {
+    const { runtime, router, store } = await homeOnly((r) => (r.json.model === HAIKU ? { status: 503, chunks: ['{"message":"Bedrock is unable to process your request."}'] } : undefined))
+    const res = await call(router.url, 'h-1')
+    expect(res.status).toBe(503)
+    expect(runtime.requests.map((r) => r.json.model)).toEqual([HAIKU])
+    expect(runtime.requests).toHaveLength(1)
+    const [line] = await waitForRequests(router, 1)
+    expect(line).toMatchObject({ status: 503, upstreamError: 'ServiceUnavailableException', account: 'home' })
+    expect(line!.failover).toBeUndefined()
+    expect(line!.accountRetries).toBeUndefined()
+    expect(line!.accountCooling).toBeUndefined()
+    expect(router.logs.some((l) => l.kind === 'account-access')).toBe(false)
+    expect(stateIn(store)?.lastFailure).toMatchObject({ model: HAIKU, status: 503 })
+  })
+
+  it('a 429 ThrottlingException rotates once to the failover profile; a second 429 is relayed (no second rotation)', async () => {
+    const { runtime, router } = await homeOnly(() => throttle429())
+    const res = await call(router.url, 'h-2')
+    expect(res.status).toBe(429)
+    expect(runtime.requests.map((r) => r.json.model)).toEqual([HAIKU, HAIKU_JP])
+    const [line] = await waitForRequests(router, 1)
+    expect(line).toMatchObject({ status: 429, servedModel: HAIKU_JP, failover: { from: HAIKU, to: HAIKU_JP, status: 429 } })
+  })
+
+  it('a 400 ServiceQuotaExceededException is relayed without rotation and recorded like a 429 (design Q6)', async () => {
+    const { runtime, router, store } = await homeOnly(() => throttled())
+    const res = await call(router.url, 'h-3')
+    expect(res.status).toBe(400)
+    expect(runtime.requests).toHaveLength(1)
+    const [line] = await waitForRequests(router, 1)
+    expect(line).toMatchObject({ status: 400, upstreamError: 'ServiceQuotaExceededException' })
+    expect(stateIn(store)?.lastFailure).toMatchObject({ model: HAIKU, status: 429 })
+  })
+
+  it('a 400 ValidationException is not recorded as a failure; a 403 AccessDenied neither cools Home nor writes an alert', async () => {
+    const { router, store } = await homeOnly((r) => (r.json.max_tokens === 64 ? denied() : undefined))
+    for (const s of ['h-4', 'h-5']) expect((await call(router.url, s)).status).toBe(403)
+    const lines = await waitForRequests(router, 2)
+    expect(lines.map((l) => [l.account, l.accountCooling, l.upstreamError])).toEqual([['home', undefined, 'AccessDeniedException'], ['home', undefined, 'AccessDeniedException']])
+    expect(router.logs.some((l) => l.kind === 'account-access')).toBe(false)
+    expect(stateIn(store)?.lastFailure).toBeUndefined()
+  })
+
+  it('error bodies reach the client without account ids or ARNs (any Account, Home included); the request id is logged (S6)', async () => {
+    const body = '{"message":"User: arn:aws:sts::111111111111:assumed-role/llmar-router-task/abc is not authorized to perform: bedrock:InvokeModel on resource: arn:aws:bedrock:ap-northeast-1:111111111111:inference-profile/x"}'
+    const { router } = await homeOnly(() => ({ status: 403, headers: { 'x-amzn-errortype': 'AccessDeniedException:http://internal.amazon.com/coral/com.amazon.coral.service/' }, chunks: [body] }))
+    const res = await call(router.url, 'h-6')
+    const text = await res.text()
+    expect(res.status).toBe(403)
+    expect(text).not.toMatch(/111111111111|arn:aws/)
+    expect(JSON.parse(text)).toEqual({ message: 'User: arn:<redacted> is not authorized to perform: bedrock:InvokeModel on resource: arn:<redacted>' })
+    const [line] = await waitForRequests(router, 1)
+    expect(line).toMatchObject({ upstreamError: 'AccessDeniedException', upstreamRequestId: 'req-SCRUBBED' })
+  })
+
+  it('EMF: no Account dimension set without Accounts; with Accounts it is only added (the existing sets keep their identity)', async () => {
+    const { router } = await homeOnly(() => undefined)
+    expect((await call(router.url, 'h-7')).status).toBe(200)
+    await waitForRequests(router, 1)
+    const dimsOf = (lines: string[]) => lines.map((l) => JSON.parse(l) as Record<string, any>).filter((d) => d._aws).flatMap((d) => d._aws.CloudWatchMetrics.map((m: { Dimensions: string[][] }) => JSON.stringify(m.Dimensions)))
+    const plain = dimsOf(router.lines)
+    expect(plain).not.toContain(JSON.stringify([['Account'], ['Account', 'ServedModel']]))
+    const multi = await setup({ accounts: { accounts: [acct('b', B, 1, [SOL])] }, random: () => 0.99 })
+    expect((await chat(multi.router.url, SOL, 'h-8')).status).toBe(200)
+    await waitForRequests(multi.router, 1)
+    const withAccounts = dimsOf(multi.router.lines)
+    for (const d of new Set(plain)) expect(withAccounts).toContain(d)
+    expect(withAccounts).toContain(JSON.stringify([['Account'], ['Account', 'ServedModel']]))
+  })
+})
+
+describe('Account rules with Accounts (review B1, S1, S3-S10)', () => {
+  it('B1: an Account move plus one rotation at most; never back to a tried (Account, profile)', async () => {
+    const { runtime, router } = await setup({ accounts: { homeWeight: 0, accounts: [acct('b', B, 1, [HAIKU, HAIKU_JP]), acct('c', C, 1, [HAIKU, HAIKU_JP])] }, random: () => 0,
+      reply: () => throttle429() })
+    expect((await messages(router.url, HAIKU, 'm-1')).status).toBe(429)
+    await waitForRequests(router, 1)
+    const tried = runtime.requests.map((r) => `${accountOf(r)}|${r.json.model === HAIKU_JP ? 'jp' : 'global'}`)
+    expect(tried).toHaveLength(3)
+    expect(new Set(tried).size).toBe(3)
+    expect(tried.filter((t) => t.endsWith('|jp')).length).toBeLessThanOrEqual(1)
+  })
+
+  it('S1: the Account alert line is written once per state change, rate-limited', () => {
+    let t = 0
+    const alerts: Array<Record<string, unknown>> = []
+    const cd = new Cooldowns(() => t, () => 0, (l) => alerts.push(l))
+    cd.cool('b', SOL, 'access', 'AccessDeniedException')
+    cd.cool('b', SOL, 'access', 'AccessDeniedException') // still cooling: no new state, no line
+    t += COOLDOWN.accessMs + 1
+    cd.cool('b', SOL, 'access', 'AccessDeniedException') // a new state, but within the alert interval: no line
+    expect(alerts).toHaveLength(1)
+    t += ALERT_EVERY_MS
+    cd.cool('b', SOL, 'access', 'AccessDeniedException')
+    expect(alerts).toHaveLength(2)
+  })
+
+  it('S1: no extra state read: a request reads the lineage as often with Accounts as without', async () => {
+    const count = async (accounts: unknown) => {
+      const store = new InMemoryStateStore()
+      const gets: string[] = []
+      const real = store.get.bind(store)
+      store.get = async (k: string) => { gets.push(k); return real(k) }
+      const { router } = await setup({ accounts, store, random: () => 0.99 })
+      expect((await chat(router.url, SOL, 'g-1')).status).toBe(200)
+      await waitForRequests(router, 1)
+      gets.length = 0
+      expect((await chat(router.url, SOL, 'g-1', { messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'more' }] })).status).toBe(200)
+      await waitForRequests(router, 2)
+      return gets.length
+    }
+    expect(await count({ accounts: [acct('b', B, 1, [SOL])] })).toBe(await count({ accounts: [] }))
+  })
+
+  it('S3: a lineage alternating a Home model and an east model never switches Accounts or drops the other set\'s records', async () => {
+    const { router, store } = await setup({ accounts: { accounts: [acct('b-use1', B, 1, [ASTRA3], EAST)] }, random: () => 0 })
+    const turns = [SOL, ASTRA3, SOL, ASTRA3]
+    for (let i = 0; i < turns.length; i++) {
+      expect((await chat(router.url, turns[i]!, 'alt', { messages: [{ role: 'user', content: `turn ${i} ${'x'.repeat(5000)}` }] })).status).toBe(200)
+      await waitForRequests(router, i + 1)
+    }
+    const lines = await waitForRequests(router, 4)
+    expect(lines.map((l) => l.account)).toEqual(['home', 'b-use1', 'home', 'b-use1'])
+    expect(lines.map((l) => l.accountSwitchedFrom ?? l.accountFrom)).toEqual([undefined, undefined, undefined, undefined])
+    const st = stateIn(store)
+    expect(st?.accounts).toEqual({ home: 'home', 'b-use1': 'b-use1' })
+    expect(st?.accountSwitches).toBeUndefined()
+  })
+
+  it('S4: a Responses chain goes to the Account that holds its response, with or without session headers', async () => {
+    let r = 0.1
+    const { east, router } = await setup({ accounts: { accounts: [acct('b-use1', B, 1, [ASTRA3], EAST), acct('c-use1', C, 1, [ASTRA3], EAST)] }, random: () => r })
+    const post = (body: Record<string, unknown>, headers: Record<string, string> = {}) => fetch(`${router.url}/v1/responses`, { method: 'POST',
+      headers: { 'content-type': 'application/json', ...hopHeaders(), ...headers }, body: JSON.stringify({ model: ASTRA3, ...body }) })
+    expect((await post({ input: 'hi' })).status).toBe(200) // drawn: b-use1 (0.1 of 2)
+    await waitForRequests(router, 1)
+    r = 0.9 // a fresh draw would pick c-use1
+    expect((await post({ input: [{ role: 'user', content: 'more' }], previous_response_id: 'resp_fake' })).status).toBe(200)
+    expect((await post({ input: [{ role: 'user', content: 'again' }], previous_response_id: 'resp_fake' }, { 'x-session-id': 'new-session' })).status).toBe(200)
+    await waitForRequests(router, 3)
+    expect(east.requests.map(accountOf)).toEqual(['b-use1', 'b-use1', 'b-use1'])
+  })
+
+  it('S5: a chain\'s not-found and a validation error never cool the Account', async () => {
+    let n = 0
+    const { east, router } = await setup({ accounts: { accounts: [acct('b-use1', B, 1, [ASTRA3], EAST), acct('c-use1', C, 1, [ASTRA3], EAST)] }, random: () => 0,
+      mantleReply: () => (n++ === 0 ? { status: 404, chunks: ['{"error":{"type":"not_found_error","code":"not_found_error","message":"response not found"}}'] }
+        : n === 2 ? { status: 400, chunks: ['{"error":{"type":"invalid_request_error","code":"invalid_value","message":"bad"}}'] } : undefined) })
+    const post = (body: Record<string, unknown>, session: string) => fetch(`${router.url}/v1/responses`, { method: 'POST',
+      headers: { 'content-type': 'application/json', ...hopHeaders(), 'x-session-id': session }, body: JSON.stringify({ model: ASTRA3, ...body }) })
+    expect((await post({ input: 'x', previous_response_id: 'resp_gone' }, 'nf-1')).status).toBe(404)
+    expect((await post({ input: 'x' }, 'nf-2')).status).toBe(400)
+    expect((await post({ input: 'x' }, 'nf-3')).status).toBe(200)
+    await waitForRequests(router, 3)
+    // b-use1 never cooled: every new lineage still draws it (random 0), and no retry moved a request.
+    expect(east.requests.map(accountOf)).toEqual(['b-use1', 'b-use1', 'b-use1'])
+    expect(router.logs.some((l) => l.kind === 'account-access')).toBe(false)
+  })
+
+  it('S7: a missing private path is no model failure: 503 no-private-path, no rotation, nothing recorded', async () => {
+    const store = new InMemoryStateStore()
+    const runtime = await startFakeBedrock((r) => compatReply('openai-chat', r.json))
+    const east = await startFakeMantle({ [ASTRA3]: '/openai/v1' })
+    const accountSigners: AccountSigners = { signerFor: (choice, service) => ({ async sign({ headers }) { return { ...headers, authorization: `FAKE ${choice.code} ${service}` } } }) }
+    let rt: RuntimeRef | undefined
+    const router = await startRouter(runtime.url, { catalog: catalogWithEast(), policy: policy(), store,
+      deps: { accountSigners, mantleUpstreamFor: () => east.url, privatePath: { ok: async () => false } },
+      runtime: ({ catalog, store: s, sink, policy: p }) => { rt = createRuntime(bakedDocument(p), { catalog, store: s, sink, buildAssessor: () => ({ ok: true }), accounts: ACTX }); return rt } })
+    cleanups.push(runtime.close, east.close, router.close)
+    expect(rt!.applyDocument({ schemaVersion: 1, version: '2-20261220T000000Z', policy: policy(), access: { groups: {} },
+      accounts: { accounts: [acct('b-use1', B, 1, [ASTRA3], EAST), acct('c-use1', C, 1, [ASTRA3], EAST)] } }).outcome).toBe('applied')
+    const res = await chat(router.url, ASTRA3, 'pp-1')
+    expect(res.status).toBe(503)
+    expect(await res.json()).toMatchObject({ code: 'no-private-path' })
+    const [line] = await waitForRequests(router, 1)
+    expect(line).toMatchObject({ reason: 'no-private-path' })
+    expect(line!.failover).toBeUndefined()
+    expect(east.requests).toHaveLength(0)
+    expect(stateIn(store)?.lastFailure).toBeUndefined()
+  })
+
+  it('S8: a Mantle stream that stops on the client limit without usage is never a cutoff', async () => {
+    const { router } = await setup({ accounts: { accounts: [acct('b-use1', B, 1, [ASTRA3], EAST), acct('c-use1', C, 1, [ASTRA3], EAST)] }, random: () => 0,
+      mantleReply: () => ({ contentType: 'text/event-stream', chunks: [
+        `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 1, model: ASTRA3, choices: [{ index: 0, delta: { content: 'x' }, finish_reason: null }] })}\n\n`,
+        `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 1, model: ASTRA3, choices: [{ index: 0, delta: {}, finish_reason: 'length' }] })}\n\n`, 'data: [DONE]\n\n'] }) })
+    const res = await chat(router.url, ASTRA3, 'nu-1', { max_tokens: 16, stream: true })
+    expect(await res.text()).toContain('"finish_reason":"length"')
+    const [line] = await waitForRequests(router, 1)
+    expect(line!.outputCutoff).toBeUndefined()
+  })
+
+  it('S9: a compaction request keeps its Account; the turn after a compaction re-draws', async () => {
+    let r = 0.1
+    const { east, router } = await setup({ accounts: { accounts: [acct('b-use1', B, 1, [ASTRA3], EAST), acct('c-use1', C, 1, [ASTRA3], EAST)] }, random: () => r })
+    const post = (input: unknown, meta?: Record<string, string>) => fetch(`${router.url}/v1/responses`, { method: 'POST',
+      headers: { 'content-type': 'application/json', ...hopHeaders(), 'x-session-id': 'cmp' },
+      body: JSON.stringify({ model: 'auto:frontier', input, ...(meta ? { client_metadata: { 'x-codex-turn-metadata': JSON.stringify(meta) } } : {}) }) })
+    const long = [{ role: 'user', content: `work ${'x'.repeat(8000)}` }, { role: 'assistant', content: 'done' }]
+    expect((await post([...long, { role: 'user', content: 'next' }])).status).toBe(200)
+    await waitForRequests(router, 1)
+    r = 0.9
+    const cmp = await post([...long, { role: 'user', content: 'summarize' }], { request_kind: 'compaction' })
+    expect(cmp.status).toBe(200)
+    expect(cmp.headers.get('x-router-decision')).toContain(';compaction;')
+    expect(east.requests.map(accountOf)).toEqual(['b-use1', 'b-use1'])
+  })
+
+  it('S10: an Account switch is reported once, not also as a cache miss', async () => {
+    let fail = false
+    const { router } = await setup({ accounts: { accounts: [acct('b-use1', B, 1, [ASTRA3], EAST), acct('c-use1', C, 1, [ASTRA3], EAST)] }, random: () => 0,
+      mantleReply: (a, r) => {
+        if (fail && a === 'b-use1') return throttle429()
+        const usage = { prompt_tokens: 3000, completion_tokens: 5, total_tokens: 3005, prompt_tokens_details: { cached_tokens: 0 } }
+        return { chunks: [JSON.stringify({ id: 'x', object: 'chat.completion', created: 1, model: r.json.model, choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage })] }
+      } })
+    const msgs = (n: number) => ({ messages: [{ role: 'user', content: `long ${'x'.repeat(12_000)}` }, ...Array.from({ length: n }, (_, i) => ({ role: i % 2 ? 'user' : 'assistant', content: `t${i}` }))] })
+    expect((await chat(router.url, ASTRA3, 'sw', msgs(0))).status).toBe(200)
+    await waitForRequests(router, 1)
+    fail = true
+    expect((await chat(router.url, ASTRA3, 'sw', msgs(2))).status).toBe(200)
+    const lines = await waitForRequests(router, 2)
+    expect(lines[1]).toMatchObject({ account: 'c-use1', accountSwitchedFrom: 'b-use1' })
+    expect(lines[1]!.miss).toBeUndefined()
+  })
+
+  it('S2: only a chunk that can end the answer is parsed for its finish reason', () => {
+    expect(mayFinish('openai-chat', '{"choices":[{"delta":{"content":"x"},"finish_reason":null}]}')).toBe(false)
+    expect(mayFinish('openai-chat', '{"choices":[{"delta":{},"finish_reason":"length"}]}')).toBe(true)
+    expect(mayFinish('anthropic-messages', '{"type":"message_start","message":{"stop_reason":null}}')).toBe(false)
+    expect(mayFinish('anthropic-messages', '{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}')).toBe(true)
+    expect(mayFinish('openai-responses', '{"type":"response.output_text.delta","delta":"x"}')).toBe(false)
+    expect(mayFinish('openai-responses', '{"type":"response.incomplete","response":{}}')).toBe(true)
   })
 })

@@ -88,21 +88,33 @@ that model for the Account and logs a warning on the config line; edit the Accou
 
 - **Weighted and sticky.** Each Account has a weight; the Home account's is `homeWeight`. A lineage draws its Account by
   weight when it starts, among the enabled Accounts that serve the model, and keeps it in its lineage state (the state
-  store), so every router task sees the same assignment. It draws again only when its (Account, model) is cooling down,
-  or at a break point where the cache is cold anyway (idle expiry, compaction, prefix reset). Sub-agents are new
-  lineages. Moving to another Account leaves the cache behind, so core prices the move as cold. A weight of 0 never
-  takes a model offline: such an Account serves only when no weighted one is free.
+  store), so every router task sees the same assignment. The assignment is per serving set (the Accounts that serve a
+  model): a lineage moving between a Home-only runtime model and a us-east-1 Mantle model keeps both, with no switch.
+  It draws again only when its (Account, model) is cooling down, or at a break point where the cache is cold anyway
+  (idle expiry, the turn after a compaction, prefix reset); a compaction request itself keeps its Account. Sub-agents
+  are new lineages. Moving to another Account leaves that serving set's cache records behind, so core prices the move
+  as cold (counted as an Account switch, not as a cache miss). A weight of 0 never takes a model offline: such an
+  Account serves only when no weighted one is free. A response chain stays on its Account (the `resp:` alias carries
+  it, with or without session headers).
 - **Failures.** A non-2xx answer is classified by its `x-amzn-errortype` header, then the body's `error.code` /
   `error.type`, then the status. Capacity (throttling, quota, unavailable, not ready, `rate_limit_error` /
   `rate_limit_exceeded` including Mantle's `tpm (InputTokens)` limit, `overloaded_error`, 429, 529) cools the
-  (Account, model) for 30-60 s. Access (`AccessDeniedException`, `ResourceNotFoundException`, 403, a failed AssumeRole)
-  cools it for 10 minutes and writes an `account-access` alert line. Anything else passes through as before.
-- **Retries, before the first byte, inside the one header deadline, at most 2.** First another Account on the same
-  profile, then another profile in the same Account. Never inside a `previous_response_id` chain: a chain stays on its
-  Account. Across requests: other Accounts, then other profiles, then a same-tier sibling (core), then the 429 passes
-  through.
-- **Mantle output-TPM cutoff.** A Mantle 200 that ends on a length finish below the client's own limit is relayed
-  unchanged and cools the (Account, model) as a capacity failure.
+  (Account, model) for 30-60 s. Access (`AccessDeniedException`, or the model not found on a request that names no
+  other resource, or a failed AssumeRole) cools it for 10 minutes and writes an `account-access` alert line when the
+  pair starts cooling (at most once per 30 minutes). Validation errors, a chain's unknown `previous_response_id` and
+  other client mistakes never cool anything. A model's only serving Account is never cooled, so a deployment whose
+  runtime models are served by the Home account alone behaves as before Accounts, except that a
+  `ServiceQuotaExceededException` (a 400) is recorded like a 429.
+- **Retries, before the first byte, inside the one header deadline.** First another Account on the same profile (when
+  another Account serves the model), then another profile in the same Account, exactly as `profileRotateOn` allows
+  (default 429). At most one profile rotation, never back to an (Account, profile) already tried, and two retries only
+  when one is an Account move. Never inside a `previous_response_id` chain. A missing private path or a failed AssumeRole
+  allows only an Account move, never a rotation, and is not recorded as a model failure. Across requests: other
+  Accounts, then other profiles, then a same-tier sibling (core), then the 429 passes through.
+- **Error bodies.** Account ids and ARNs in upstream error messages are replaced before the client sees them (every
+  Account, the Home account included); the error type and code stay, and the line logs `upstreamRequestId`.
+- **Mantle output-TPM cutoff.** A Mantle 200 that ends on a length finish with usage, below the client's own limit, is
+  relayed unchanged and cools the (Account, model) as a capacity failure. Without usage it is never a cutoff.
 - **Account-bound state.** Claude thinking signatures and OpenAI encrypted reasoning go with an Account switch
   unchanged (bodies are never rewritten for it); such switches are counted (`AccountSwitchesBound`). The Bedrock
   compatibility edits never touch history.
@@ -112,8 +124,8 @@ that model for the Account and logs a warning on the config line; edit the Accou
 
 - The router's config line lists the Account codes (`accounts`). Request lines carry `account` (the code),
   `accountRegion` (outside the deploy Region), `accountRetries`, `accountFrom` / `accountSwitchedFrom`,
-  `accountSwitchBound` and `outputCutoff`; usage records keep the same codes. EMF has an `Account` dimension (`Account`,
-  `Account` × `ServedModel`) with `AccountRetries`, `AccountSwitches`, `AccountSwitchesBound` and `OutputCutoffs`.
+  `accountSwitchBound` and `outputCutoff`; usage records keep the same codes. EMF adds an `Account` dimension set (`Account`,
+  `Account` × `ServedModel`) when the configuration has Accounts (the existing dimension sets are unchanged) with `AccountRetries`, `AccountSwitches`, `AccountSwitchesBound` and `OutputCutoffs`.
 - `packages/router/e2e/account_errors.py` captures each Account's real error shapes (status, error type and code only)
   with a few tiny direct calls; run it at the deploy gate.
 - A failed AssumeRole surfaces as a 502 with an STS error code in the router log, never the message or the ExternalId.

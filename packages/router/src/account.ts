@@ -44,6 +44,8 @@ export interface RequestLog {
   bedrockService?: 'mantle'
   /** The Account that served a Bedrock request (its code, never an account id); `accountFallback`: a Home account at weight 0. */
   account?: string
+  /** The x-amzn-requestid of a failed Bedrock answer (its body is redacted for the client; the request id is kept). */
+  upstreamRequestId?: string
   /** The serving Account's Region when it is not the deploy Region (a Region code). */
   accountRegion?: string
   accountFallback?: true
@@ -298,7 +300,12 @@ const sum = (r: Partial<Record<string, number>>): number => Object.values(r).red
  * CloudWatch EMF document for one request (namespace LlmAutoRouter, low-cardinality dimensions). `known` bounds the
  * ServedModel dimension (anything else is 'other'; the raw id stays a truncated property).
  */
-export function emf(log: RequestLog, nowMs: number, known?: ReadonlySet<string>): Record<string, unknown> {
+export interface EmfOptions {
+  /** The configuration has Accounts: the Account dimension set is added (a deployment without Accounts gets none). */
+  accounts?: boolean
+}
+
+export function emf(log: RequestLog, nowMs: number, known?: ReadonlySet<string>, o: EmfOptions = {}): Record<string, unknown> {
   const metrics: Array<{ Name: string; Unit: string; v: number }> = [{ Name: 'Requests', Unit: 'Count', v: 1 }]
   if (log.costUsd) metrics.push({ Name: 'CostUsd', Unit: 'None', v: log.costUsd.total })
   if (log.usage) {
@@ -335,8 +342,9 @@ export function emf(log: RequestLog, nowMs: number, known?: ReadonlySet<string>)
     { Namespace: NAMESPACE, Dimensions: [['StatusClass'], ['StatusClass', 'Reason']],
       Metrics: metrics.filter((m) => m.Name === 'Requests' || m.Name === 'UpstreamErrors').map(({ Name, Unit }) => ({ Name, Unit })) },
   ]
-  // Per Account (its code: at most ACCOUNT_LIMITS.accounts + 1 values, never an account id), and per Account and model.
-  if (log.account) {
+  // Per Account (its code: at most ACCOUNT_LIMITS.accounts + 1 values, never an account id), and per Account and model:
+  // an additional dimension set only (the sets above keep their identity), and only when the configuration has Accounts.
+  if (log.account && o.accounts === true) {
     const per = new Set(['Requests', 'CostUsd', 'PromptTokens', 'CacheReadTokens', 'CacheWriteTokens', 'UpstreamErrors', 'UpstreamTtfbMs',
       'AccountRetries', 'AccountSwitches', 'AccountSwitchesBound', 'OutputCutoffs'])
     directives.push({ Namespace: NAMESPACE, Dimensions: [['Account'], ['Account', 'ServedModel']], Metrics: metrics.filter((m) => per.has(m.Name)).map(({ Name, Unit }) => ({ Name, Unit })) })
@@ -353,7 +361,7 @@ export function emf(log: RequestLog, nowMs: number, known?: ReadonlySet<string>)
     Mode: log.decision?.mode ?? 'none',
     StatusClass: statusClass,
     Reason: reasonDimension(log.reason),
-    ...(log.account ? { Account: log.account } : {}),
+    ...(log.account && o.accounts === true ? { Account: log.account } : {}),
   }
   for (const m of metrics) doc[m.Name] = m.v
   if (log.miss) doc.MissReason = log.miss.reason
@@ -374,9 +382,9 @@ export function reasonDimension(reason: string | undefined): string {
 }
 
 /** Writes the log line and the EMF document; both are single-line JSON. */
-export function emit(sink: LogSink, log: RequestLog, nowMs: number, known?: ReadonlySet<string>): void {
+export function emit(sink: LogSink, log: RequestLog, nowMs: number, known?: ReadonlySet<string>, o: EmfOptions = {}): void {
   sink(JSON.stringify(log))
-  if (log.kind === 'model' || log.kind === 'error') sink(JSON.stringify(emf(log, nowMs, known)))
+  if (log.kind === 'model' || log.kind === 'error') sink(JSON.stringify(emf(log, nowMs, known, o)))
   else { const a = alertOf(log); if (a) sink(JSON.stringify(alertEmf(a, nowMs))) }
 }
 

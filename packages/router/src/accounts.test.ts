@@ -14,7 +14,7 @@ import type { Signer } from './forward.ts'
 import { createRuntime, type RuntimeRef } from './runtime.ts'
 import { bakedDocument, validateConfigDocument } from './settings.ts'
 import type { RouterDeps } from './server.ts'
-import { compatReply, hopHeaders, LUNA, startFakeBedrock, startFakeMantle, startRouter, waitForLogs } from './test-helpers.ts'
+import { compatReply, hopHeaders, LUNA, startFakeBedrock, startFakeMantle, startRouter, waitForLogs, waitForRequests } from './test-helpers.ts'
 
 const REGION = 'ap-northeast-1'
 const HOME = '111111111111'
@@ -250,8 +250,11 @@ describe('the Account that serves a request', () => {
     const res = await post(router.url, ASTRA3, 's5')
     expect(res.status).toBe(502)
     expect(east.requests).toHaveLength(0)
-    await waitForLogs(router, 3)
-    expect(router.logs.find((l) => 'status' in l)).toMatchObject({ status: 502, account: 'home-use1', accountError: 'AccessDenied', reason: 'upstream-account-credentials' })
+    const [line] = await waitForRequests(router, 1)
+    expect(line).toMatchObject({ status: 502, account: 'home-use1', accountError: 'AccessDenied', reason: 'upstream-account-credentials' })
+    // The model's only Account is never cooled, so no alert line (review S1); the failure is not the model's (S7).
+    expect(router.logs.some((l) => l.kind === 'account-access')).toBe(false)
+    expect((await rt!.current().engine.decide(rt!.current().engine.summarize('openai-chat', { model: ASTRA3, messages: [{ role: 'user', content: 'hi' }] }, { 'x-session-id': 's5' }, Date.now()))).reason).not.toMatch(/^failover/)
   })
 
   it('a stale Account model does not hold back new catalogs: applied with a warning, the model skipped (S2)', async () => {

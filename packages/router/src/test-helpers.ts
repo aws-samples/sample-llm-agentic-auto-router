@@ -60,6 +60,8 @@ export interface Recorded { path: string; headers: IncomingHttpHeaders; body: st
 export interface Reply {
   status?: number
   contentType?: string
+  /** No default x-amzn-errortype on this error answer (a body-only error shape). */
+  noErrorType?: boolean
   /** Extra response headers (e.g. x-amzn-errortype). */
   headers?: Record<string, string>
   /** Written in order with `delayMs` between them. */
@@ -79,7 +81,19 @@ export function chop(text: string, size = 37): string[] {
   return out
 }
 
-export async function startFakeBedrock(script: Script): Promise<{ url: URL; requests: Recorded[]; close(): Promise<void> }> {
+/** The x-amzn-errortype real bedrock-runtime sends with these statuses (when a scripted reply names none). */
+const RUNTIME_ERROR_TYPES: Record<number, string> = {
+  429: 'ThrottlingException:http://internal.amazon.com/coral/com.amazon.bedrock/',
+  503: 'ServiceUnavailableException:http://internal.amazon.com/coral/com.amazon.bedrock/',
+}
+
+/**
+ * A local bedrock-runtime: `script` answers each request. Its error answers carry the x-amzn-errortype header real
+ * Bedrock sends (ThrottlingException on 429, ServiceUnavailableException on 503, …) unless the reply sets its own, or
+ * `awsErrorTypes` is false (OpenAI-compatible fakes: Mantle, external providers).
+ */
+export async function startFakeBedrock(script: Script, opts: { awsErrorTypes?: boolean } = {}): Promise<{ url: URL; requests: Recorded[]; close(): Promise<void> }> {
+  const awsTypes = opts.awsErrorTypes !== false
   const requests: Recorded[] = []
   const server: Server = createServer((req, res: ServerResponse) => {
     const parts: Buffer[] = []
@@ -92,7 +106,8 @@ export async function startFakeBedrock(script: Script): Promise<{ url: URL; requ
       const r = script(rec)
       if (r.headerDelayMs) await new Promise((ok) => setTimeout(ok, r.headerDelayMs))
       if (res.destroyed) return
-      res.writeHead(r.status ?? 200, { 'content-type': r.contentType ?? 'application/json', 'x-amzn-requestid': 'req-SCRUBBED', ...r.headers })
+      const errType = awsTypes && !r.noErrorType && r.status !== undefined && RUNTIME_ERROR_TYPES[r.status] ? { 'x-amzn-errortype': RUNTIME_ERROR_TYPES[r.status] as string } : {}
+      res.writeHead(r.status ?? 200, { 'content-type': r.contentType ?? 'application/json', 'x-amzn-requestid': 'req-SCRUBBED', ...errType, ...r.headers })
       res.flushHeaders()
       for (let i = 0; i < r.chunks.length; i++) {
         if (r.destroyAfter !== undefined && i === r.destroyAfter) { res.destroy(); return }
@@ -214,7 +229,7 @@ export async function startFakeCompatible(script?: (r: Recorded, dialect: Dialec
     const status = failures.shift()
     if (status !== undefined) return { status, chunks: [compatError(dialect, status)] }
     return script?.(r, dialect) ?? compatReply(dialect, r.json)
-  })
+  }, { awsErrorTypes: false })
   return { url: fake.url, requests: fake.requests, failNext: (status, times = 1) => { for (let i = 0; i < times; i++) failures.push(status) }, close: fake.close }
 }
 
@@ -267,7 +282,7 @@ export async function startFakeMantle(prefixes: Record<string, '/v1' | '/openai/
     const status = failures.shift()
     if (status !== undefined) return { status, chunks: [compatError(dialect, status)] }
     return script?.(r, dialect) ?? compatReply(dialect, r.json)
-  })
+  }, { awsErrorTypes: false })
   return { url: fake.url, requests: fake.requests, failNext: (status, times = 1) => { for (let i = 0; i < times; i++) failures.push(status) }, close: fake.close }
 }
 
@@ -321,7 +336,6 @@ export async function startRouter(upstream: URL, opts: { hopAuth?: HopAuth; hint
   }
 }
 
-/** Waits until the router has written `n` request logs (records happen after the response ends). */
 /** Waits for `n` request lines (lines with a status; alert and config lines do not count). */
 export async function waitForRequests(r: TestRouter, n: number, timeoutMs = 3000): Promise<Array<Record<string, unknown>>> {
   const t = Date.now()
@@ -333,6 +347,7 @@ export async function waitForRequests(r: TestRouter, n: number, timeoutMs = 3000
   return reqs()
 }
 
+/** Waits until the router has written `n` log lines of any kind (records happen after the response ends). */
 export async function waitForLogs(r: TestRouter, n: number, timeoutMs = 3000): Promise<void> {
   const t = Date.now()
   while (r.logs.length < n) {

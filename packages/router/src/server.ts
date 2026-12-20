@@ -4,7 +4,7 @@
 // header and its upstream model name; Bedrock compatibility and profile rotation stay Bedrock-only.
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import type { Cap, CardContext, Decision, DecisionPatch, DeferredField, Engine, RequestSummary, StateStore } from '@auto-router/core'
+import type { Cap, CardContext, Decision, DecisionPatch, DeferredField, Engine, RecordOutcome, RequestSummary, StateStore } from '@auto-router/core'
 import { AccessCapError, LaneError, PinNotPortableError, pinAllowedByCap, RETRYABLE_STATUS, tierOfPoolModel, tierWithinCap } from '@auto-router/core'
 import { accountServes, BEDROCK_PROVIDER, providerOf, serviceOf, splitModelId, type ModelPrice, type PriceCatalog } from '@auto-router/pricing'
 import { ASSESSOR_GRACE_MS, type AssessorTrace, type RouterAssessor } from './assessor.ts'
@@ -16,7 +16,7 @@ import { mantleUrl, type RouterConfig } from './config.ts'
 import { createPrivatePath, type PrivatePath } from './private-path.ts'
 import { failoverTargets, jitterMs, rotationTarget } from './failover.ts'
 import { AccountCredentialsError, createAccountSigners, type AccountChoice, type AccountSigners } from './accounts.ts'
-import { candidatesFor, chooseAccount, classifyFailure, Cooldowns, isOutputCutoff, type FailureKind } from './selection.ts'
+import { candidatesFor, chooseAccount, classifyFailure, Cooldowns, isOutputCutoff, QUOTA_TYPE, redactIds, servingSetKey, type FailureKind } from './selection.ts'
 
 /** In-request retries before the first byte (another Account, then another profile): at most this many (design Q12). */
 export const MAX_RETRIES = 2
@@ -342,7 +342,7 @@ export function createRouter(deps: RouterDeps): Router {
     }
     const emitLog = () => {
       slot.emitted = true
-      emit(sink, log, now(), universe)
+      emit(sink, log, now(), universe, { accounts: runtime.current().document.accounts !== undefined })
     }
     const finish = (status: number, body?: unknown) => { respond(status, body); emitLog() }
     // After decide (C(b)): a consultation that did not block the request lands on the same line, after the response.
@@ -605,15 +605,30 @@ export function createRouter(deps: RouterDeps): Router {
     // sees it), drawn by weight at lineage start, after a cooldown or at a cold break point; a response chain keeps it.
     if (gen.document.accounts !== retainedAccounts) { retainedAccounts = gen.document.accounts; accountSigners?.retain?.(gen.document.accounts?.accounts ?? []) }
     const chainLocked = summary.previousResponseId !== undefined || decision.point === 'hard-lock-response-chain'
-    let assigned: string | undefined
-    if (bedrock && gen.document.accounts) {
-      try { assigned = (await store.get(summary.session.lineage))?.account } catch { /* state read failed: draw anew */ }
-    }
     const section = gen.document.accounts
-    const pick = (model: string, o: { exclude?: ReadonlySet<string>; sticky?: boolean } = {}) => chooseAccount({
-      model, entry: entryOf(catalog, model), section, deployRegion: config.region, cooldowns, random, chainLocked: o.sticky !== false && chainLocked,
-      ...(o.sticky !== false && assigned !== undefined ? { assigned } : {}), ...(o.sticky !== false ? { point: decision.point } : {}), ...(o.exclude ? { exclude: o.exclude } : {}),
-    })
+    // The assignment of the model's serving set, as decide() read it from the lineage (or a chain's resp: alias): no
+    // state read here. A model with another serving set has its own assignment (review S3).
+    const setOf = (model: string) => { const c = candidatesFor(model, entryOf(catalog, model), section, config.region); return { cands: c, key: servingSetKey(c) } }
+    const assignedFor = (model: string): string | undefined => decision.accounts?.[setOf(model).key]
+    // A compaction request keeps its warm model and history: only the turn after a compaction re-draws (review S9).
+    const point = decision.point === 'compaction' && summary.hints.compactionRequest ? undefined : decision.point
+    const pick = (model: string, o: { exclude?: ReadonlySet<string>; sticky?: boolean } = {}) => {
+      const assigned = o.sticky !== false ? assignedFor(model) : undefined
+      return chooseAccount({
+        model, entry: entryOf(catalog, model), section, deployRegion: config.region, cooldowns, random, chainLocked: o.sticky !== false && chainLocked,
+        ...(assigned !== undefined ? { assigned } : {}), ...(o.sticky !== false && point !== undefined ? { point } : {}), ...(o.exclude ? { exclude: o.exclude } : {}),
+      })
+    }
+    /** What record() learns about the serving Account: its serving set, and that set's other models on a switch. */
+    const accountOutcome = (model: string, code: string): Pick<RecordOutcome, 'account'> => {
+      const { key } = setOf(model)
+      const was = assignedFor(model)
+      if (was === undefined || was === code) return { account: { set: key, code } }
+      const setModels = catalog.models.filter((m) => m.modelId !== model && setOf(m.modelId).key === key).map((m) => m.modelId)
+      return { account: { set: key, code, ...(setModels.length ? { setModels } : {}) } }
+    }
+    /** A capacity failure outside 429/5xx that core records like a 429 (design Q6): ServiceQuotaExceededException. */
+    const failureFlags = (j: { code?: string }): Pick<RecordOutcome, 'capacity'> => (j.code === QUOTA_TYPE ? { capacity: true } : {})
     const isHomeHere = (c: AccountChoice) => c.account === undefined && c.region === config.region
     const usable = (c: AccountChoice | undefined): c is AccountChoice => c !== undefined && (isHomeHere(c) || accountSigners !== undefined)
     const chosen = bedrock ? pick(decision.model) : undefined
@@ -744,45 +759,65 @@ export function createRouter(deps: RouterDeps): Router {
     log.overheadMs = tUp - tBody
     let served = decision.model
     // Failure classification (header, then body code, then status) and the (Account, model) cooldown, before the first
-    // byte. A non-2xx answer's body is read here (it is small) and rebuilt for the relay when it is not retried.
-    const judge = async (r: Response | { network: string }, c: AccountChoice | undefined, model: string): Promise<{ r: Response | { network: string }; kind?: FailureKind; code?: string }> => {
+    // byte. A non-2xx Bedrock answer's body is read here (it is small), redacted, and rebuilt for the relay.
+    // A model's only serving Account is never cooled (nothing to move to; review S1), so a Home-only deployment keeps
+    // today's behaviour; the classification still decides what is recorded.
+    type Judged = { r: Response | { network: string }; kind?: FailureKind; code?: string }
+    const judge = async (r: Response | { network: string }, c: AccountChoice | undefined, model: string): Promise<Judged> => {
       if (!bedrock || c === undefined) return { r }
+      const shared = setOf(model).cands.length > 1
       if (!(r instanceof Response)) {
-        // The Region's private path is down (private-path.ts wrote the alert): cool it like a capacity failure.
-        if (r.network === 'no-private-path') { cooldowns.cool(c.code, model, 'capacity', 'no-private-path'); return { r, kind: 'capacity', code: 'no-private-path' } }
+        // The Region's private path is down (private-path.ts wrote the alert): the Account is unavailable there.
+        if (r.network === 'no-private-path') { if (shared) cooldowns.cool(c.code, model, 'capacity', 'no-private-path'); return { r, kind: 'capacity', code: 'no-private-path' } }
         if (r.network !== 'account-credentials') return { r }
-        cooldowns.cool(c.code, model, 'access', 'assume-role')
+        if (shared) cooldowns.cool(c.code, model, 'access', 'assume-role')
         return { r, kind: 'access', code: 'assume-role' }
       }
       if (r.ok) return { r }
-      const text = await r.text().catch(() => '')
+      const raw = await r.text().catch(() => '')
+      const reqId = r.headers.get('x-amzn-requestid')
+      if (reqId && /^[A-Za-z0-9-]{1,64}$/.test(reqId)) log.upstreamRequestId = reqId
       let bodyCode: string | undefined
-      try { const j = JSON.parse(text) as unknown; if (j && typeof j === 'object') bodyCode = bodyErrorCode(j as Record<string, unknown>) } catch { /* not JSON */ }
+      try { const j = JSON.parse(raw) as unknown; if (j && typeof j === 'object') bodyCode = bodyErrorCode(j as Record<string, unknown>) } catch { /* not JSON */ }
       const header = r.headers.get('x-amzn-errortype')
-      const kind = classifyFailure(r.status, header, bodyCode)
-      const rebuilt = new Response(text, { status: r.status, statusText: r.statusText, headers: r.headers })
+      const kind = classifyFailure(r.status, header, bodyCode, { namesResource: summary.previousResponseId !== undefined })
+      // Account ids and ARNs never reach the client (any Account, Home included; review S6): type and code stay.
+      const text = redactIds(raw)
+      const headers = new Headers(r.headers)
+      headers.delete('content-length')
+      const rebuilt = new Response(text, { status: r.status, statusText: r.statusText, headers })
       if (kind === undefined) return { r: rebuilt }
       const code = (header ? errorCode(header) : bodyCode) ?? `http-${r.status}`
-      cooldowns.cool(c.code, model, kind, code)
+      // Access cooldown only for Account-level refusals on inference, never inside a chain (review S5).
+      if (shared && !(kind === 'access' && chainLocked)) cooldowns.cool(c.code, model, kind, code)
       return { r: rebuilt, kind, code }
     }
     let a = await judge(await attempt(decision.model, first.body, choice), choice, decision.model)
     // Same-model profile retry only for policy.failover.profileRotateOn (default 429; a network error counts as 502):
     // a 5xx on global. is very likely shared by the geo profile: return it to the client; core may fail over next turn.
+    // The classification never changes this rule (review B1): it only adds a move to another Account.
     const rotatable = (r: Response | { network: string }) => gen.policy.failover.profileRotateOn.includes(r instanceof Response ? r.status : 502)
     const failedNow = (r: Response | { network: string }) => !(r instanceof Response) || RETRYABLE_STATUS.has(r.status)
-    // In-request retry, before the first byte (design Q12): another Account on the same profile first, then another
-    // profile in the same Account; at most 2 retries inside the one header deadline; never inside a response chain.
-    const tried = new Set(choice ? [choice.code] : [])
+    // In-request retry, before the first byte (design Q12), inside the one header deadline, never inside a response
+    // chain: another Account on the same profile first, then another profile in the same Account. At most one profile
+    // rotation, never back to an (Account, profile) already tried; two retries only when one is an Account move.
+    const triedAccounts = new Map<string, Set<string>>([[decision.model, new Set(choice ? [choice.code] : [])]])
+    const triedPairs = new Set(choice ? [`${choice.code}|${decision.model}`] : [])
+    let rotated = false
+    let moved = false
     for (let retries = 0; bedrock && retries < MAX_RETRIES && !chainLocked && !abort.signal.aborted && !deadline.signal.aborted; retries++) {
       const status = a.r instanceof Response ? a.r.status : a.r.network
-      if (a.kind !== undefined) {
+      if (a.kind !== undefined && choice) {
+        const tried = triedAccounts.get(served) ?? new Set<string>()
         const other = pick(served, { exclude: tried, sticky: false })
-        if (other && other.how !== 'cooling' && usable(other.choice)) {
+        if (other && other.how !== 'cooling' && usable(other.choice) && !triedPairs.has(`${other.choice.code}|${served}`)) {
           if (a.r instanceof Response) await a.r.body?.cancel().catch(() => undefined)
-          ;(log.accountRetries ??= []).push({ from: choice!.code, to: other.choice.code, status, ...(a.code ? { code: a.code } : {}) })
+          ;(log.accountRetries ??= []).push({ from: choice.code, to: other.choice.code, status, ...(a.code ? { code: a.code } : {}) })
           choice = other.choice
           tried.add(choice.code)
+          triedAccounts.set(served, tried)
+          triedPairs.add(`${choice.code}|${served}`)
+          moved = true
           log.account = choice.code
           if (choice.region !== config.region) log.accountRegion = choice.region; else delete log.accountRegion
           const next = bodyFor(served)
@@ -792,21 +827,27 @@ export function createRouter(deps: RouterDeps): Router {
           continue
         }
       }
-      // A classified capacity failure (e.g. ServiceQuotaExceededException, a 400) rotates as a 429 would; access never does.
-      const rotate = a.kind === 'capacity' ? gen.policy.failover.profileRotateOn.includes(429) : a.kind === undefined && failedNow(a.r) && rotatable(a.r)
-      if (!rotate) break
+      // An Account that is unreachable (no private path) or whose credentials failed is no model failure: no
+      // profile rotation and nothing recorded for it (review S7).
+      if (a.code === 'no-private-path' || a.code === 'assume-role') break
+      // Today's rule exactly: the status (a network error as 502) in profileRotateOn; once per request; then only when
+      // the second retry is an Account move's.
+      if (rotated || (retries >= 1 && !moved) || !(failedNow(a.r) && rotatable(a.r))) break
       // Profiles are a Bedrock notion: no rotation from or to a registry model (core's sibling failover covers them),
       // never between the Bedrock services, and an Account other than the Home account rotates only to profiles it lists.
       const c = choice
       const to = rotationTarget(failoverTargets(gen.policy, route.dialect, served, decision.lane?.name)
-        .filter((m) => c?.account === undefined || accountServes(c.account, m, entryOf(catalog, m), config.region)), served, universe, (id) => entryOf(catalog, id))
+        .filter((m) => (c?.account === undefined || accountServes(c.account, m, entryOf(catalog, m), config.region)) && !triedPairs.has(`${c?.code}|${m}`)),
+      served, universe, (id) => entryOf(catalog, id))
       if (!to) break
       if (a.r instanceof Response) await a.r.body?.cancel().catch(() => undefined)
       // Core learns about the failed profile first, so the final record() and the next decide() see it.
-      await record(engine, summary, decision, served, typeof status === 'number' ? status : 502)
+      await record(engine, summary, decision, served, typeof status === 'number' ? status : 502, undefined, undefined, failureFlags(a))
       await sleep(jitterMs())
       log.failover = { from: served, to, status }
       served = to
+      rotated = true
+      if (c) { triedPairs.add(`${c.code}|${to}`); triedAccounts.set(to, new Set([c.code])) }
       const next = bodyFor(to) // same members as the first body: it cannot newly fail to parse
       edits = next.edits
       askedTier = next.tier
@@ -815,9 +856,10 @@ export function createRouter(deps: RouterDeps): Router {
     let up = a.r
     // The failure the client gets is handled by the next request's Account draw when another Account serves the model.
     const accountFailover = a.kind !== undefined && choice !== undefined
-      && candidatesFor(served, entryOf(catalog, served), section, config.region).some((x) => x.choice.code !== choice!.code && !cooldowns.active(x.choice.code, served))
-    if (choice && assigned !== undefined && assigned !== choice.code) {
-      log.accountFrom = assigned
+      && setOf(served).cands.some((x) => x.choice.code !== choice!.code && !cooldowns.active(x.choice.code, served))
+    const assignedServed = assignedFor(served)
+    if (choice && assignedServed !== undefined && assignedServed !== choice.code) {
+      log.accountFrom = assignedServed
       // Account-bound state (Claude thinking signatures, encrypted reasoning) goes with the switch unchanged: counted.
       if (summary.nonPortableState.some((t) => t === 'anthropic-thinking-signature' || t === 'openai-encrypted-reasoning')) log.accountSwitchBound = true
     }
@@ -838,7 +880,8 @@ export function createRouter(deps: RouterDeps): Router {
         return
       }
       respond(502, { error: 'upstream unavailable' })
-      await record(engine, summary, decision, served, 502)
+      // A failed AssumeRole is the Account's, not the model's: nothing recorded (review S7).
+      if (up.network !== 'account-credentials') await record(engine, summary, decision, served, 502)
       await settleLog()
       emitLog()
       return
@@ -861,6 +904,7 @@ export function createRouter(deps: RouterDeps): Router {
     const usageQuirks = ext?.def.quirks?.usage
     const r = await relay(up, res, { dialect: route.dialect, stream: stream && ctype.includes('text/event-stream'), stripUsage, now, idleMs: config.timeouts.idleMs, heartbeatMs: config.timeouts.heartbeatMs,
       ...(usageQuirks ? { usageQuirks } : {}),
+      ...(bedrock && serviceOf(entryOf(catalog, served)) === 'mantle' ? { finish: true } : {}),
       ...(pauseMs ? { pauseAfterFirstFrameMs: pauseMs } : {}) })
     if (r.heartbeats) log.heartbeats = r.heartbeats
     // Partial calls still cost money: the usage seen so far is logged, priced and recorded.
@@ -899,11 +943,12 @@ export function createRouter(deps: RouterDeps): Router {
     // Mantle output-TPM exhaustion ends a 200 on a length finish before the client's limit (design Q14): relayed as is,
     // recorded as a capacity failure of the (Account, model).
     if (bedrock && choice && up.status === 200 && serviceOf(entryOf(catalog, served)) === 'mantle' && isOutputCutoff(r.finish, r.usage?.outputTokens, summary.maxOutputTokens)) {
+      // Only with usage, a truncating finish, and output below the client's limit (review S8); never the only Account.
       log.outputCutoff = true
-      cooldowns.cool(choice.code, served, 'capacity', 'output-cutoff')
+      if (setOf(served).cands.length > 1) cooldowns.cool(choice.code, served, 'capacity', 'output-cutoff')
     }
     const rec = await record(engine, summary, decision, served, status, r.usage, r.responseId,
-      bedrock && choice ? { account: choice.code, ...(accountFailover ? { accountFailover: true } : {}) } : undefined)
+      bedrock && choice ? { ...accountOutcome(served, choice.code), ...(status >= 400 ? failureFlags(a) : {}), ...(accountFailover ? { accountFailover: true } : {}) } : undefined)
     if (rec?.accountSwitchedFrom) log.accountSwitchedFrom = rec.accountSwitchedFrom
     if (rec?.miss) log.miss = rec.miss
     if (rec?.switchedFrom) log.switchedFrom = rec.switchedFrom
@@ -911,7 +956,7 @@ export function createRouter(deps: RouterDeps): Router {
   }
 
   async function record(engine: Engine, summary: RequestSummary, decision: Decision, servedModel: string, status: number,
-    usage?: RequestLog['usage'], responseId?: string, acct?: { account: string; accountFailover?: boolean }) {
+    usage?: RequestLog['usage'], responseId?: string, acct?: Pick<RecordOutcome, 'account' | 'accountFailover' | 'capacity'>) {
     try {
       return await engine.record(summary, decision, { servedModel, status, ...(usage ? { usage } : {}), ...(responseId ? { responseId } : {}), ...acct })
     } catch {

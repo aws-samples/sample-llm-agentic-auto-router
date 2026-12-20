@@ -184,6 +184,19 @@ export interface RelayOptions {
   pauseAfterFirstFrameMs?: number
   /** A registry provider's non-standard usage fields (quirks.usage). */
   usageQuirks?: UsageQuirks
+  /** Read the finish reason (RelayResult.finish): only where it is used (Mantle output-TPM cutoff detection). */
+  finish?: boolean
+}
+
+/**
+ * Whether an SSE data payload can carry a terminal finish reason, by a cheap string test (so ordinary chunks are never
+ * parsed for it): a Chat chunk with a string finish_reason (not null), a Messages message_delta stop_reason, a Responses
+ * completed or incomplete event.
+ */
+export function mayFinish(dialect: Dialect, data: string): boolean {
+  if (dialect === 'openai-chat') return /"finish_reason":\s*"/.test(data)
+  if (dialect === 'openai-responses') return data.includes('"response.incomplete"') || data.includes('"response.completed"')
+  return /"stop_reason":\s*"/.test(data)
 }
 
 export class IdleTimeoutError extends Error {
@@ -226,7 +239,7 @@ export async function relay(upstream: Response, res: ServerResponse, o: RelayOpt
       acc?.push({ ...(f.event !== undefined ? { event: f.event } : {}), data: f.data })
       const wantId = out.responseId === undefined
       const wantTier = tiers && f.data.includes('"service_tier"')
-      const wantFinish = f.data.includes('finish_reason') || f.data.includes('stop_reason') || f.data.includes('incomplete') || f.data.includes('"response.completed"')
+      const wantFinish = o.finish === true && mayFinish(o.dialect, f.data)
       if ((wantId || wantTier || wantFinish) && f.data.startsWith('{')) {
         try {
           const d = JSON.parse(f.data) as Record<string, unknown>
@@ -298,7 +311,7 @@ export async function relay(upstream: Response, res: ServerResponse, o: RelayOpt
         if (tiers) { const t = serviceTierOf(json); if (t !== undefined) out.serviceTier = t }
         // Before usage: normalizeUsage may throw on an error body.
         if (!upstream.ok) out.errorCode = bodyErrorCode(json)
-        else { const fin = finishOf(o.dialect, json); if (fin !== undefined) out.finish = fin }
+        else if (o.finish === true) { const fin = finishOf(o.dialect, json); if (fin !== undefined) out.finish = fin }
         out.usage = normalizeUsage(o.dialect, json, usageOpts)
       } catch { /* error bodies carry no usage */ }
       if (!(await write(res, all))) { out.clientAborted = true; return out }

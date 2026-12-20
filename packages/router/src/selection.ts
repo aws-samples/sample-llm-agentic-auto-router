@@ -1,13 +1,15 @@
 // Account selection (ADR 0006; design Q5, Q6, Q9-Q18): which Account serves a lineage, failure classification,
 // cooldowns, and the Mantle output-TPM cutoff.
-// - Weighted, sticky assignment: one weight per Account (the Home account's is homeWeight). A lineage keeps its
-//   assignment (lineage state, so every task sees it) until its (Account, model) is in cooldown, or at a cold-cache
-//   break point (idle expiry, compaction, prefix reset), where it is drawn again by weight. A response chain stays on
-//   its Account whatever happens.
-// - Failures are classified by the x-amzn-errortype header, then the error body's error.type / code, then the status:
-//   capacity (throttling, quota, unavailable, not ready, overloaded; 429) or access (denied, not found; 403). A capacity
-//   failure cools the (Account, model) for 30-60 s, an access failure for 10 min with an alert line. Cooldowns are per
-//   process.
+// - Weighted, sticky assignment: one weight per Account (the Home account's is homeWeight). A lineage keeps one
+//   assignment per serving set (the Accounts that serve a model; lineage state, so every task sees it) until its
+//   (Account, model) is in cooldown, or at a cold-cache break point (idle expiry, the turn after a compaction, prefix
+//   reset), where it is drawn again by weight. A response chain stays on its Account whatever happens.
+// - Failures are classified by the x-amzn-errortype header, then the error body's error.code / type, then the status:
+//   capacity (throttling, quota, unavailable, not ready, overloaded; 429, 529) or access (AccessDeniedException, or the
+//   model not found on a request naming no other resource). A capacity failure cools the (Account, model) for 30-60 s,
+//   an access failure for 10 min with an alert line on a change of state. A model's only serving Account is never
+//   cooled. Cooldowns are per process. The classification never changes profile rotation (profileRotateOn); it only
+//   adds a move to another Account that serves the model.
 import { accountServes, HOME_ACCOUNT_CODE, homeWeightOf, modelRegions, type AccountsSection, type ModelPrice } from '@auto-router/pricing'
 import type { AccountChoice } from './accounts.ts'
 
@@ -15,31 +17,53 @@ export type FailureKind = 'capacity' | 'access'
 
 const CAPACITY_TYPES = new Set(['ThrottlingException', 'ServiceQuotaExceededException', 'ServiceUnavailableException', 'ModelNotReadyException',
   'rate_limit_error', 'overloaded_error', 'rate_limit_exceeded', 'TooManyRequestsException'])
-const ACCESS_TYPES = new Set(['AccessDeniedException', 'ResourceNotFoundException', 'UnrecognizedClientException', 'permission_error', 'not_found_error'])
+/** Account-level refusals of inference: the Account may not call the model (never a client's own mistake). */
+const DENIED_TYPES = new Set(['AccessDeniedException', 'permission_error', 'UnrecognizedClientException'])
+/** Not found: an Account-level failure only for the model itself (no previous_response_id or other resource named). */
+const NOT_FOUND_TYPES = new Set(['ResourceNotFoundException', 'not_found_error', 'model_not_found'])
 
 /** The error type of an AWS `x-amzn-errortype` header value (`ThrottlingException:http://…` → `ThrottlingException`). */
 const headerType = (v: string | null | undefined): string | undefined => (v ? v.split(':', 1)[0]?.split('#').pop()?.trim() || undefined : undefined)
 
+export interface ClassifyContext {
+  /** The request names another resource (a previous_response_id): a not-found is about it, not about the model. */
+  namesResource?: boolean
+}
+
 /**
- * The kind of a failed upstream answer, or undefined (a failure that moves nothing, e.g. a 400 validation error).
- * Order: the `x-amzn-errortype` header, then the body's code (error.code, else error.type), then the status.
+ * The kind of a failed upstream answer, or undefined (a failure that moves nothing: validation errors, a chain's
+ * unknown response id, any other client mistake). Order: the `x-amzn-errortype` header, then the body's code
+ * (error.code, else error.type), then the status (429 and 529 only: a bare 403 or 404 is not enough).
+ * Access: AccessDeniedException (and its body equivalents), or a not-found of the model on a request naming no other
+ * resource (design Q7, review S5).
  */
-export function classifyFailure(status: number, errType?: string | null, bodyCode?: string): FailureKind | undefined {
+export function classifyFailure(status: number, errType?: string | null, bodyCode?: string, ctx: ClassifyContext = {}): FailureKind | undefined {
   for (const t of [headerType(errType), bodyCode]) {
     if (t === undefined) continue
     if (CAPACITY_TYPES.has(t)) return 'capacity'
-    if (ACCESS_TYPES.has(t)) return 'access'
+    if (DENIED_TYPES.has(t)) return 'access'
+    if (NOT_FOUND_TYPES.has(t)) return ctx.namesResource ? undefined : 'access'
   }
   if (status === 429 || status === 529) return 'capacity'
-  if (status === 403) return 'access'
   return undefined
 }
 
+/** A capacity failure recorded like a 429 although its status is not one (design Q6): Bedrock's daily-quota 400. */
+export const QUOTA_TYPE = 'ServiceQuotaExceededException'
+
 export const COOLDOWN = { capacityMinMs: 30_000, capacityMaxMs: 60_000, accessMs: 10 * 60_000 } as const
 
-/** Per-process cooldowns of (Account, model) pairs. */
+/** At most one access alert line per (Account, model) in this long (and only when its state changes). */
+export const ALERT_EVERY_MS = 30 * 60_000
+
+/**
+ * Per-process cooldowns of (Account, model) pairs (review N1: each router task learns its own throttle; a cooldown is
+ * short, so tasks converge quickly; a shared one in the state store is a possible later step). Access cooldowns write an alert line when the pair starts cooling, at most once per
+ * ALERT_EVERY_MS per pair.
+ */
 export class Cooldowns {
   private readonly until = new Map<string, { atMs: number; kind: FailureKind }>()
+  private readonly alerted = new Map<string, number>()
   private readonly now: () => number
   private readonly random: () => number
   private readonly alert: (line: Record<string, unknown>) => void
@@ -49,14 +73,21 @@ export class Cooldowns {
     this.random = random
     this.alert = alert
   }
-  /** Cools (code, model): capacity 30-60 s, access 10 min plus an alert line (codes only). */
+  /** Cools (code, model): capacity 30-60 s, access 10 min plus an alert line on a change of state (codes only). */
   cool(code: string, model: string, kind: FailureKind, reason: string): void {
     const ms = kind === 'access' ? COOLDOWN.accessMs : COOLDOWN.capacityMinMs + Math.floor(this.random() * (COOLDOWN.capacityMaxMs - COOLDOWN.capacityMinMs))
-    const atMs = this.now() + ms
+    const now = this.now()
+    const atMs = now + ms
     const key = `${code}|${model}`
-    const cur = this.until.get(key)
-    if (!cur || cur.atMs < atMs) this.until.set(key, { atMs, kind })
-    if (kind === 'access') this.alert({ kind: 'account-access', account: code, model, reason, cooldownMs: ms })
+    const cur = this.endsAt(code, model) !== undefined ? this.until.get(key) : undefined
+    if (!cur || cur.atMs < atMs) this.until.set(key, { atMs, kind: cur?.kind === 'access' ? 'access' : kind })
+    if (kind === 'access' && cur?.kind !== 'access') {
+      const last = this.alerted.get(key)
+      if (last === undefined || now - last >= ALERT_EVERY_MS) {
+        this.alerted.set(key, now)
+        this.alert({ kind: 'account-access', account: code, model, reason, cooldownMs: ms })
+      }
+    }
   }
   /** When the cooldown of (code, model) ends, or undefined when it is not cooling. */
   endsAt(code: string, model: string): number | undefined {
@@ -68,8 +99,15 @@ export class Cooldowns {
   active(code: string, model: string): boolean { return this.endsAt(code, model) !== undefined }
 }
 
-/** Break points where the lineage's cache is cold anyway: the assignment is drawn again (by weight). */
+/**
+ * Break points where the lineage's cache is cold anyway: the assignment is drawn again (by weight). 'compaction' only
+ * on the turn after a compaction (the compaction request itself keeps the warm model and history: chooseAccount gets
+ * no point for it).
+ */
 export const COLD_POINTS: ReadonlySet<string> = new Set(['idle-expired', 'compaction', 'prefix-reset'])
+
+/** The serving set's key of a model's candidates (SessionState.accounts): their codes, sorted. */
+export const servingSetKey = (candidates: readonly Candidate[]): string => candidates.map((c) => c.choice.code).sort().join(',')
 
 export interface Candidate { choice: AccountChoice; weight: number }
 
@@ -127,6 +165,12 @@ export function chooseAccount(o: ChooseOptions): ChooseResult | undefined {
   const cooling = (c: Candidate) => o.cooldowns.active(c.choice.code, o.model)
   const mine = o.assigned !== undefined ? all.find((c) => c.choice.code === o.assigned) : undefined
   if (mine && o.chainLocked) return { choice: mine.choice, how: 'kept' }
+  // A chain whose Account is unknown is never drawn: the Home account when it serves the model (where chains lived
+  // before Accounts), else the first candidate.
+  if (o.chainLocked && o.assigned === undefined) {
+    const home = all.find((c) => c.choice.code === HOME_ACCOUNT_CODE) ?? all[0] as Candidate
+    return { choice: home.choice, how: 'kept' }
+  }
   if (mine && mine.weight > 0 && !cooling(mine) && !(o.point !== undefined && COLD_POINTS.has(o.point))) return { choice: mine.choice, how: 'kept' }
   const free = all.filter((c) => !cooling(c))
   const drawn = weightedPick(free.filter((c) => c.weight > 0), o.random)
@@ -143,7 +187,21 @@ export function chooseAccount(o: ChooseOptions): ChooseResult | undefined {
  * output-TPM exhaustion this way instead of a 429 (research: quotas-mantle).
  */
 export const CUTOFF_FINISH = new Set(['length', 'max_output_tokens', 'max_tokens'])
-export function isOutputCutoff(finish: string | undefined, outputTokens: number | undefined, maxOutputTokens: number | undefined): boolean {
-  if (finish === undefined || !CUTOFF_FINISH.has(finish)) return false
-  return maxOutputTokens === undefined || outputTokens === undefined || outputTokens < maxOutputTokens
+/**
+ * Only with usage: absent usage is never a cutoff. The output must be below the client's limit and below the model's
+ * own maximum when the catalog knows it; with neither known, a length finish cannot be told from the model's own limit.
+ */
+export function isOutputCutoff(finish: string | undefined, outputTokens: number | undefined, requestedMax: number | undefined, modelMax?: number): boolean {
+  if (finish === undefined || !CUTOFF_FINISH.has(finish) || outputTokens === undefined) return false
+  if (requestedMax === undefined && modelMax === undefined) return false
+  return (requestedMax === undefined || outputTokens < requestedMax) && (modelMax === undefined || outputTokens < modelMax)
+}
+
+/**
+ * An upstream error body with account ids and ARNs replaced (review S6): every Account, the Home account included, may
+ * name a principal or resource in its message ("User: arn:aws:sts::<id>:assumed-role/…"). The JSON shape, the error
+ * type and code stay; only the identifying substrings change.
+ */
+export function redactIds(text: string): string {
+  return text.replace(/arn:aws[a-z-]*:[A-Za-z0-9-]*:[a-z0-9-]*:\d{0,12}:[^\s"',;)]*/g, 'arn:<redacted>').replace(/(?<![\d.])\d{12}(?![\d.])/g, '<account>')
 }
