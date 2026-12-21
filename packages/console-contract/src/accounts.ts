@@ -33,3 +33,14 @@ export function unmaskExternalIds<T>(doc: T, stored: readonly unknown[]): T {
   }
   return out
 }
+
+/**
+ * Codes of the Accounts in `draft` whose ExternalId differs from the stored one of the same Account (code, account,
+ * role) in `live`. Masked, both read the same, so the config state names them: an editor reloaded on such a draft
+ * still sees the change.
+ */
+export function externalIdChanges(draft: unknown, live: unknown): string[] {
+  const before = accountsOf(live) ?? []
+  return (accountsOf(draft) ?? []).filter((a) => typeof a?.externalId === 'string' && before.some((x) => x?.code === a.code && x?.accountId === a.accountId
+    && x?.roleArn === a.roleArn && typeof x?.externalId === 'string' && x.externalId !== a.externalId)).map((a) => String(a.code))
+}

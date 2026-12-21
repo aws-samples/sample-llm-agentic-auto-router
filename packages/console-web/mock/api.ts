@@ -9,7 +9,7 @@ import type {
   SaveDraftRequest, SavingsQuery, Series, SettingsPatch, SetupInfo, StatusClass, Tier, UsageDimension, UsageQuery, ValidateRequest, TranslateRulesRequest, TranslateRulesResponse,
 } from '@auto-router/console-contract'
 import { ACCOUNT_ID_PATTERN, ACCOUNT_ID_REQUIRED, ACCOUNT_KEY_TEXT_REQUIRED, accountKeyTextOk, apiKeyAccountRefusal, apiKeyRegionAllowed, apiKeyRegionRefusal, longTermKeyAccount, parseAccountKey, REGION_PATTERN, type AccountBoundary } from '@auto-router/pricing'
-import { allowed, isDay, maskExternalIds, unmaskExternalIds, matchRoute, qBool, qList, qStr } from '@auto-router/console-contract'
+import { allowed, externalIdChanges, isDay, maskExternalIds, unmaskExternalIds, matchRoute, qBool, qList, qStr } from '@auto-router/console-contract'
 import { guardedModelIds, isLaneName } from '@auto-router/core'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -381,7 +381,10 @@ export function createApi(o: ApiOptions) {
       catalog: { ...catalogRef(), models: routed().models.map((m) => ({ modelId: m.modelId, tier: m.tier as Tier, dialects: m.dialects as Dialect[], contextWindow: m.contextWindow, price: { input: m.price.input, output: m.price.output }, ...(m.serviceTier ? { serviceTier: m.serviceTier } : {}), ...(m.provider ? { provider: m.provider } : {}) })) },
       ...(db.rulesTranslator ? { rulesTranslator: db.rulesTranslator } : {}),
     }
-    if (db.draft) s.draft = { ...db.draft, document: maskExternalIds(db.draft.document) }
+    if (db.draft) {
+      const changed = externalIdChanges(db.draft.document, active().document)
+      s.draft = { ...db.draft, document: maskExternalIds(db.draft.document), ...(changed.length ? { externalIdChanges: changed } : {}) }
+    }
     // ExternalIds are write-only (console-api config.ts).
     s.active = { ...s.active, document: maskExternalIds(s.active.document) }
     if (s.effective?.document) s.effective.document = maskExternalIds(s.effective.document)

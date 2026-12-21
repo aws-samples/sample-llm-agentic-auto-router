@@ -10,6 +10,8 @@
 // the other fields): POST key-info reads its account (STS for a short-term key, the alias suffix of a long-term key)
 // and the form shows it read-only; it can be typed only when the key names none. Saving the form stores the key first
 // and adds the Account to the draft once it is stored. With the boundary's apiKeyAccounts `any`, any account but Home.
+// Edits are saved to the console's server-side draft (PUT /api/admin/config, as the routing page saves it) as they are
+// made, so a reload keeps them until Activate or Discard draft; a stored key of an Account not in force says so.
 import Alert from '@cloudscape-design/components/alert'
 import DatePicker from '@cloudscape-design/components/date-picker'
 import StatusIndicator from '@cloudscape-design/components/status-indicator'
@@ -29,12 +31,13 @@ import SpaceBetween from '@cloudscape-design/components/space-between'
 import Table from '@cloudscape-design/components/table'
 import Toggle from '@cloudscape-design/components/toggle'
 import type { AccountBoundaryView, AccountKeyInfo, AccountsSectionDoc, AccountsView, BedrockAccountDoc, ConfigDocument, ConfigState, ValidationIssue } from '@auto-router/console-contract'
-import { useEffect, useState } from 'react'
+import { EXTERNAL_ID_MASK, maskExternalIds } from '@auto-router/console-contract'
+import { useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../api/client.ts'
-import { useAccountKey, useAccountKeyInfo, useAccounts, useConfig, useDeleteAccountKey, usePutAccountKey, useValidateConfig } from '../../api/hooks.ts'
+import { useAccountKey, useAccountKeyInfo, useAccounts, useConfig, useDeleteAccountKey, useDiscardDraft, usePutAccountKey, useSaveDraft, useValidateConfig } from '../../api/hooks.ts'
 import { useFlash } from '../../app/flash.tsx'
 import { DeliveryBanner } from '../../components/delivery.tsx'
-import { QueryView } from '../../components/states.tsx'
+import { QueryView, useMutationErrorText } from '../../components/states.tsx'
 import { Mono, useTime } from '../../components/values.tsx'
 import { useI18n } from '../../i18n/I18n.tsx'
 import { ActivateModal } from './Policy.tsx'
@@ -71,21 +74,80 @@ export default function BedrockAccounts() {
   )
 }
 
+/** A section as the page compares it: homeWeight only when it is not 100. */
+const sectionOf = (homeWeight: number | undefined, accounts: BedrockAccountDoc[]): AccountsSectionDoc =>
+  ({ ...(homeWeight !== undefined && homeWeight !== 100 ? { homeWeight } : {}), accounts })
+const same = (a: AccountsSectionDoc, b: AccountsSectionDoc): boolean => JSON.stringify(sectionOf(a.homeWeight, a.accounts)) === JSON.stringify(sectionOf(b.homeWeight, b.accounts))
+/**
+ * Changes from `live` to `next`, by Account code (added, removed or changed), plus a changed Home weight. `extIds`:
+ * codes whose ExternalId the saved draft changes; an Account still showing the mask has that change (masks read alike).
+ */
+export const changeCount = (live: AccountsSectionDoc, next: AccountsSectionDoc, extIds: readonly string[] = []): number => {
+  const byCode = new Map(live.accounts.map((a) => [a.code, JSON.stringify(a)]))
+  const codes = new Set(next.accounts.map((a) => a.code))
+  return next.accounts.filter((a) => byCode.get(a.code) !== JSON.stringify(a) || (extIds.includes(a.code) && a.externalId === EXTERNAL_ID_MASK)).length
+    + live.accounts.filter((a) => !codes.has(a.code)).length + ((live.homeWeight ?? 100) !== (next.homeWeight ?? 100) ? 1 : 0)
+}
+const otherSections = (a: ConfigDocument, b: ConfigDocument): string[] =>
+  [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => k !== 'accounts' && k !== 'version'
+    && JSON.stringify((a as unknown as Record<string, unknown>)[k]) !== JSON.stringify((b as unknown as Record<string, unknown>)[k])).sort()
+
 function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
   const { t } = useI18n()
+  const flash = useFlash()
+  const errorText = useMutationErrorText()
+  // The page's edits live in the console's one server-side draft (PUT /api/admin/config), like the routing page's, so
+  // they survive a reload until they are activated or the draft is discarded. Activation is unchanged: it applies the
+  // in-force document with this page's accounts section.
   const from = cfg.effective?.document ?? cfg.active.document
+  const base = cfg.draft?.document ?? from
   const start: AccountsSectionDoc = from.accounts ?? { accounts: [] }
-  const [homeWeight, setHomeWeight] = useState<number>(start.homeWeight ?? view.home.weight)
-  const [list, setList] = useState<BedrockAccountDoc[]>(() => structuredClone(start.accounts))
+  // An absent homeWeight is the default weight, 100 (homeWeightOf).
+  const liveSection = sectionOf(start.homeWeight, start.accounts)
+  const savedFrom = (s: ConfigState): AccountsSectionDoc => {
+    const sec = (s.draft?.document ?? s.effective?.document ?? s.active.document).accounts ?? { accounts: [] }
+    return sectionOf(sec.homeWeight, sec.accounts)
+  }
+  const saved = savedFrom(cfg)
+  const [homeWeight, setHomeWeight] = useState<number>(saved.homeWeight ?? 100)
+  const [list, setList] = useState<BedrockAccountDoc[]>(() => structuredClone(saved.accounts))
   const [editing, setEditing] = useState<{ index: number | undefined; draft: BedrockAccountDoc } | undefined>()
   const [keyFor, setKeyFor] = useState<BedrockAccountDoc | undefined>()
   const [activating, setActivating] = useState(false)
   const validate = useValidateConfig()
-  useEffect(() => { setList(structuredClone(start.accounts)); setHomeWeight(start.homeWeight ?? view.home.weight) }, [cfg.active.version])
+  const saveDraft = useSaveDraft()
+  const discard = useDiscardDraft()
+  const reset = (s: AccountsSectionDoc) => { setList(structuredClone(s.accounts)); setHomeWeight(s.homeWeight ?? 100) }
+  useEffect(() => { reset(savedFrom(cfg)) }, [cfg.active.version])
   useEffect(() => { validate.reset() }, [list, homeWeight])
-  const section: AccountsSectionDoc = { ...(homeWeight !== 100 ? { homeWeight } : {}), accounts: list }
-  const dirty = JSON.stringify(section) !== JSON.stringify({ ...(start.homeWeight !== undefined && start.homeWeight !== 100 ? { homeWeight: start.homeWeight } : {}), accounts: start.accounts })
+  const section = sectionOf(homeWeight, list)
+  const pending = changeCount(liveSection, section, cfg.draft?.externalIdChanges)
+  const dirty = pending > 0
   const next: ConfigDocument = dirty ? { ...from, accounts: section } : from
+  // Not in the saved draft yet (a draft save failed or is under way; ExternalIds compared masked, as the server answers).
+  const unsaved = !same(maskExternalIds({ accounts: section }).accounts, maskExternalIds({ accounts: saved }).accounts)
+  const others = cfg.draft ? otherSections(cfg.draft.document, from) : []
+  useEffect(() => {
+    if (!unsaved) return
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [unsaved])
+  // Saves run one after another, so a later edit is never overwritten by an earlier save that answers last.
+  const queue = useRef<Promise<unknown>>(Promise.resolve())
+  const persist = (sec: AccountsSectionDoc, done?: () => void) => {
+    // Back to the accounts in force: the draft keeps the section exactly as the in-force document has it (absent stays absent).
+    const { accounts: _drop, ...rest } = base
+    const back = same(sec, liveSection)
+    const document: ConfigDocument = back ? (from.accounts ? { ...rest, accounts: from.accounts } : rest) : { ...base, accounts: sec }
+    const baseVersion = cfg.draft?.baseVersion ?? cfg.active.version
+    // Nothing left to keep (every edit undone, no other section or ExternalId in the draft): no draft rather than one equal to what is in force.
+    const empty = back && others.length === 0 && !cfg.draft?.externalIdChanges?.length
+    const write = () => (empty ? (cfg.draft ? discard.mutateAsync() : Promise.resolve(undefined)) : saveDraft.mutateAsync({ document, baseVersion }))
+    queue.current = queue.current.then(() => write()
+      .then(() => done?.(), (e: unknown) => flash.push({ type: 'error', content: t('accounts.draft.failed', { message: errorText(e) }) })))
+  }
+  const live = (code: string) => view.accounts.some((x) => x.code === code && x.auth === 'apiKey')
   const issues = validate.data && !validate.data.ok ? validate.data.issues : []
   const sectionIssues = issues.filter((x) => x.path.startsWith('/accounts') && !/^\/accounts\/accounts\/\d+(\/|$)/.test(x.path))
   const regions = [view.home.region, ...view.boundary.regions]
@@ -95,6 +157,9 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
     <ContentLayout header={<Header variant="h1" description={t('accounts.description')} actions={
       <SpaceBetween direction="horizontal" size="xs">
         <Button iconName="add-plus" onClick={() => setEditing({ index: undefined, draft: newAccount(view.home.region) })}>{t('accounts.add')}</Button>
+        {cfg.draft && <Button loading={discard.isPending} onClick={() => discard.mutate(undefined, { onSuccess: (st) => reset(savedFrom(st)),
+          onError: (e) => flash.push({ type: 'error', content: errorText(e) }) })}>{t('config.discardDraft')}</Button>}
+        {unsaved && <Button loading={saveDraft.isPending} onClick={() => persist(section)}>{t('config.saveDraft')}</Button>}
         <Button disabled={!dirty} loading={validate.isPending && !activating} onClick={() => validate.mutate({ document: next })}>{t('config.validate')}</Button>
         <Button variant="primary" disabled={!dirty} onClick={() => { validate.mutate({ document: next }); setActivating(true) }}>{t('config.activate')}</Button>
       </SpaceBetween>
@@ -110,14 +175,20 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
             ...(view.apiKeys ? [{ label: t('accounts.boundary.keyAccounts'), value: <span data-testid="accounts-key-accounts">{t(view.boundary.apiKeyAccounts === 'any' ? 'accounts.boundary.keyAccounts.any' : 'accounts.boundary.keyAccounts.boundary')}</span> }] : []),
           ]} />
         </Container>
-        {dirty && <Alert type="info" data-testid="accounts-unsaved">{t('accounts.unsaved')}</Alert>}
+        {(pending > 0 || others.length > 0) && (
+          <Alert type="info" data-testid="accounts-unsaved">
+            {pending > 0 && <div>{t('accounts.pending', { count: pending })}</div>}
+            {others.length > 0 && <div data-testid="accounts-draft-others">{t('accounts.draft.others', { sections: others.join(', ') })}</div>}
+          </Alert>
+        )}
         {sectionIssues.length > 0 && <Alert type="error">{sectionIssues.map((x, k) => <div key={k}><Mono>{t('config.error.path', { path: x.path, message: x.message })}</Mono></div>)}</Alert>}
         <Container header={<Header variant="h2" description={t('accounts.home.description')}>{t('accounts.home.title')}</Header>} data-testid="accounts-home">
           <ColumnLayout columns={3}>
             <FormField label={t('accounts.col.account')}><Mono>{view.home.accountId || '—'}</Mono></FormField>
             <FormField label={t('accounts.col.region')}><Mono>{view.home.region}</Mono></FormField>
             <FormField label={t('accounts.col.weight')} description={t('accounts.home.weight')}>
-              <Input type="number" value={String(homeWeight)} ariaLabel={t('accounts.home.weightLabel')} onChange={(e) => { const n = Number(e.detail.value); if (Number.isInteger(n) && n >= 0 && n <= 1000) setHomeWeight(n) }} />
+              <Input type="number" value={String(homeWeight)} ariaLabel={t('accounts.home.weightLabel')} onChange={(e) => { const n = Number(e.detail.value); if (Number.isInteger(n) && n >= 0 && n <= 1000) setHomeWeight(n) }}
+                onBlur={() => { if (unsaved) persist(section) }} />
             </FormField>
           </ColumnLayout>
         </Container>
@@ -129,7 +200,7 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
               ? <SpaceBetween size="xxs"><Mono>{a.accountId}</Mono><Box variant="small" color="text-status-info" data-testid="account-any-only">{t('accounts.anyOnly')}</Box></SpaceBetween>
               : <Mono>{a.accountId}</Mono>) },
             { id: 'region', header: t('accounts.col.region'), cell: (a) => a.region },
-            { id: 'auth', header: t('accounts.col.auth'), cell: (a) => (a.auth === 'apiKey' ? <KeyCell code={a.code} apiKeys={view.apiKeys} /> : t('accounts.auth.role')) },
+            { id: 'auth', header: t('accounts.col.auth'), cell: (a) => (a.auth === 'apiKey' ? <KeyCell code={a.code} live={live(a.code)} apiKeys={view.apiKeys} /> : t('accounts.auth.role')) },
             { id: 'role', header: t('accounts.col.role'), cell: (a) => (a.auth === 'apiKey' ? '—' : a.roleArn ? <Mono>{roleName(a.roleArn)}</Mono> : t('accounts.role.taskRole')) },
             { id: 'enabled', header: t('accounts.col.enabled'), cell: (a) => (a.enabled ? t('common.yes') : t('common.no')) },
             { id: 'weight', header: t('accounts.col.weight'), cell: (a) => a.weight },
@@ -139,7 +210,7 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
               <SpaceBetween direction="horizontal" size="xs">
                 <Button variant="inline-link" onClick={() => setEditing({ index: list.indexOf(a), draft: structuredClone(a) })}>{t('common.edit')}</Button>
                 {a.auth === 'apiKey' && <Button variant="inline-link" onClick={() => setKeyFor(a)}>{t('accounts.key')}</Button>}
-                <Button variant="inline-link" onClick={() => setList((cur) => cur.filter((x) => x !== a))}>{t('accounts.remove')}</Button>
+                <Button variant="inline-link" onClick={() => { const rest = list.filter((x) => x !== a); setList(rest); persist(sectionOf(homeWeight, rest)) }}>{t('accounts.remove')}</Button>
               </SpaceBetween>
             ) },
           ]} />
@@ -148,9 +219,15 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
         <AccountModal initial={editing.draft} isNew={editing.index === undefined} homeAccountId={view.home.accountId} boundary={view.boundary} regions={regions} models={models} keyModels={keyModels} apiKeys={view.apiKeys}
           taken={list.filter((_, k) => k !== editing.index).map((x) => x.code)} liveKeyCodes={view.accounts.filter((x) => x.auth === 'apiKey').map((x) => x.code)} issues={editing.index === undefined ? [] : underAccount(issues, editing.index)}
           onClose={() => setEditing(undefined)}
-          onSave={(a) => { setList((cur) => (editing.index === undefined ? [...cur, a] : cur.map((x, k) => (k === editing.index ? a : x)))); setEditing(undefined) }} />
+          onSave={(a, keyStored) => {
+            const nextList = editing.index === undefined ? [...list, a] : list.map((x, k) => (k === editing.index ? a : x))
+            setList(nextList); setEditing(undefined)
+            // A stored key of an Account not in force: the key is kept, but nothing serves through it before Activate.
+            persist(sectionOf(homeWeight, nextList), () => flash.push({ type: 'success', content: keyStored && !live(a.code)
+              ? t('accounts.key.storedPending', { code: a.code }) : t('accounts.draft.saved', { code: a.code }) }))
+          }} />
       )}
-      {keyFor && <KeyModal account={keyFor} apiKeys={view.apiKeys} onClose={() => setKeyFor(undefined)} />}
+      {keyFor && <KeyModal account={keyFor} live={live(keyFor.code)} apiKeys={view.apiKeys} onClose={() => setKeyFor(undefined)} />}
       {activating && (
         <ActivateModal prev={cfg.active.document} next={next} result={validate.data} validating={validate.isPending} validateError={validate.error} baseVersion={cfg.active.version}
           onClose={() => setActivating(false)} onConflict={() => setActivating(false)} />
@@ -163,7 +240,8 @@ function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models
   initial: BedrockAccountDoc; isNew: boolean; homeAccountId: string; boundary: AccountBoundaryView; regions: string[]; models: string[]; keyModels: string[]; apiKeys: boolean; taken: string[]
   /** Codes of API key Accounts in force: a new Account must not reuse one, since saving it overwrites that key at once. */
   liveKeyCodes: string[]
-  issues: ValidationIssue[]; onSave: (a: BedrockAccountDoc) => void; onClose: () => void
+  /** `keyStored`: the form stored the Account's key before handing it over. */
+  issues: ValidationIssue[]; onSave: (a: BedrockAccountDoc, keyStored: boolean) => void; onClose: () => void
 }) {
   const { t } = useI18n()
   const time = useTime()
@@ -232,12 +310,12 @@ function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models
     return out
   }
   const save = () => {
-    if (!keyAuth || key === '') { onSave(tidy(a)); return }
+    if (!keyAuth || key === '') { onSave(tidy(a), false); return }
     setSaveError(undefined)
     putKey.mutate({ code: a.code, key, region: a.region, ...(unnamed ? { accountId: a.accountId } : {}),
       ...(info?.kind === 'long-term' && expires ? { expiresAt: `${expires}T00:00:00.000Z` } : {}) }, {
       // The account the key was stored for is the Account's (it equals the one shown).
-      onSuccess: (r) => onSave(tidy({ ...a, accountId: r.accountId ?? a.accountId })),
+      onSuccess: (r) => onSave(tidy({ ...a, accountId: r.accountId ?? a.accountId }), true),
       onError: (e) => setSaveError(t('accounts.key.failed', { message: e instanceof ApiError ? e.message : '' })),
     })
   }
@@ -315,15 +393,18 @@ function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models
   )
 }
 
-/** The auth cell of an API key Account: "API key", marked temporary for a short-term key, with its last 4 characters. */
-function KeyCell({ code, apiKeys }: { code: string; apiKeys: boolean }) {
+/**
+ * The auth cell of an API key Account: "API key", marked temporary for a short-term key, with its last 4 characters;
+ * for an Account not in force yet, that its stored key is used only after Activate.
+ */
+function KeyCell({ code, live, apiKeys }: { code: string; live: boolean; apiKeys: boolean }) {
   const { t } = useI18n()
   const s = useAccountKey(code, apiKeys).data
   const label = s?.kind === 'short-term' ? t('accounts.auth.temporary') : t('accounts.auth.apiKey')
   if (!s) return <>{label}</>
-  return s.set
-    ? <StatusIndicator type={s.kind === 'short-term' ? 'pending' : 'success'}>{label} <Mono>{`…${s.last4 ?? ''}`}</Mono></StatusIndicator>
-    : <StatusIndicator type="warning">{label}</StatusIndicator>
+  if (!s.set) return <StatusIndicator type="warning">{label}</StatusIndicator>
+  const cell = <StatusIndicator type={s.kind === 'short-term' ? 'pending' : 'success'}>{label} <Mono>{`…${s.last4 ?? ''}`}</Mono></StatusIndicator>
+  return live ? cell : <SpaceBetween size="xxs">{cell}<Box variant="small" color="text-status-info" data-testid="account-key-pending">{t('accounts.key.pendingNote')}</Box></SpaceBetween>
 }
 
 /**
@@ -331,7 +412,7 @@ function KeyCell({ code, apiKeys }: { code: string; apiKeys: boolean }) {
  * long-term key, the stored status (set, last 4, save time, kind, expiry) and removal. The key is checked against the
  * account id and Region of `account` as the table shows them (they may not be activated yet).
  */
-function KeyModal({ account, apiKeys, onClose }: { account: BedrockAccountDoc; apiKeys: boolean; onClose: () => void }) {
+function KeyModal({ account, live, apiKeys, onClose }: { account: BedrockAccountDoc; live: boolean; apiKeys: boolean; onClose: () => void }) {
   const { t } = useI18n()
   const time = useTime()
   const flash = useFlash()
@@ -347,7 +428,7 @@ function KeyModal({ account, apiKeys, onClose }: { account: BedrockAccountDoc; a
   const s = status.data
   const save = () => put.mutate({ code: account.code, key: value, accountId: account.accountId, region: account.region,
     ...(longTerm && expires ? { expiresAt: `${expires}T00:00:00.000Z` } : {}) }, {
-    onSuccess: () => { setValue(''); setExpires(''); flash.push({ type: 'success', content: t('accounts.key.saved', { code: account.code }) }) },
+    onSuccess: () => { setValue(''); setExpires(''); flash.push({ type: 'success', content: t(live ? 'accounts.key.saved' : 'accounts.key.storedPending', { code: account.code }) }) },
     onError: failed,
   })
   return (

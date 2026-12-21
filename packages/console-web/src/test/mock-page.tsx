@@ -65,6 +65,11 @@ async function fakeSession(sub: string, groups: string[], m: Mock): Promise<Auth
   } as unknown as AuthSession
 }
 
+/** A request to the mock API as the admin, outside any page (e.g. to discard the draft a test left behind). */
+export async function adminRequest(m: Mock, method: string, path: string): Promise<Response> {
+  return fetch(m.apiUrl + path, { method, headers: { authorization: `Bearer ${await signIn(USERS['u-admin'] as string, m.idpUrl)}` } })
+}
+
 export interface SentRequest { method: string; path: string; body: unknown }
 export interface RenderOptions {
   mock: Mock
