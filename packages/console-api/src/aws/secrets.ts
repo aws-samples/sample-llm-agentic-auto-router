@@ -94,17 +94,24 @@ export class SecretsManagerAccountKeyStore implements AccountKeyStore {
 
   async delete(name: string, recoveryDays: number, by: 'activation' | 'delete'): Promise<void> {
     const d = await this.describe(name)
-    if (!d || d.DeletedDate) return
+    if (!d) return
+    if (d.DeletedDate) {
+      // A DELETE of a key an activation retired: re-schedule it as deleted on purpose, so no roll back restores it
+      // (the tag cannot change while the secret is scheduled: restore, re-tag, schedule again).
+      if (by !== 'delete' || !d.Tags?.some((t) => t.Key === RETIRED_BY && t.Value === 'activation')) return
+      await this.sm.send(new RestoreSecretCommand({ SecretId: name }))
+    }
     // Tagged first: a secret scheduled for deletion cannot be tagged.
     await this.sm.send(new TagResourceCommand({ SecretId: name, Tags: [{ Key: RETIRED_BY, Value: by }] }))
     await this.base.delete(name, recoveryDays)
   }
 
-  async restore(name: string, by: 'activation'): Promise<boolean> {
+  async restore(name: string, by: 'activation'): Promise<'restored' | 'restored-untagged' | 'none'> {
     const d = await this.describe(name)
-    if (!d?.DeletedDate || !d.Tags?.some((t) => t.Key === RETIRED_BY && t.Value === by)) return false
+    if (!d?.DeletedDate || !d.Tags?.some((t) => t.Key === RETIRED_BY && t.Value === by)) return 'none'
     await this.sm.send(new RestoreSecretCommand({ SecretId: name }))
-    await this.sm.send(new TagResourceCommand({ SecretId: name, Tags: [{ Key: RETIRED_BY, Value: 'none' }] }))
-    return true
+    // Restored already: a failed re-tag is reported, never a failed restore (the next PUT or delete re-tags it).
+    try { await this.sm.send(new TagResourceCommand({ SecretId: name, Tags: [{ Key: RETIRED_BY, Value: 'none' }] })) } catch { return 'restored-untagged' }
+    return 'restored'
   }
 }

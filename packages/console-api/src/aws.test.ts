@@ -455,13 +455,31 @@ describe('API key Accounts wiring and adapters (ADR 0008)', () => {
     expect(sm.calls.map((c) => c.op)).toEqual(['DescribeSecret', 'CreateSecret', 'TagResource', 'DescribeSecret', 'DescribeSecret', 'PutSecretValue', 'TagResource'])
     expect(sm.calls.some((c) => c.op === 'GetSecretValue')).toBe(false)
     // restore: only a secret scheduled for deletion by an activation (review N9).
-    expect(await store.restore('llmar/accounts/b', 'activation')).toBe(false)
+    expect(await store.restore('llmar/accounts/b', 'activation')).toBe('none')
     const del = fake((op) => (op === 'DescribeSecret' ? { DeletedDate: new Date(0), Tags: [{ Key: 'llmar:retired-by', Value: 'activation' }] } : {}))
-    expect(await new SecretsManagerAccountKeyStore(del).restore('llmar/accounts/b', 'activation')).toBe(true)
+    expect(await new SecretsManagerAccountKeyStore(del).restore('llmar/accounts/b', 'activation')).toBe('restored')
     expect(del.calls.map((c) => c.op)).toEqual(['DescribeSecret', 'RestoreSecret', 'TagResource'])
     const byDelete = fake((op) => (op === 'DescribeSecret' ? { DeletedDate: new Date(0), Tags: [{ Key: 'llmar:retired-by', Value: 'delete' }] } : {}))
-    expect(await new SecretsManagerAccountKeyStore(byDelete).restore('llmar/accounts/b', 'activation')).toBe(false)
+    expect(await new SecretsManagerAccountKeyStore(byDelete).restore('llmar/accounts/b', 'activation')).toBe('none')
     expect(byDelete.calls.map((c) => c.op)).toEqual(['DescribeSecret'])
+    // A re-tag failure after a successful restore is reported as restored-untagged, never thrown.
+    const noRetag = fake((op) => (op === 'DescribeSecret' ? { DeletedDate: new Date(0), Tags: [{ Key: 'llmar:retired-by', Value: 'activation' }] } : op === 'TagResource' ? err('ThrottlingException') : {}))
+    expect(await new SecretsManagerAccountKeyStore(noRetag).restore('llmar/accounts/b', 'activation')).toBe('restored-untagged')
+    expect(noRetag.calls.map((c) => c.op)).toEqual(['DescribeSecret', 'RestoreSecret', 'TagResource'])
+    // A DELETE of a key an activation retired: restored, re-tagged delete, scheduled again (recheck nit 2).
+    let scheduled = true
+    const retired = fake((op) => {
+      if (op === 'RestoreSecret') scheduled = false
+      if (op === 'DeleteSecret') scheduled = true
+      return op === 'DescribeSecret' ? (scheduled ? { DeletedDate: new Date(0), Tags: [{ Key: 'llmar:retired-by', Value: 'activation' }] } : { LastChangedDate: new Date(0) }) : {}
+    })
+    await new SecretsManagerAccountKeyStore(retired).delete('llmar/accounts/b', 7, 'delete')
+    expect(retired.calls.map((c) => [c.op, c.op === 'TagResource' ? c.input.Tags[0].Value : c.input.RecoveryWindowInDays])).toEqual([
+      ['DescribeSecret', undefined], ['RestoreSecret', undefined], ['TagResource', 'delete'], ['DescribeSecret', undefined], ['DeleteSecret', 7]])
+    // ... and an activation retire of a scheduled secret does nothing.
+    const again = fake((op) => (op === 'DescribeSecret' ? { DeletedDate: new Date(0), Tags: [{ Key: 'llmar:retired-by', Value: 'activation' }] } : {}))
+    await new SecretsManagerAccountKeyStore(again).delete('llmar/accounts/b', 7, 'activation')
+    expect(again.calls.map((c) => c.op)).toEqual(['DescribeSecret'])
     // delete: tagged with who retired it, before DeleteSecret.
     const live = fake((op) => (op === 'DescribeSecret' ? { LastChangedDate: new Date(0) } : {}))
     await new SecretsManagerAccountKeyStore(live).delete('llmar/accounts/b', 7, 'activation')

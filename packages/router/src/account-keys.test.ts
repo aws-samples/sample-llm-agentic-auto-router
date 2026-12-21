@@ -264,6 +264,22 @@ describe('the bearer path (fake Mantle)', () => {
     for (const l of logs) expect(l).toMatchObject({ status: 502, account: 'bkey', reason: 'account-key-refused', upstreamError: 'invalid_api_key', accountKeyRefused: { status: 401, code: 'invalid_api_key' } })
     expect(router.lines.join('\n')).not.toContain('FAKE-KEY')
   })
+  it('other access refusals of an API key Account (404 model_not_found, 403 AccessDenied) get account-refused, also with no upstream text (recheck nit 1)', async () => {
+    const shapes: Reply[] = [
+      { status: 404, chunks: ['{"error":{"message":"model FAKE-KEY-SECRET not enabled","type":"not_found_error","code":"model_not_found"}}'] },
+      { status: 403, headers: { 'x-amzn-errortype': 'AccessDeniedException:http://internal.amazon.com/coral/x/' }, chunks: ['{"message":"User FAKE-KEY-SECRET is not authorized"}'] },
+    ]
+    for (const [i, shape] of shapes.entries()) {
+      const { router } = await setup({ accounts: { homeWeight: 0, accounts: [keyAcct()] }, secrets: { 'llmar/accounts/bkey': secret() }, mantleReply: () => structuredClone(shape) })
+      const r = await chat(router.url, `k-r${i}`)
+      const text = await r.text()
+      expect(r.status).toBe(502)
+      expect(JSON.parse(text)).toEqual({ error: 'upstream unavailable', code: 'account-refused' })
+      expect(text).not.toMatch(/FAKE-KEY|model_not_found|AccessDenied/)
+      const [log] = await waitForRequests(router, 1)
+      expect(log).toMatchObject({ status: 502, reason: 'account-refused', accountKeyRefused: { status: shape.status } })
+    }
+  })
   it('the same 401 from a role Account classifies as before: relayed, nothing cooled', async () => {
     const { east, router } = await setup({ accounts: { homeWeight: 0, accounts: [roleC, { ...roleC, code: 'brole', accountId: B, roleArn: `arn:aws:iam::${B}:role/llmar-bedrock-invoke` }] }, secrets: {},
       mantleReply: (a) => (a === 'crole' ? { status: 401, chunks: ['{"error":{"type":"authentication_error","code":"invalid_api_key"}}'] } : undefined) })

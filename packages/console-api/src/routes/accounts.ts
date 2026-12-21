@@ -139,20 +139,20 @@ export async function syncAccountKeys(ctx: Ctx, prev: AccountsSection | undefine
   const step = async (code: string, op: 'retire' | 'restore') => {
     const target = `account:${code}`
     const name = accountKeySecretName(prefix, code)
-    let done: boolean
+    let done: 'restored' | 'restored-untagged' | 'none' | 'retired'
     try {
       // Only keys this path retired come back (PR #14 review N9): a key removed with DELETE (say, a leaked one) stays removed.
-      done = op === 'retire' ? (await deps.accountKeys!.delete(name, KEY_RECOVERY_DAYS, 'activation'), true) : await deps.accountKeys!.restore(name, 'activation')
+      done = op === 'retire' ? (await deps.accountKeys!.delete(name, KEY_RECOVERY_DAYS, 'activation'), 'retired') : await deps.accountKeys!.restore(name, 'activation')
     } catch (e) {
       deps.log({ kind: 'console-api-account-key-failed', op, account: code, error: errName(e) })
       await audit(ctx, { action: op === 'retire' ? 'account.key.delete' : 'account.key.set', target, summary: `account ${code}: key not ${op === 'retire' ? 'scheduled for deletion' : 'restored'}`, result: 'failed', errorCode: 'secrets-unavailable' }).catch(() => undefined)
       return
     }
     // Audited outside the try (review N8): a failed audit write never reads as a failed retire or restore.
-    if (!done) return
+    if (done === 'none') return
     await audit(ctx, op === 'retire'
       ? { action: 'account.key.delete', target, summary: `account ${code}: removed from the configuration; key scheduled for deletion (recoverable for ${KEY_RECOVERY_DAYS} days)` }
-      : { action: 'account.key.set', target, summary: `account ${code}: back in the configuration; its key was restored from scheduled deletion` }).catch((e: unknown) => {
+      : { action: 'account.key.set', target, summary: `account ${code}: back in the configuration; its key was restored from scheduled deletion${done === 'restored-untagged' ? ' (its retired-by tag could not be cleared)' : ''}` }).catch((e: unknown) => {
       deps.log({ kind: 'console-api-account-key-failed', op: `${op}-audit`, account: code, error: errName(e) })
     })
   }

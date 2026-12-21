@@ -192,18 +192,21 @@ export class MemoryAccountKeys implements AccountKeyStore {
     this.values.set(name, { value, updatedAt: new Date(this.now()).toISOString(), tags: this.failTags && cur ? cur.tags : { ...(cur?.tags ?? {}), ...tags } })
     return { tagged: !(this.failTags && cur) }
   }
-  async restore(name: string, by: 'activation') {
+  /** Makes a restore's re-tag fail after the restore. */
+  failRestoreTag = false
+  async restore(name: string, by: 'activation'): Promise<'restored' | 'restored-untagged' | 'none'> {
     this.check('restore', name)
     const cur = this.values.get(name)
-    if (!cur?.deleted || cur.tags['llmar:retired-by'] !== by) return false
+    if (!cur?.deleted || cur.tags['llmar:retired-by'] !== by) return 'none'
     delete cur.deleted
+    if (this.failRestoreTag) return 'restored-untagged'
     cur.tags['llmar:retired-by'] = 'none'
-    return true
+    return 'restored'
   }
   async delete(name: string, recoveryDays: number, by: 'activation' | 'delete') {
     this.check('delete', name)
     const cur = this.values.get(name)
-    if (cur && !cur.deleted) { cur.deleted = { recoveryDays }; cur.tags['llmar:retired-by'] = by }
+    if (cur && (!cur.deleted || (by === 'delete' && cur.tags['llmar:retired-by'] === 'activation'))) { cur.deleted = { recoveryDays }; cur.tags['llmar:retired-by'] = by }
   }
 }
 

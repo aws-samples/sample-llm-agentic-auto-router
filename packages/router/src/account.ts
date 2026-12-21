@@ -53,7 +53,11 @@ export interface RequestLog {
   accountError?: string
   /** An API key Account served the call (ADR 0008): its key's fingerprint (first 8 hex of its sha256), never the key. */
   accountKey?: string
-  /** An API key Account's key was refused and no other Account could serve: Mantle's status and error code (the client got 502 account-key-refused). */
+  /**
+   * An API key Account refused the call and no other Account could serve: Mantle's status and error code. The client
+   * got 502 `account-key-refused` (the key itself: 401, invalid_api_key, authentication_error) or `account-refused`
+   * (another access refusal, e.g. the model not enabled there).
+   */
   accountKeyRefused?: { status: number; code: string }
   /** Every Account that serves the model is cooling: the one whose cooldown ends first was used. */
   accountCooling?: true

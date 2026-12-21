@@ -156,6 +156,31 @@ describe('API key Accounts in the configuration', () => {
     expect((await act(docWith({ accounts: [keyAccount] }), v2, v1)).status).toBe(201)
     expect(s.keys.values.get('llmar/accounts/bkey')?.deleted).toEqual({ recoveryDays: 7 })
   })
+  it('a DELETE after an activation retired the key keeps it removed on a roll back (recheck nit 2)', async () => {
+    const s = deployed()
+    await put(s, 'bkey', { key: LONG, accountId: B, region: 'us-east-1' })
+    const act = (document: unknown, baseVersion: string, rollbackOf?: string) => call(s.handler, ev('POST', '/api/admin/config/activate', { body: { document, comment: 'keys', baseVersion, ...(rollbackOf ? { rollbackOf } : {}) } }))
+    const v1 = (await act(docWith({ accounts: [keyAccount] }), BAKED)).body.version.version as string
+    const v2 = (await act(docWith({ accounts: [] }), v1)).body.version.version as string
+    expect(s.keys.values.get('llmar/accounts/bkey')?.tags['llmar:retired-by']).toBe('activation')
+    await call(s.handler, ev('DELETE', '/api/admin/accounts/bkey/key'))
+    expect(s.keys.values.get('llmar/accounts/bkey')?.tags['llmar:retired-by']).toBe('delete')
+    expect((await act(docWith({ accounts: [keyAccount] }), v2, v1)).status).toBe(201)
+    expect(s.keys.values.get('llmar/accounts/bkey')?.deleted).toEqual({ recoveryDays: 7 })
+  })
+  it('a restore whose re-tag failed is audited as restored, with a note (recheck nit 3)', async () => {
+    const s = deployed()
+    await put(s, 'bkey', { key: LONG, accountId: B, region: 'us-east-1' })
+    const act = (document: unknown, baseVersion: string, rollbackOf?: string) => call(s.handler, ev('POST', '/api/admin/config/activate', { body: { document, comment: 'keys', baseVersion, ...(rollbackOf ? { rollbackOf } : {}) } }))
+    const v1 = (await act(docWith({ accounts: [keyAccount] }), BAKED)).body.version.version as string
+    const v2 = (await act(docWith({ accounts: [] }), v1)).body.version.version as string
+    s.keys.failRestoreTag = true
+    expect((await act(docWith({ accounts: [keyAccount] }), v2, v1)).status).toBe(201)
+    expect(s.keys.values.get('llmar/accounts/bkey')?.deleted).toBeUndefined()
+    const e = s.console.audit.find((x) => x.action === 'account.key.set' && x.summary.includes('restored'))
+    expect(e).toMatchObject({ result: 'succeeded' })
+    expect(e?.summary).toContain('retired-by tag could not be cleared')
+  })
   it('a long-term key whose alias names another account is refused; an alias without one is checked by format only (review N2)', async () => {
     const s = deployed()
     const other = `ABSK${btoa('fake-key-user-at-333333333333:not-a-real-secret')}`

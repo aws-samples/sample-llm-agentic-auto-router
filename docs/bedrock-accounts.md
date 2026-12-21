@@ -178,7 +178,7 @@ AWS recommends temporary credentials over API keys, and a long-term key is a lon
   validation); the endpoint policy holds it to the Organization. The key is stored bound to the account id and Region
   it was checked against: edit either, and the key must be saved again.
 - **Refused keys never reach clients.** When no other Account can take the request, the client gets 502
-  `{"error":"upstream unavailable","code":"account-key-refused"}`, never Mantle's 401 (OpenAI clients would take it
+  `{"error":"upstream unavailable","code":"account-key-refused"}` (or `account-refused` for another access refusal, such as the model not enabled there), never Mantle's 401 (OpenAI clients would take it
   for their own key) or its text; the request line keeps Mantle's status and code (`accountKeyRefused`), and the call
   is not recorded as a model failure.
 - **Failures.** For an API key Account, a 401 and the error types `invalid_api_key`, `authentication_error` and

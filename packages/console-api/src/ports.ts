@@ -324,8 +324,12 @@ export interface AccountKeyStore {
    * scheduled. `by`: `activation` (a configuration dropped the Account) or `delete` (the key route).
    */
   delete(name: string, recoveryDays: number, by: 'activation' | 'delete'): Promise<void>
-  /** RestoreSecret when the secret is scheduled for deletion by `by` (then `llmar:retired-by=none`); true when it restored one. */
-  restore(name: string, by: 'activation'): Promise<boolean>
+  /**
+   * RestoreSecret when the secret is scheduled for deletion by `by` (then `llmar:retired-by=none`): `restored`,
+   * `restored-untagged` (restored, the re-tag failed), or `none` (nothing to restore). A DELETE (`delete` with `by`
+   * `delete`) of a secret an activation retired re-schedules it tagged `delete`.
+   */
+  restore(name: string, by: 'activation'): Promise<'restored' | 'restored-untagged' | 'none'>
 }
 
 /** sts:GetAccessKeyInfo: the account an access key id belongs to (rejects with an Error named by the STS code). */

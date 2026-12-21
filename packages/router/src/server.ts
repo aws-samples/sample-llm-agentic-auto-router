@@ -833,7 +833,13 @@ export function createRouter(deps: RouterDeps): Router {
       // A refused Bedrock API key (ADR 0008; PR #14 review S2) is the router's credential, not the client's: Mantle's 401
       // never reaches the client (OpenAI clients would take it for their own key; its text is upstream's). It becomes
       // the Account's failure, like a failed AssumeRole: a move when another Account can serve, else a fixed 502.
-      if (kind === 'access' && c.account && isApiKeyAccount(c.account)) return { r: { network: 'account-key-refused' }, kind, code, status: r.status }
+      // `account-key-refused` only when the key itself was refused (a 401, invalid_api_key, authentication_error);
+      // another access refusal of the Account (the model not enabled there, IAM without CreateInference) is
+      // `account-refused`. Both get a fixed 502 body.
+      if (kind === 'access' && c.account && isApiKeyAccount(c.account)) {
+        const keyRefused = r.status === 401 || code === 'invalid_api_key' || code === 'authentication_error'
+        return { r: { network: keyRefused ? 'account-key-refused' : 'account-refused' }, kind, code, status: r.status }
+      }
       return { r: rebuilt, kind, code }
     }
     let a = await judge(await attempt(decision.model, first.body, choice), choice, decision.model)
@@ -873,7 +879,7 @@ export function createRouter(deps: RouterDeps): Router {
       }
       // An Account that is unreachable (no private path) or whose credentials failed is no model failure: no
       // profile rotation and nothing recorded for it (review S7).
-      if (a.code === 'no-private-path' || a.code === 'assume-role' || a.code === 'account-key' || (!(a.r instanceof Response) && a.r.network === 'account-key-refused')) break
+      if (a.code === 'no-private-path' || a.code === 'assume-role' || a.code === 'account-key' || (!(a.r instanceof Response) && (a.r.network === 'account-key-refused' || a.r.network === 'account-refused'))) break
       // Today's rule exactly: the status (a network error as 502) in profileRotateOn; once per request; then only when
       // the second retry is an Account move's.
       if (rotated || (retries >= 1 && !moved) || !(failedNow(a.r) && rotatable(a.r))) break
@@ -923,12 +929,12 @@ export function createRouter(deps: RouterDeps): Router {
         await settleLog(); emitLog()
         return
       }
-      if (up.network === 'account-key-refused') {
+      if (up.network === 'account-key-refused' || up.network === 'account-refused') {
         // The upstream status and code stay on the line; the client gets neither (PR #14 review S2).
-        log.reason = 'account-key-refused'
+        log.reason = up.network
         if (a.code) log.upstreamError = a.code
         if (a.status !== undefined && a.code) log.accountKeyRefused = { status: a.status, code: a.code }
-        respond(502, { error: 'upstream unavailable', code: 'account-key-refused' })
+        respond(502, { error: 'upstream unavailable', code: up.network })
         await settleLog(); emitLog()
         return
       }
