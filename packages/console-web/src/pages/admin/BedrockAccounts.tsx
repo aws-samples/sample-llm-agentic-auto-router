@@ -258,8 +258,8 @@ function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models
           <Input value={a.accountId} inputMode="numeric" readOnly={keyAuth && !manual} data-testid="account-id"
             onChange={(e) => set((d) => { d.accountId = e.detail.value.trim() })} />
         </FormField>
-        <FormField label={t('accounts.col.region')} errorText={fieldError('region')}>
-          <Select selectedOption={opt(a.region)} options={regions.map((r) => opt(r))} disabled={keyAuth && info?.region !== undefined}
+        <FormField label={t('accounts.col.region')} errorText={fieldError('region')} data-testid="account-region">
+          <Select selectedOption={opt(a.region)} options={regions.map((r) => opt(r))} disabled={keyAuth && (info?.region !== undefined || (before !== '' && initial.auth === 'apiKey'))}
             onChange={(e) => set((d) => { d.region = e.detail.selectedOption.value as string })} />
         </FormField>
         <FormField label={t('accounts.col.weight')} errorText={fieldError('weight')}>

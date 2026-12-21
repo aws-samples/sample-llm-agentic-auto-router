@@ -55,8 +55,10 @@ describe('Bedrock accounts page', () => {
     await chooseKeyAuth(dlg)
     await waitFor(() => expect(within(dlg).queryByLabelText(t('accounts.form.roleArn'))).toBeNull(), { timeout: T })
     expect(within(dlg).queryByLabelText(t('accounts.form.externalId'))).toBeNull()
-    // The account id is read-only and waits for the key; Save stays off without one.
+    // The account id is read-only and waits for the key; Save stays off without one. A new Account's Region is free.
     expect(accountInput(dlg).readOnly).toBe(true)
+    const { default: wrapNew } = await import('@cloudscape-design/components/test-utils/dom')
+    expect(wrapNew(within(dlg).getByTestId('account-region')).findSelect()!.isDisabled()).toBe(false)
     expect(saveButton(dlg).disabled).toBe(true)
     const key = longKey('222222222222', 'FAKE-UI-SECRET')
     fireEvent.change(keyInput(dlg), { target: { value: key } })
@@ -104,6 +106,9 @@ describe('Bedrock accounts page', () => {
     fireEvent.click(within(screen.getByTestId('accounts-table')).getByRole('button', { name: t('common.edit') }))
     const ed2 = await screen.findByRole('dialog', {}, { timeout: T })
     const puts = sent.filter((r) => r.method === 'PUT').length
+    // Review R2: an existing API key Account's Region cannot be changed in the form, key or no key.
+    const { default: wrap } = await import('@cloudscape-design/components/test-utils/dom')
+    expect(wrap(within(ed2).getByTestId('account-region')).findSelect()!.isDisabled()).toBe(true)
     fireEvent.change(keyInput(ed2), { target: { value: shortKey('us-east-1', 'ASIAMOCK222222222222') } })
     await waitFor(() => expect(ed2.textContent).toContain(t('accounts.form.apiKey.otherRegion', { region: 'us-east-1', current: 'ap-southeast-1' })), { timeout: T })
     expect(saveButton(ed2).disabled).toBe(true)

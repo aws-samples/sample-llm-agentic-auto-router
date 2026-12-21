@@ -825,3 +825,31 @@ describe('API key Accounts (ADR 0008): the key route\'s refusals', () => {
     } finally { await s.close() }
   })
 })
+
+describe('API key Accounts (ADR 0009): a key for an Account in force keeps its account and Region', () => {
+  it('answers 409 account-in-force for another account or Region, as the API, and stores nothing', async () => {
+    const s = await startMock({ apiPort: 0, idpPort: 0, appOrigins: [APP], apiKeyAccountsAny: true })
+    try {
+      const auth = { authorization: `Bearer ${s.mint({})}`, 'content-type': 'application/json' }
+      const call = async (method: string, path: string, body?: unknown) => {
+        const r = await fetch(s.apiUrl + path, { method, headers: auth, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) })
+        return { status: r.status, body: (await r.json()) as { error?: { code?: string; message?: string }; set?: boolean; last4?: string; accountId?: string; region?: string } }
+      }
+      const B = MOCK_ACCOUNT_BOUNDARY.accountIds[0] as string
+      const longAt = (acct: string, secret: string) => `ABSK${Buffer.from(`fake-user-at-${acct}:${secret}`).toString('base64')}`
+      const first = longAt(B, 'not-a-real-secret')
+      expect((await call('PUT', '/api/admin/accounts/live/key', { key: first, region: 'us-east-1' })).status).toBe(200)
+      const st = (await call('GET', '/api/admin/config')).body as unknown as ConfigState
+      const document = { ...structuredClone(st.active.document), accounts: { accounts: [{ code: 'live', accountId: B, region: 'us-east-1', auth: 'apiKey', enabled: true, weight: 10, models: [] }] } }
+      const act = await call('POST', '/api/admin/config/activate', { document, comment: 'live key account', baseVersion: st.active.version })
+      expect(act.status, JSON.stringify(act.body)).toBe(200)
+      const other = await call('PUT', '/api/admin/accounts/live/key', { key: longAt('444444444444', 'other-secret'), region: 'us-east-1' })
+      expect([other.status, other.body.error?.code]).toEqual([409, 'account-in-force'])
+      const region = await call('PUT', '/api/admin/accounts/live/key', { key: longAt(B, 'other-region'), region: 'ap-southeast-1' })
+      expect([region.status, region.body.error?.code]).toEqual([409, 'account-in-force'])
+      expect((await call('GET', '/api/admin/accounts/live/key')).body).toMatchObject({ set: true, last4: first.slice(-4), accountId: B, region: 'us-east-1' })
+      // Rotation in the same account and Region still works.
+      expect((await call('PUT', '/api/admin/accounts/live/key', { key: longAt(B, 'rotated-secret'), region: 'us-east-1' })).status).toBe(200)
+    } finally { await s.close() }
+  })
+})
