@@ -1629,6 +1629,8 @@
   "accounts.form.apiKey.note": "The key is not part of the configuration: saving this form stores it in Secrets Manager (write-only) first, and adds the account to the draft only once it is stored. Only Mantle models that speak only OpenAI dialects (Chat Completions, Responses) are listed; a model that also serves Anthropic Messages is left out.",
   "accounts.form.apiKey.dropped": "{count, plural, one {# model was} other {# models were}} removed from this account's list: an API key account serves only Mantle models that speak only OpenAI dialects.",
   "accounts.form.apiKey.home": "The Home AWS account cannot use an API key: its Accounts are signed by the router's task role.",
+  "accounts.form.code.live": "An API key account with this code is in force: saving would replace its key now. Pick another code, or activate its removal first.",
+  "accounts.form.apiKey.format": "Not a Bedrock API key: it starts with ABSK (long-term) or bedrock-api-key- (short-term).",
   "accounts.boundary.keyAccounts": "API key accounts",
   "accounts.boundary.keyAccounts.any": "Any AWS account except Home",
   "accounts.boundary.keyAccounts.boundary": "Only the accounts above",

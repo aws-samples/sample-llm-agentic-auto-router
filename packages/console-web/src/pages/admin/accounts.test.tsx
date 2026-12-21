@@ -86,6 +86,19 @@ describe('Bedrock accounts page', () => {
     const rotate = sent.filter((r) => r.path === '/api/admin/accounts/bkey/key' && r.method === 'PUT').at(-1)
     expect(rotate?.body).toEqual({ key: other, accountId: '222222222222', region: 'ap-southeast-1' })
     await waitFor(() => expect(kd.textContent).toContain(key.slice(-4)), { timeout: T }) // the refused key changed nothing
+    fireEvent.click(within(kd).getByRole('button', { name: t('common.close') }))
+    // Editing it with a key that names no account: the account id stays read-only and the key is stored for it.
+    fireEvent.click(within(screen.getByTestId('accounts-table')).getByRole('button', { name: t('common.edit') }))
+    const ed = await screen.findByRole('dialog', {}, { timeout: T })
+    const plain = `ABSK${btoa('an-alias-without-account:FAKE-UI-EDIT')}`
+    fireEvent.change(keyInput(ed), { target: { value: plain } })
+    await waitFor(() => expect(sent.filter((r) => r.path === '/api/admin/accounts/key-info').length).toBe(2), { timeout: T })
+    await waitFor(() => expect(saveButton(ed).disabled).toBe(false), { timeout: T })
+    expect(accountInput(ed).readOnly).toBe(true)
+    expect(accountInput(ed).value).toBe('222222222222')
+    fireEvent.click(saveButton(ed))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: T })
+    expect(sent.filter((r) => r.path === '/api/admin/accounts/bkey/key' && r.method === 'PUT').at(-1)?.body).toEqual({ key: plain, region: 'ap-southeast-1', accountId: '222222222222' })
   })
 
   it('the rest first, then a short-term key: its account and Region fill in; a key without an account opens the id for typing', async () => {
@@ -128,6 +141,46 @@ describe('Bedrock accounts page', () => {
     fireEvent.change(keyInput(dlg), { target: { value: longKey('999999999999', 'FAKE-UI-OUT') } })
     await waitFor(() => expect(dlg.textContent).toContain(t('accounts.form.apiKey.outside', { accountId: '999999999999' })), { timeout: T })
     expect(saveButton(dlg).disabled).toBe(true)
+  })
+})
+
+describe('Bedrock accounts page, an API key Account in force (review fixes)', () => {
+  it('a new Account cannot reuse the code of an API key Account in force; editing one keeps its account for a key that names none', async () => {
+    const sent: SentRequest[] = []
+    const t = await open(sent)
+    // Activate an API key Account first (through the form, then Activate).
+    fireEvent.click(screen.getByRole('button', { name: t('accounts.add') }))
+    let dlg = await screen.findByRole('dialog', {}, { timeout: T })
+    fireEvent.change(within(dlg).getByLabelText(t('accounts.col.code')), { target: { value: 'live' } })
+    await chooseKeyAuth(dlg)
+    fireEvent.change(keyInput(dlg), { target: { value: longKey('222222222222', 'FAKE-UI-LIVE') } })
+    await waitFor(() => expect(saveButton(dlg).disabled).toBe(false), { timeout: T })
+    fireEvent.click(saveButton(dlg))
+    await screen.findByTestId('accounts-unsaved', {}, { timeout: T })
+    fireEvent.click(screen.getByRole('button', { name: t('config.activate') }))
+    const comment = await screen.findByRole('textbox', { name: t('config.comment') }, { timeout: T })
+    fireEvent.change(comment, { target: { value: 'add live' } })
+    const modal = comment.closest('[role="dialog"]') as HTMLElement
+    const go = within(modal).getAllByRole('button').find((b) => b.textContent === t('config.activate') || b.textContent === t('config.effects.confirm')) as HTMLButtonElement
+    const confirm = within(modal).queryByRole('checkbox')
+    if (confirm) fireEvent.click(confirm)
+    await waitFor(() => expect(go.disabled).toBe(false), { timeout: T })
+    fireEvent.click(go)
+    await waitFor(() => expect(sent.some((r) => r.path === '/api/admin/config/activate')).toBe(true), { timeout: T })
+    await waitFor(() => expect(screen.queryByTestId('accounts-unsaved')).toBeNull(), { timeout: T })
+    // Remove it from the draft and add a new Account with the same code: refused before any key is written.
+    fireEvent.click(within(screen.getByTestId('accounts-table')).getByRole('button', { name: t('accounts.remove') }))
+    fireEvent.click(screen.getByRole('button', { name: t('accounts.add') }))
+    dlg = await screen.findByRole('dialog', {}, { timeout: T })
+    fireEvent.change(within(dlg).getByLabelText(t('accounts.col.code')), { target: { value: 'live' } })
+    await chooseKeyAuth(dlg)
+    await waitFor(() => expect(dlg.textContent).toContain(t('accounts.form.code.live')), { timeout: T })
+    fireEvent.change(keyInput(dlg), { target: { value: longKey('222222222222', 'FAKE-UI-NEW') } })
+    await waitFor(() => expect(accountInput(dlg).value).toBe('222222222222'), { timeout: T })
+    expect(saveButton(dlg).disabled).toBe(true)
+    fireEvent.click(within(dlg).getByRole('button', { name: t('common.cancel') }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: T })
+    expect(sent.filter((r) => r.path === '/api/admin/accounts/live/key' && r.method === 'PUT')).toHaveLength(1)
   })
 })
 

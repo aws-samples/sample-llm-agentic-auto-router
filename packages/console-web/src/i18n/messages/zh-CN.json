@@ -1629,6 +1629,8 @@
   "accounts.form.apiKey.note": "key 不属于配置：保存这个表单时先把它存入 Secrets Manager（只写），存好后才把账户加入草稿。这里只列出只使用 OpenAI 接口（Chat Completions、Responses）的 Mantle 模型；同时提供 Anthropic Messages 的模型不在其中。",
   "accounts.form.apiKey.dropped": "已从该账户的列表中移除 {count} 个模型：API key 账户只承载只使用 OpenAI 接口的 Mantle 模型。",
   "accounts.form.apiKey.home": "Home AWS 账户不能用 API key：它的账户由 router 的 task role 签名。",
+  "accounts.form.code.live": "有一个使用此代码的 API key 账户正在生效：保存会立即替换它的 key。请换一个代码，或先激活删除它的配置。",
+  "accounts.form.apiKey.format": "这不是 Bedrock API key：长期 key 以 ABSK 开头，短期 key 以 bedrock-api-key- 开头。",
   "accounts.boundary.keyAccounts": "API key 账户",
   "accounts.boundary.keyAccounts.any": "Home 以外的任意 AWS 账户",
   "accounts.boundary.keyAccounts.boundary": "仅限上面列出的账户",

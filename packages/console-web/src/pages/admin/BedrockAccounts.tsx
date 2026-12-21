@@ -41,6 +41,8 @@ import { ActivateModal } from './Policy.tsx'
 
 const CODE_RE = /^[a-z][a-z0-9-]{0,31}$/
 const ACCOUNT_RE = /^\d{12}$/
+/** A Bedrock API key's shape before it is looked up: long-term `ABSK…` or short-term `bedrock-api-key-…`. */
+const KEY_PREFIX_RE = /^(ABSK|bedrock-api-key-)[A-Za-z0-9+/=_-]{16,}$/
 const opt = (v: string, label?: string) => ({ value: v, label: label ?? v })
 export const newAccount = (region: string): BedrockAccountDoc => ({ code: '', accountId: '', region, enabled: true, weight: 100, models: [] })
 const roleName = (arn: string | undefined): string => (arn ? arn.slice(arn.lastIndexOf('/') + 1) : '')
@@ -135,7 +137,7 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
       </SpaceBetween>
       {editing && (
         <AccountModal initial={editing.draft} isNew={editing.index === undefined} homeAccountId={view.home.accountId} boundary={view.boundary} regions={regions} models={models} keyModels={keyModels} apiKeys={view.apiKeys}
-          taken={list.filter((_, k) => k !== editing.index).map((x) => x.code)} issues={editing.index === undefined ? [] : underAccount(issues, editing.index)}
+          taken={list.filter((_, k) => k !== editing.index).map((x) => x.code)} liveKeyCodes={view.accounts.filter((x) => x.auth === 'apiKey').map((x) => x.code)} issues={editing.index === undefined ? [] : underAccount(issues, editing.index)}
           onClose={() => setEditing(undefined)}
           onSave={(a) => { setList((cur) => (editing.index === undefined ? [...cur, a] : cur.map((x, k) => (k === editing.index ? a : x)))); setEditing(undefined) }} />
       )}
@@ -148,8 +150,10 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
   )
 }
 
-function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models, keyModels, apiKeys, taken, issues, onSave, onClose }: {
+function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models, keyModels, apiKeys, taken, liveKeyCodes, issues, onSave, onClose }: {
   initial: BedrockAccountDoc; isNew: boolean; homeAccountId: string; boundary: AccountBoundaryView; regions: string[]; models: string[]; keyModels: string[]; apiKeys: boolean; taken: string[]
+  /** Codes of API key Accounts in force: a new Account must not reuse one, since saving it overwrites that key at once. */
+  liveKeyCodes: string[]
   issues: ValidationIssue[]; onSave: (a: BedrockAccountDoc) => void; onClose: () => void
 }) {
   const { t } = useI18n()
@@ -171,7 +175,7 @@ function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models
   const before = isNew ? '' : initial.accountId
   useEffect(() => {
     setInfo(undefined); setInfoError(undefined); setSaveError(undefined)
-    if (!keyAuth || !(key.startsWith('ABSK') || key.startsWith('bedrock-api-key-'))) return
+    if (!keyAuth || !KEY_PREFIX_RE.test(key)) return
     let live = true
     const timer = setTimeout(() => readKey.mutate({ key }, {
       onSuccess: (r) => {
@@ -184,13 +188,16 @@ function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models
         })
       },
       onError: (e) => { if (live) setInfoError(e instanceof ApiError ? e.message : '') },
-    }), 250)
+    }), 400)
     return () => { live = false; clearTimeout(timer) }
   }, [key, keyAuth])
   const fieldError = (f: string) => { const hits = issues.filter((x) => x.path.split('/')[4] === f); return hits.length ? hits.map((x) => x.message).join('; ') : undefined }
-  const codeError = !CODE_RE.test(a.code) || a.code === 'home' ? t('accounts.form.code.invalid') : taken.includes(a.code) ? t('accounts.form.code.taken') : undefined
-  // An API key Account's account id: from the key (read-only); typed only when the key names none.
-  const manual = keyAuth && info?.accountSource === 'none'
+  const codeError = !CODE_RE.test(a.code) || a.code === 'home' ? t('accounts.form.code.invalid') : taken.includes(a.code) ? t('accounts.form.code.taken')
+    : isNew && keyAuth && liveKeyCodes.includes(a.code) ? t('accounts.form.code.live') : undefined
+  // An API key Account's account id: from the key (read-only); typed only when the key names none, and only for a new
+  // Account (an existing one keeps its account: a key that names none is stored for it).
+  const unnamed = keyAuth && info?.accountSource === 'none'
+  const manual = unnamed && !before
   const keyAccount = info?.accountId
   const otherAccount = keyAuth && keyAccount !== undefined && before !== '' && keyAccount !== before
   const outside = keyAuth && ACCOUNT_RE.test(a.accountId) && a.accountId !== homeAccountId && boundary.apiKeyAccounts !== 'any'
@@ -213,7 +220,7 @@ function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models
   const save = () => {
     if (!keyAuth || key === '') { onSave(tidy(a)); return }
     setSaveError(undefined)
-    putKey.mutate({ code: a.code, key, region: a.region, ...(manual ? { accountId: a.accountId } : {}),
+    putKey.mutate({ code: a.code, key, region: a.region, ...(unnamed ? { accountId: a.accountId } : {}),
       ...(info?.kind === 'long-term' && expires ? { expiresAt: `${expires}T00:00:00.000Z` } : {}) }, {
       // The account the key was stored for is the Account's (it equals the one shown).
       onSuccess: (r) => onSave(tidy({ ...a, accountId: r.accountId ?? a.accountId })),
@@ -221,7 +228,7 @@ function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models
     })
   }
   const choices = keyAuth ? keyModels : models
-  const accountHelp = !keyAuth ? undefined : manual ? t('accounts.form.account.typeIt') : a.accountId ? t('accounts.form.account.fromKey') : t('accounts.form.account.waiting')
+  const accountHelp = !keyAuth || (unnamed && before) ? undefined : manual ? t('accounts.form.account.typeIt') : a.accountId ? t('accounts.form.account.fromKey') : t('accounts.form.account.waiting')
   return (
     <Modal visible size="large" onDismiss={onClose} header={isNew ? t('accounts.form.title.new') : t('accounts.form.title.edit', { code: initial.code })}
       footer={<Box float="right"><SpaceBetween direction="horizontal" size="xs">
@@ -256,7 +263,8 @@ function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models
         )}
         {keyAuth && (
           <FormField data-testid="account-form-key" label={t('accounts.form.apiKey.key')} description={isNew ? t('accounts.form.apiKey.key.help') : t('accounts.form.apiKey.key.keep')}
-            errorText={infoError !== undefined ? t('accounts.form.apiKey.readFailed', { message: infoError }) : keyProblem ?? (isNew && key === '' && ACCOUNT_RE.test(a.accountId) ? t('accounts.form.apiKey.needKey') : undefined)}
+            errorText={infoError !== undefined ? t('accounts.form.apiKey.readFailed', { message: infoError }) : key !== '' && !KEY_PREFIX_RE.test(key) ? t('accounts.form.apiKey.format')
+              : keyProblem ?? (isNew && key === '' && ACCOUNT_RE.test(a.accountId) ? t('accounts.form.apiKey.needKey') : undefined)}
             constraintText={readKey.isPending ? t('accounts.form.apiKey.reading') : undefined}>
             <Input type="password" value={key} autoComplete={false} spellcheck={false} ariaLabel={t('accounts.form.apiKey.key')} onChange={(e) => setKey(e.detail.value.trim())} />
           </FormField>

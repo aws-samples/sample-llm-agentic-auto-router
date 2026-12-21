@@ -138,9 +138,9 @@ export const useDiscardDraft = () => useMut<void, ConfigState>((a) => a.delete('
 export const useActivate = () => useMut<ActivateRequest, ActivateResponse>((a, v) => a.post('/api/admin/config/activate', v), [['config'], ['audit'], ['profile'], ['setup'], ['providers'], ['accounts']])
 /** Write-only: the key goes to Secrets Manager and is never sent back. */
 export const usePutProviderKey = () => useMut<{ id: string; key: string }, ProviderKeyStatus>((a, v) => a.put(pathOf('/api/admin/providers/:id/key', { id: v.id }), { key: v.key }), [['providers', 'key'], ['audit']])
-/** Write-only: the key goes to Secrets Manager (after the server's checks) and is never sent back. */
 /** ADR 0009: what a pasted key is and which account it names (never stored; nothing to re-read). */
 export const useAccountKeyInfo = () => useMut<{ key: string }, AccountKeyInfo>((a, v) => a.post('/api/admin/accounts/key-info', v), [])
+/** Write-only: the key goes to Secrets Manager (after the server's checks) and is never sent back. */
 export const usePutAccountKey = () => useMut<AccountKeyRequest & { code: string }, AccountKeyStatus>((a, { code, ...body }) => a.put(pathOf('/api/admin/accounts/:code/key', { code }), body), [['accounts', 'key'], ['audit']])
 export const useDeleteAccountKey = () => useMut<{ code: string }, AccountKeyStatus>((a, v) => a.delete(pathOf('/api/admin/accounts/:code/key', { code: v.code })), [['accounts', 'key'], ['audit']])
 export const useDeleteProviderKey = () => useMut<{ id: string }, ProviderKeyStatus>((a, v) => a.delete(pathOf('/api/admin/providers/:id/key', { id: v.id })), [['providers', 'key'], ['audit']])
