@@ -13,8 +13,8 @@
 import { createHash } from 'node:crypto'
 import { maskExternalIds, type AccountKeyStatus, type AccountsView } from '@auto-router/console-contract'
 import {
-  ACCOUNT_CODE_PATTERN, ACCOUNT_ID_PATTERN, ACCOUNT_KEY_MAX_CHARS, accountKeySecretName, HOME_ACCOUNT_CODE, homeWeightOf, isApiKeyAccount,
-  longTermKeyAccount, NO_ACCOUNT_BOUNDARY, parseAccountKey, type AccountKeySecret, type AccountsSection,
+  ACCOUNT_CODE_PATTERN, ACCOUNT_ID_PATTERN, ACCOUNT_ID_REQUIRED, ACCOUNT_KEY_TEXT_REQUIRED, accountKeySecretName, accountKeyTextOk, HOME_ACCOUNT_CODE, homeWeightOf, isApiKeyAccount,
+  apiKeyAccountRefusal, apiKeyRegionAllowed, apiKeyRegionRefusal, longTermKeyAccount, NO_ACCOUNT_BOUNDARY, parseAccountKey, type AccountKeySecret, type AccountsSection,
 } from '@auto-router/pricing'
 import type { Ctx, Handler } from '../app.ts'
 import { HttpError, jsonBody, requireObject } from '../http.ts'
@@ -32,19 +32,21 @@ export const KEY_TAGS = {
 } as const
 /** A long-term key's expiry date may be at most this far ahead (IAM: 36600 days). */
 const MAX_LONG_TERM_DAYS = 36600
-const PRINTABLE = /^[\x21-\x7E]+$/
 
 /** The first 8 hex digits of the key's sha256: what logs and audit entries name a key by (ADR 0008). */
 export const keyFingerprint = (key: string): string => createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 8)
 
 const errName = (e: unknown): string => (e instanceof Error ? e.name : 'unknown')
 
-function keyStore(deps: Deps): { store: AccountKeyStore; prefix: string } {
+type AccountsEnv = NonNullable<Deps['env']['accounts']>
+
+function keyStore(deps: Deps): { store: AccountKeyStore; prefix: string; accounts: AccountsEnv } {
   const prefix = deps.env.accountKeyPrefix
-  if (!prefix || !deps.accountKeys || !deps.env.accounts?.apiKeys) {
+  const accounts = deps.env.accounts
+  if (!prefix || !deps.accountKeys || !accounts?.apiKeys) {
     throw new HttpError(503, 'account-keys-unavailable', 'this deployment allows no API key Accounts (-c mantleApiKeys=on): keys cannot be stored')
   }
-  return { store: deps.accountKeys, prefix }
+  return { store: deps.accountKeys, prefix, accounts }
 }
 
 function accountCode(ctx: Ctx): string {
@@ -72,29 +74,20 @@ const statusOf = (s: { updatedAt?: string; tags: Record<string, string> } | unde
   }
 }
 
-/** Whether `accountId` may hold an API key Account under the deployment's boundary (as accountsIssues checks it). */
-function insideBoundary(deps: Deps, accountId: string): boolean {
-  const a = deps.env.accounts
-  if (!a || accountId === a.homeAccountId) return false
-  return a.boundary.orgIds.length > 0 || a.boundary.accountIds.includes(accountId)
-}
-
 /**
  * The checked key, as the secret document to store. 400 with a fixed message (never the key) when it cannot be used:
  * not a Bedrock key; the account or Region outside the boundary; a short-term key of another Region, another account
  * (sts:GetAccessKeyInfo) or already expired; a long-term key's expiry date not in the future.
  */
-async function checkedKey(ctx: Ctx, b: Record<string, unknown>): Promise<AccountKeySecret> {
+async function checkedKey(ctx: Ctx, b: Record<string, unknown>, { boundary, homeAccountId }: AccountsEnv): Promise<AccountKeySecret> {
   const { deps } = ctx
   for (const k of Object.keys(b)) if (!['key', 'accountId', 'region', 'expiresAt'].includes(k)) throw new HttpError(400, 'bad-request', `${k.slice(0, 40)}: unexpected key`)
   const { key, accountId, region, expiresAt } = b
-  if (typeof key !== 'string' || key.length === 0 || key.length > ACCOUNT_KEY_MAX_CHARS || !PRINTABLE.test(key)) {
-    throw new HttpError(400, 'bad-request', `key: 1-${ACCOUNT_KEY_MAX_CHARS} printable ASCII characters without spaces required`)
-  }
-  if (typeof accountId !== 'string' || !ACCOUNT_ID_PATTERN.test(accountId)) throw new HttpError(400, 'bad-request', 'accountId: the Account\'s 12-digit AWS account id required')
-  const regions = [deps.env.region, ...(deps.env.accounts?.boundary.regions ?? [])]
-  if (typeof region !== 'string' || !regions.includes(region)) throw new HttpError(400, 'account-outside-boundary', `region: one of ${regions.join(', ')}`)
-  if (!insideBoundary(deps, accountId)) throw new HttpError(400, 'account-outside-boundary', 'accountId: outside the Account boundary (the Home AWS account cannot be an API key Account)')
+  if (!accountKeyTextOk(key)) throw new HttpError(400, 'bad-request', ACCOUNT_KEY_TEXT_REQUIRED)
+  if (typeof accountId !== 'string' || !ACCOUNT_ID_PATTERN.test(accountId)) throw new HttpError(400, 'bad-request', ACCOUNT_ID_REQUIRED)
+  if (!apiKeyRegionAllowed(boundary, deps.env.region, region)) throw new HttpError(400, 'account-outside-boundary', apiKeyRegionRefusal(boundary, deps.env.region))
+  const refusal = apiKeyAccountRefusal(boundary, homeAccountId, accountId)
+  if (refusal) throw new HttpError(400, 'account-outside-boundary', refusal)
   const parsed = parseAccountKey(key)
   if (!parsed.ok) throw new HttpError(400, 'bad-key', `key: ${parsed.reason}`)
   const now = deps.now()
@@ -180,8 +173,8 @@ export const accountHandlers = {
   },
   'admin.accounts.key.put': async (ctx: Ctx) => {
     const code = accountCode(ctx)
-    const { store, prefix } = keyStore(ctx.deps)
-    const doc = await checkedKey(ctx, requireObject(jsonBody(ctx.event)))
+    const { store, prefix, accounts } = keyStore(ctx.deps)
+    const doc = await checkedKey(ctx, requireObject(jsonBody(ctx.event)), accounts)
     const fp = keyFingerprint(doc.key)
     const tags = {
       [TAG_PREFIX]: ctx.deps.env.prefix, [KEY_TAGS.account]: code, [KEY_TAGS.kind]: doc.kind, [KEY_TAGS.last4]: doc.key.slice(-4),

@@ -2,7 +2,7 @@
 // other Regions in the catalog (discovery, prices).
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { accountsIssues, modelRegions, validateAccountBoundary, type AccountsContext } from './accounts.ts'
+import { accountsIssues, apiKeyAccountRefusal, apiKeyRegionAllowed, apiKeyRegionRefusal, modelRegions, validateAccountBoundary, type AccountsContext } from './accounts.ts'
 import { buildCatalog, isOffered, type IdsSnapshot, type PriceListSnapshot } from './build.ts'
 import { findModel, loadCatalog, validateCatalog } from './catalog.ts'
 import { priceIn } from './cost.ts'
@@ -217,5 +217,20 @@ describe('API key Accounts (ADR 0008)', () => {
     expect(accountServes(bKey as never, 'openai.gpt-6.3-astra', astra, 'us-west-2')).toBe(true)
     expect(accountServes(bKey as never, 'openai.gpt-6.3-astra', { ...astra, dialects: ['openai-chat', 'anthropic-messages'] }, 'us-west-2')).toBe(false)
     expect(accountServes({ ...bKey, auth: 'role' } as never, 'openai.gpt-6.3-astra', { ...astra, dialects: ['openai-chat', 'anthropic-messages'] }, 'us-west-2')).toBe(true)
+  })
+})
+
+describe('API key Account save-time refusals (ADR 0008)', () => {
+  const ids = { accountIds: ['222222222222'], orgIds: [], rolePrefix: 'llmar-bedrock-', regions: ['us-east-1'] }
+  it('names the Home account, or the deploy setting for an account or Region outside the boundary', () => {
+    expect(apiKeyAccountRefusal(ids, '111111111111', '111111111111')).toMatch(/^accountId: the Home AWS account cannot be an API key Account/)
+    expect(apiKeyAccountRefusal(ids, '111111111111', '222222222222')).toBeUndefined()
+    expect(apiKeyAccountRefusal(ids, '111111111111', '444444444444')).toMatch(/^accountId: outside the Account boundary \(add the account to the deploy setting accountIds/)
+    const org = { ...ids, accountIds: [], orgIds: ['o-abcdefghij'] }
+    expect(apiKeyAccountRefusal(org, '111111111111', '444444444444')).toBeUndefined()
+    expect(apiKeyAccountRefusal(org, '111111111111', '111111111111')).toMatch(/Home AWS account/)
+    expect([apiKeyRegionAllowed(ids, 'us-west-2', 'us-west-2'), apiKeyRegionAllowed(ids, 'us-west-2', 'us-east-1'), apiKeyRegionAllowed(ids, 'us-west-2', 'eu-west-1'), apiKeyRegionAllowed(ids, 'us-west-2', 7)])
+      .toEqual([true, true, false, false])
+    expect(apiKeyRegionRefusal(ids, 'us-west-2')).toBe('region: one of us-west-2, us-east-1 (add the Region to the deploy setting accountRegions and redeploy)')
   })
 })
