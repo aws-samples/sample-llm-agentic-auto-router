@@ -12,6 +12,7 @@ page. This checklist adds one Account. It needs the Account owner (for the role)
 | `accountRolePrefix` | Account roles' name prefix. Default `<prefix>-bedrock-`. |
 | `accountRegions` | Regions other than the deploy Region that Accounts may be in. Each gets a `<prefix>-mantle-<region>` stack (a small VPC with a bedrock-mantle interface endpoint, peered to the router VPC, and a private hosted zone for `bedrock-mantle.<region>.api.aws`) and a `<prefix>-mantle-link-<region>` stack (the router subnets' routes and, with `providerEgressMode=nat-dns`, the DNS Firewall rule that lets the router VPC resolve that name). Outside the deploy Region an Account serves Mantle models only. |
 | `accountRegionCidrs` | `<region>:<10.x.y.0/24>,...`, the remote VPCs' CIDRs. Default `10.91.0.0/24`, `10.92.0.0/24`, … in `accountRegions` order; never the router VPC's `10.90.0.0/24`. |
+| `mantleApiKeyAccounts` | `boundary` (default) or `any`, with `mantleApiKeys=on` (ADR 0009): `any` lets [API key Accounts](#5-api-key-accounts-adr-0008-0009) be in any AWS account but the Home one, so adding one needs no deploy. Role Accounts and every Account's Region keep the boundary. |
 
 Check first that each Region offers the endpoint service: `aws ec2 describe-vpc-endpoint-services --region <region>
 --service-names com.amazonaws.<region>.bedrock-mantle`.
@@ -39,7 +40,10 @@ bedrock-runtime and bedrock-mantle endpoint policies admit only the task role an
 (`aws:PrincipalAccount` / `aws:PrincipalOrgID` plus the role ARN pattern). With `-c mantleApiKeys=on` (default off;
 ADR 0008) both bedrock-mantle endpoint policies also admit bearer-token calls (`bedrock-mantle:CallWithBearerToken` and
 `CreateInference`) from any principal of an allowed account or Organization, with no role-name condition, for
-[API key Accounts](#5-api-key-accounts-adr-0008); the bedrock-runtime and STS endpoint policies are unchanged.
+[API key Accounts](#5-api-key-accounts-adr-0008-0009); the bedrock-runtime and STS endpoint policies are unchanged.
+With `-c mantleApiKeyAccounts=any` (ADR 0009) that statement has no account condition: the Mantle endpoints admit those
+calls from any AWS account (SigV4 calls too, since the endpoint cannot tell them apart), while the role statements and
+the STS and bedrock-runtime endpoints keep the boundary.
 
 ## 2. The Account owner deploys the role (account side)
 
@@ -137,7 +141,7 @@ that model for the Account and logs a warning on the config line; edit the Accou
 - Costs land in the Account that served the call; the endpoints' hourly and data charges, and the peering's inter-Region
   transfer, stay in the Home account.
 
-## 5. API key Accounts (ADR 0008)
+## 5. API key Accounts (ADR 0008, 0009)
 
 An Account's **Account auth** is `role` (sections 2 and 3: AssumeRole with an ExternalId; the default) or `apiKey`, for
 an account whose owner can hand over a Bedrock API key but not deploy the role. Prefer the role where it is possible:
@@ -148,12 +152,21 @@ AWS recommends temporary credentials over API keys, and a long-term key is a lon
 - **Mantle, OpenAI dialects only.** The router calls bedrock-mantle with `Authorization: Bearer <key>` for Chat
   Completions and Responses, without SigV4. The Account may list only Mantle models whose dialects are those two.
   bedrock-runtime and Mantle's Anthropic Messages dialect are not served with keys.
-- **Inside the boundary.** The account must be in `accountIds` (or `accountOrgIds`), and the deployment must run with
-  `-c mantleApiKeys=on`. The Home AWS account cannot be an API key Account. Both kinds of bedrock-mantle endpoint (the
-  deploy Region's and each `<prefix>-mantle-<region>` stack's) then admit bearer calls from principals of those
-  accounts: the condition is the account (`aws:PrincipalAccount` / `aws:PrincipalOrgID`), not a role name, because a
-  long-term key resolves to an IAM user and a short-term key to the role that made it. The bedrock-runtime and STS
-  endpoint policies are unchanged. Traffic takes the same private path as role Accounts.
+- **Which accounts.** The deployment must run with `-c mantleApiKeys=on`. The Home AWS account can never be an API key
+  Account. What else depends on `-c mantleApiKeyAccounts`:
+  - `boundary` (the default; ADR 0008): the account must be in `accountIds` (or `accountOrgIds`), so a new account
+    needs a deploy. Both kinds of bedrock-mantle endpoint (the deploy Region's and each `<prefix>-mantle-<region>`
+    stack's) admit bearer calls from principals of those accounts. The condition is the account
+    (`aws:PrincipalAccount` / `aws:PrincipalOrgID`), not a role name, because a long-term key resolves to an IAM user
+    and a short-term key to the role that made it.
+  - `any` (ADR 0009): any other AWS account, with no deploy. The endpoints' statement has no account condition, so
+    they admit `CallWithBearerToken` and `CreateInference` from principals of any account, SigV4 callers included.
+    Only the router tasks (and, for a remote endpoint, the router subnets) can reach them. A console admin can then
+    send prompts and their cost to the account of any key they paste; every key save is audited.
+
+  The Account's Region must be the deploy Region or in `accountRegions` in both modes, so a new Region still needs a
+  deploy. The bedrock-runtime and STS endpoint policies are unchanged, and role Accounts keep every boundary check.
+  Traffic takes the same private path as role Accounts.
 - **Two kinds of key.** A long-term key (`ABSK…`, an IAM service-specific credential on an IAM user) for lasting
   onboarding, with an optional expiry date entered in the console; a short-term key (`bedrock-api-key-…`, at most
   12 hours and never past the session that made it, bound to one Region) for tests and temporary capacity. The console
@@ -170,12 +183,15 @@ AWS recommends temporary credentials over API keys, and a long-term key is a lon
   recovery window; the router stops using it within a minute. Activating a version that has the Account again (a roll
   back) within the window restores it. Logs carry a key fingerprint (first 8 hex digits of its
   sha256), never the key.
-- **Save-time checks.** A short-term key is decoded (Region, expiry, access key id) and its account found with
-  `sts:GetAccessKeyInfo`: it must be the Account's account, inside the boundary, in the Account's Region and unexpired.
-  A long-term key is checked for its format; when its alias names an account (`…-at-<account id>`), another account
-  than the Account's is refused (the shape is undocumented, so a key without it is still accepted); the endpoint policy
-  enforces its account at run time. With an Organization boundary, any account id is accepted at save time (as in
-  validation); the endpoint policy holds it to the Organization. The key is stored bound to the account id and Region
+- **The account comes from the key.** A short-term key's account is found with `sts:GetAccessKeyInfo` on its access
+  key id. A long-term key's comes from its alias, which ends in `-at-<account id>` (undocumented, but seen on real
+  keys). The console fills the Account's account id from the key and shows it read-only. You type it only when the key
+  names no account (a long-term key without that suffix). A key whose account differs from the Account's is refused.
+- **Save-time checks.** A short-term key is decoded (Region, expiry, access key id). It must be in the Account's Region
+  and unexpired. A long-term key is checked for its format. The account must not be the Home AWS account, and with
+  `boundary` it must be inside the boundary. With an Organization boundary, any account id is accepted at save time
+  (as in validation); the endpoint policy holds it to the Organization. With `boundary` the endpoint policy enforces a
+  long-term key's account at run time; with `any` nothing checks it, so it only labels the Account. The key is stored bound to the account id and Region
   it was checked against: edit either, and the key must be saved again.
 - **Refused keys never reach clients.** When no other Account can take the request, the client gets 502
   `{"error":"upstream unavailable","code":"account-key-refused"}` (or `account-refused` for another access refusal, such as the model not enabled there), never Mantle's 401 (OpenAI clients would take it
@@ -219,12 +235,16 @@ Model access and quotas are as in section 2 (Mantle has input and output tokens 
 
 ### The console admin adds the Account
 
-On **Bedrock accounts**, add the Account with **Account auth** `API key` (shown only with `-c mantleApiKeys=on`): code,
-account id, Region, enabled, weight and its Mantle OpenAI-dialect models. There is no role ARN and no ExternalId. Then
-**Key** in the table: paste the key (and, for a long-term key, its expiry date: the router stops using the key at
-00:00 UTC on that date) and save. A short-term key from another
-account or Region, or an expired one, is refused before it is stored. Validate and activate the configuration as for
-any Account; until a key is saved, the Account is left out of selection.
+On **Bedrock accounts**, add the Account with **Account auth** `API key` (shown only with `-c mantleApiKeys=on`). Fill
+in the code, Region, enabled, weight and its Mantle OpenAI-dialect models, and paste the key in the same form, in
+either order. There is no role ARN and no ExternalId. The form looks the key up when you paste it and fills the account
+id read-only (and, for a short-term key, its Region). For a long-term key, also enter its expiry date: the router stops
+using the key at 00:00 UTC on that date. The account id field opens for typing only when the key names no account.
+Saving the form stores the key first; the Account joins the draft only when the key is stored. A key from the Home AWS
+account, from an account outside the boundary (with `boundary`), for another Region, or an expired one is refused
+before it is stored. Validate and activate the configuration as for any Account; until a key is saved, the Account is
+left out of selection. To rotate a key later, use **Key** in the table: a key from another account than the Account's
+is refused there.
 
 Check it: request lines served by the Account carry `account` (its code) and `accountKey` (the fingerprint); the
 router writes `kind: "account-key"` lines when it loads, loses or recovers a key. `packages/router/e2e/account_errors.py

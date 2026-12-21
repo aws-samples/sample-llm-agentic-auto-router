@@ -57,7 +57,7 @@ The account the deployment runs in, in the deploy Region. It is always an Accoun
 _Avoid_: Main account, primary account, default account
 
 **Account boundary**:
-The deployer's fixed set of organizations or accounts, Regions, and a role-name prefix, that every Account must fall within. Admins choose Accounts only inside it. It is the Accounts' counterpart of the Egress boundary.
+The deployer's fixed set of organizations or accounts, Regions, and a role-name prefix, that every Account must fall within. Admins choose Accounts only inside it. A deployment may exempt API key Accounts from its accounts, never from its Regions. It is the Accounts' counterpart of the Egress boundary.
 _Avoid_: Account allowlist, trusted accounts
 
 **Account auth**:
@@ -65,7 +65,7 @@ How the router authenticates to one Account: `role` (temporary credentials from 
 _Avoid_: Credential type, auth mode (alone), login
 
 **API key Account**:
-An Account whose Account auth is a Bedrock API key instead of a role, for an AWS account whose owner can hand over a key but not deploy the role. Its account must still lie inside the Account boundary, it serves only Mantle models of the OpenAI dialects, and its key is stored write-only. A short-term key makes it a temporary Account that leaves selection when the key expires.
+An Account whose Account auth is a Bedrock API key instead of a role, for an AWS account whose owner can hand over a key but not deploy the role. Its account comes from its key and must lie inside the Account boundary, unless the deployment lets API key Accounts be in any AWS account but the Home one. Its Region must always lie inside the boundary. It serves only Mantle models of the OpenAI dialects, and its key is stored write-only. A short-term key makes it a temporary Account that leaves selection when the key expires.
 _Avoid_: Key account, external account, API key provider
 
 **Bedrock service**:
