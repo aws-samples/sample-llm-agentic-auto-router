@@ -60,6 +60,14 @@ _Avoid_: Main account, primary account, default account
 The deployer's fixed set of organizations or accounts, Regions, and a role-name prefix, that every Account must fall within. Admins choose Accounts only inside it. It is the Accounts' counterpart of the Egress boundary.
 _Avoid_: Account allowlist, trusted accounts
 
+**Account auth**:
+How the router authenticates to one Account: `role` (temporary credentials from a role inside the Account boundary, or the task role itself for the Home AWS account) or `apiKey` (a Bedrock API key the admin enters, for Mantle's OpenAI dialects only). Each Account has exactly one; the Home account always uses the task role.
+_Avoid_: Credential type, auth mode (alone), login
+
+**API key Account**:
+An Account whose Account auth is a Bedrock API key instead of a role, for an AWS account whose owner can hand over a key but not deploy the role. Its account must still lie inside the Account boundary, it serves only Mantle models of the OpenAI dialects, and its key is stored write-only. A short-term key makes it a temporary Account that leaves selection when the key expires.
+_Avoid_: Key account, external account, API key provider
+
 **Bedrock service**:
 Which of Bedrock's two inference services a model is called on: `runtime` or `mantle`. An Account can offer both. A model belongs to one Bedrock service, and a failing model never fails over to the other service.
 _Avoid_: Endpoint (for this distinction), engine, API (alone)
