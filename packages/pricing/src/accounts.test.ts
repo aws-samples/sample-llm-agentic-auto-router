@@ -35,6 +35,14 @@ describe('account boundary', () => {
     expect(() => validateAccountBoundary({ accountIds: ['12'], orgIds: [], rolePrefix: '', regions: [] })).toThrow(/accountIds/)
     expect(() => validateAccountBoundary({ accountIds: [], orgIds: ['org'], rolePrefix: 'a b', regions: ['x'] })).toThrow(/orgIds[\s\S]*regions[\s\S]*rolePrefix|orgIds/)
   })
+  it('apiKeyAccounts (ADR 0009): any is kept, boundary (the default) is dropped, anything else refused', () => {
+    const b = { accountIds: [B], orgIds: [], rolePrefix: 'llmar-bedrock-', regions: ['us-east-1'] }
+    expect(validateAccountBoundary({ ...b, apiKeyAccounts: 'any' })).toEqual({ ...b, apiKeyAccounts: 'any' })
+    expect(JSON.stringify(validateAccountBoundary({ ...b, apiKeyAccounts: 'boundary' }))).toBe(JSON.stringify(validateAccountBoundary(b)))
+    expect(Object.keys(validateAccountBoundary(b))).toEqual(['accountIds', 'orgIds', 'rolePrefix', 'regions'])
+    expect(() => validateAccountBoundary({ ...b, apiKeyAccounts: 'all' })).toThrow(/apiKeyAccounts: boundary \| any/)
+    expect(() => validateAccountBoundary({ ...b, apiKeyAccounts: true })).toThrow(/apiKeyAccounts/)
+  })
 })
 
 describe('accounts section', () => {
@@ -201,14 +209,33 @@ describe('API key Accounts (ADR 0008)', () => {
       { ...bKey, code: 'k3', accountId: C, roleArn: `arn:aws:iam::${C}:role/llmar-bedrock-invoke`, externalId: 'ext-1234' },
       { ...bKey, code: 'k4', region: 'us-west-2', accountId: C, models: ['global.anthropic.claude-sonnet-5-5'] },
     ] }, keyCtx())
-    has(issues, '(k1).auth: the Home AWS account cannot be an API key Account')
+    has(issues, '(k1).accountId: the Home AWS account cannot be an API key Account')
     has(issues, '(k2).accountId: outside the Account boundary')
     has(issues, '(k3): an API key Account has no roleArn and no externalId')
     has(issues, "(k4).models: 'global.anthropic.claude-sonnet-5-5' is not a Mantle model of the OpenAI dialects only")
-    has(accountsIssues({ accounts: [bKey] }, keyCtx({ boundary: { accountIds: [], orgIds: [], rolePrefix: '', regions: ['us-east-1'] } })), 'allows no Accounts in other AWS accounts')
+    has(accountsIssues({ accounts: [bKey] }, keyCtx({ boundary: { accountIds: [], orgIds: [], rolePrefix: '', regions: ['us-east-1'] } })), '(b-key).accountId: outside the Account boundary (add the account to the deploy setting accountIds')
   })
   it('an Organization boundary admits any account (the endpoint policy enforces it)', () => {
     expect(accountsIssues({ accounts: [{ ...bKey, accountId: '444444444444' }] }, keyCtx({ boundary: { accountIds: [], orgIds: ['o-abcdefghij'], rolePrefix: '', regions: ['us-east-1'] } }))).toEqual([])
+  })
+  it('apiKeyAccounts any (ADR 0009): an API key Account in any other account; Home, Regions and role Accounts still bounded', () => {
+    const has = (issues: string[], s: string) => expect(issues.some((i) => i.includes(s)), s).toBe(true)
+    const anyB = (b: Partial<AccountsContext['boundary']> = {}) => keyCtx({ boundary: { accountIds: [B, C], orgIds: [], rolePrefix: 'llmar-bedrock-', regions: ['us-east-1'], apiKeyAccounts: 'any', ...b } })
+    const outside = { ...bKey, code: 'k-out', accountId: '444444444444' }
+    expect(accountsIssues({ accounts: [outside, bKey] }, anyB())).toEqual([])
+    // No accounts and no Organizations in the boundary at all: API key Accounts still may be anywhere.
+    expect(accountsIssues({ accounts: [outside] }, anyB({ accountIds: [], rolePrefix: '' }))).toEqual([])
+    expect(accountsIssues({ accounts: [outside] }, anyB({ accountIds: [], orgIds: ['o-abcdefghij'] }))).toEqual([])
+    has(accountsIssues({ accounts: [{ ...outside, accountId: HOME }] }, anyB()), '(k-out).accountId: the Home AWS account cannot be an API key Account')
+    has(accountsIssues({ accounts: [{ ...outside, region: 'eu-west-1' }] }, anyB()), '(k-out).region: one of us-west-2, us-east-1 (add the Region to the deploy setting accountRegions')
+    has(accountsIssues({ accounts: [outside] }, ctx({ boundary: anyB().boundary })), 'allows no API key Accounts (-c mantleApiKeys=on)')
+    // Role Accounts keep every check.
+    const roleOut = { ...bEast, code: 'r-out', accountId: '444444444444', roleArn: 'arn:aws:iam::444444444444:role/llmar-bedrock-invoke' }
+    has(accountsIssues({ accounts: [roleOut] }, anyB()), '(r-out).accountId: outside the Account boundary')
+    has(accountsIssues({ accounts: [roleOut] }, anyB({ accountIds: [], rolePrefix: '' })), '(r-out).accountId: this deployment allows no Accounts in other AWS accounts')
+    has(accountsIssues({ accounts: [{ ...bEast, roleArn: `arn:aws:iam::${B}:role/other` }] }, anyB()), "must start with the Account boundary's prefix")
+    // The same documents under boundary (the default) are refused exactly as before.
+    has(accountsIssues({ accounts: [outside] }, keyCtx()), '(k-out).accountId: outside the Account boundary (add the account to the deploy setting accountIds')
   })
   it('accountServes skips a model an API key Account cannot call', async () => {
     const { accountServes } = await import('./accounts.ts')

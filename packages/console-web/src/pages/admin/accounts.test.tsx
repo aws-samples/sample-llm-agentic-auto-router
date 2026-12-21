@@ -45,39 +45,138 @@ describe('Bedrock accounts page', () => {
       roleArn: 'arn:aws:iam::999999999999:role/llmar-bedrock-invoke', externalId: 'ext-0001' }] })
   })
 
-  it('API key Accounts (ADR 0008): no role fields; the key is set write-only from the table and never shown again', async () => {
+  it('API key Accounts (ADR 0008, 0009): no role fields; the key, pasted in the form, fills the account id and is stored write-only', async () => {
     const sent: SentRequest[] = []
     const t = await open(sent)
     fireEvent.click(screen.getByRole('button', { name: t('accounts.add') }))
     const dlg = await screen.findByRole('dialog', {}, { timeout: T })
     const field = (label: string) => within(dlg).getByLabelText(label) as HTMLInputElement
     fireEvent.change(field(t('accounts.col.code')), { target: { value: 'bkey' } })
-    fireEvent.change(field(t('accounts.col.account')), { target: { value: '222222222222' } })
-    // Account auth: API key.
-    const { default: wrapper } = await import('@cloudscape-design/components/test-utils/dom')
-    const select = wrapper(within(dlg).getByTestId('account-auth')).findSelect()!
-    select.openDropdown()
-    select.selectOptionByValue('apiKey')
+    await chooseKeyAuth(dlg)
     await waitFor(() => expect(within(dlg).queryByLabelText(t('accounts.form.roleArn'))).toBeNull(), { timeout: T })
     expect(within(dlg).queryByLabelText(t('accounts.form.externalId'))).toBeNull()
-    fireEvent.click(within(dlg).getByRole('button', { name: t('accounts.form.save') }))
+    // The account id is read-only and waits for the key; Save stays off without one.
+    expect(accountInput(dlg).readOnly).toBe(true)
+    expect(saveButton(dlg).disabled).toBe(true)
+    const key = longKey('222222222222', 'FAKE-UI-SECRET')
+    fireEvent.change(keyInput(dlg), { target: { value: key } })
+    await waitFor(() => expect(accountInput(dlg).value).toBe('222222222222'), { timeout: T })
+    expect(accountInput(dlg).readOnly).toBe(true)
+    expect(dlg.textContent).toContain(t('accounts.form.account.fromKey'))
+    await waitFor(() => expect(saveButton(dlg).disabled).toBe(false), { timeout: T })
+    fireEvent.click(saveButton(dlg))
     await screen.findByTestId('accounts-unsaved', {}, { timeout: T })
+    const put = sent.find((r) => r.path === '/api/admin/accounts/bkey/key' && r.method === 'PUT')
+    expect(put?.body).toEqual({ key, region: 'ap-southeast-1' })
+    expect(sent.filter((r) => r.path === '/api/admin/accounts/key-info').map((r) => r.body)).toEqual([{ key }])
     fireEvent.click(screen.getByRole('button', { name: t('config.validate') }))
     await waitFor(() => expect(sent.some((r) => r.path === '/api/admin/config/validate')).toBe(true), { timeout: T })
     const body = sent.filter((r) => r.path === '/api/admin/config/validate').at(-1)?.body as { document: { accounts?: { accounts: unknown[] } } }
     expect(body.document.accounts?.accounts).toEqual([{ code: 'bkey', accountId: '222222222222', region: 'ap-southeast-1', auth: 'apiKey', enabled: true, weight: 100, models: [] }])
-    // The key, from the table's Key action.
+    // Rotation from the table's Key action: checked against the row's account; never shown again.
     fireEvent.click(screen.getByRole('button', { name: t('accounts.key') }))
     const kd = await screen.findByTestId('account-key-modal', {}, { timeout: T })
-    await within(kd).findByText(t('accounts.key.notSet'), {}, { timeout: T })
-    const key = `ABSK${btoa('fake-key-user-at-000000000000:FAKE-UI-SECRET')}`
-    fireEvent.change(within(kd).getByLabelText(t('accounts.key.input')), { target: { value: key } })
-    fireEvent.click(within(kd).getByRole('button', { name: t('accounts.key.save') }))
     await waitFor(() => expect(kd.textContent).toContain(`${t('accounts.key.kind.long-term')} · ${t('accounts.key.noExpiry')}`), { timeout: T })
-    const put = sent.find((r) => r.path === '/api/admin/accounts/bkey/key' && r.method === 'PUT')
-    expect(put?.body).toEqual({ key, accountId: '222222222222', region: 'ap-southeast-1' })
     expect(kd.textContent).toContain(key.slice(-4))
     expect(kd.textContent).not.toContain('FAKE-UI')
-    expect((within(kd).getByLabelText(t('accounts.key.input')) as HTMLInputElement).value).toBe('')
+    const other = longKey('333333333333', 'FAKE-UI-OTHER')
+    fireEvent.change(within(kd).getByLabelText(t('accounts.key.input')), { target: { value: other } })
+    fireEvent.click(within(kd).getByRole('button', { name: t('accounts.key.save') }))
+    await waitFor(() => expect(sent.some((r) => r.method === 'PUT' && (r.body as { key?: string })?.key === other)).toBe(true), { timeout: T })
+    const rotate = sent.filter((r) => r.path === '/api/admin/accounts/bkey/key' && r.method === 'PUT').at(-1)
+    expect(rotate?.body).toEqual({ key: other, accountId: '222222222222', region: 'ap-southeast-1' })
+    await waitFor(() => expect(kd.textContent).toContain(key.slice(-4)), { timeout: T }) // the refused key changed nothing
+  })
+
+  it('the rest first, then a short-term key: its account and Region fill in; a key without an account opens the id for typing', async () => {
+    const sent: SentRequest[] = []
+    const t = await open(sent)
+    fireEvent.click(screen.getByRole('button', { name: t('accounts.add') }))
+    const dlg = await screen.findByRole('dialog', {}, { timeout: T })
+    const field = (label: string) => within(dlg).getByLabelText(label) as HTMLInputElement
+    fireEvent.change(field(t('accounts.col.code')), { target: { value: 'skey' } })
+    await chooseKeyAuth(dlg)
+    fireEvent.change(keyInput(dlg), { target: { value: shortKey('us-east-1', 'ASIAMOCK222222222222') } })
+    await waitFor(() => expect(accountInput(dlg).value).toBe('222222222222'), { timeout: T })
+    await waitFor(() => expect(dlg.textContent).toContain('us-east-1'), { timeout: T })
+    await waitFor(() => expect(saveButton(dlg).disabled).toBe(false), { timeout: T })
+    // A long-term key whose name shows no account: the id opens for typing, and the PUT carries it.
+    const plain = `ABSK${btoa('an-alias-without-account:FAKE-UI-PLAIN')}`
+    fireEvent.change(keyInput(dlg), { target: { value: plain } })
+    await waitFor(() => expect(accountInput(dlg).readOnly).toBe(false), { timeout: T })
+    expect(dlg.textContent).toContain(t('accounts.form.account.typeIt'))
+    expect(accountInput(dlg).value).toBe('')
+    fireEvent.change(accountInput(dlg), { target: { value: '222222222222' } })
+    await waitFor(() => expect(saveButton(dlg).disabled).toBe(false), { timeout: T })
+    fireEvent.click(saveButton(dlg))
+    await screen.findByTestId('accounts-unsaved', {}, { timeout: T })
+    const put = sent.filter((r) => r.path === '/api/admin/accounts/skey/key' && r.method === 'PUT').at(-1)
+    expect(put?.body).toEqual({ key: plain, region: 'us-east-1', accountId: '222222222222' })
+  })
+
+  it('boundary mode: a key of the Home account or of an account outside the boundary is refused in the form', async () => {
+    const t = await open()
+    fireEvent.click(screen.getByRole('button', { name: t('accounts.add') }))
+    const dlg = await screen.findByRole('dialog', {}, { timeout: T })
+    const field = (label: string) => within(dlg).getByLabelText(label) as HTMLInputElement
+    fireEvent.change(field(t('accounts.col.code')), { target: { value: 'kx' } })
+    await chooseKeyAuth(dlg)
+    expect(screen.getByTestId('accounts-key-accounts').textContent).toBe(t('accounts.boundary.keyAccounts.boundary'))
+    fireEvent.change(keyInput(dlg), { target: { value: longKey('000000000000', 'FAKE-UI-HOME') } })
+    await waitFor(() => expect(dlg.textContent).toContain(t('accounts.form.apiKey.home')), { timeout: T })
+    expect(saveButton(dlg).disabled).toBe(true)
+    fireEvent.change(keyInput(dlg), { target: { value: longKey('999999999999', 'FAKE-UI-OUT') } })
+    await waitFor(() => expect(dlg.textContent).toContain(t('accounts.form.apiKey.outside', { accountId: '999999999999' })), { timeout: T })
+    expect(saveButton(dlg).disabled).toBe(true)
   })
 })
+
+describe('Bedrock accounts page, API key Accounts in any account (MOCK_API_KEY_ACCOUNTS=any, ADR 0009)', () => {
+  let anyMock: Mock
+  beforeAll(async () => { anyMock = await startMock({ MOCK_API_KEY_ACCOUNTS: 'any' }) }, 60_000)
+  afterAll(() => { anyMock.child?.kill('SIGTERM') })
+  it('a key of an account outside the boundary is stored and validates; the Home account still is not', async () => {
+    const sent: SentRequest[] = []
+    const t = createTranslator('en', await loadMessages('en'))
+    await renderWithMock(BedrockAccounts, { mock: anyMock, sent })
+    await screen.findByTestId('accounts-boundary', {}, { timeout: T })
+    expect(screen.getByTestId('accounts-key-accounts').textContent).toBe(t('accounts.boundary.keyAccounts.any'))
+    fireEvent.click(screen.getByRole('button', { name: t('accounts.add') }))
+    const dlg = await screen.findByRole('dialog', {}, { timeout: T })
+    const field = (label: string) => within(dlg).getByLabelText(label) as HTMLInputElement
+    fireEvent.change(field(t('accounts.col.code')), { target: { value: 'kout' } })
+    await chooseKeyAuth(dlg)
+    fireEvent.change(keyInput(dlg), { target: { value: longKey('000000000000', 'FAKE-UI-HOME') } })
+    await waitFor(() => expect(dlg.textContent).toContain(t('accounts.form.apiKey.home')), { timeout: T })
+    expect(saveButton(dlg).disabled).toBe(true)
+    const key = shortKey('us-east-1', 'ASIAMOCK999999999999')
+    fireEvent.change(keyInput(dlg), { target: { value: key } })
+    await waitFor(() => expect(accountInput(dlg).value).toBe('999999999999'), { timeout: T })
+    await waitFor(() => expect(saveButton(dlg).disabled).toBe(false), { timeout: T })
+    fireEvent.click(saveButton(dlg))
+    await screen.findByTestId('accounts-unsaved', {}, { timeout: T })
+    fireEvent.click(screen.getByRole('button', { name: t('config.validate') }))
+    await waitFor(() => expect(sent.some((r) => r.path === '/api/admin/config/validate')).toBe(true), { timeout: T })
+    await waitFor(() => expect(screen.getByTestId('accounts-table').textContent).toContain('999999999999'), { timeout: T })
+    expect(screen.getByTestId('accounts-table').textContent).not.toContain(t('accounts.issues', { count: 1 }))
+  })
+})
+
+/** Account auth: API key. */
+async function chooseKeyAuth(dlg: HTMLElement) {
+  const { default: wrapper } = await import('@cloudscape-design/components/test-utils/dom')
+  const select = wrapper(within(dlg).getByTestId('account-auth')).findSelect()!
+  select.openDropdown()
+  select.selectOptionByValue('apiKey')
+}
+const keyInput = (dlg: HTMLElement) => within(dlg).getByTestId('account-form-key').querySelector('input') as HTMLInputElement
+const accountInput = (dlg: HTMLElement) => within(dlg).getByTestId('account-id').querySelector('input') as HTMLInputElement
+const saveButton = (dlg: HTMLElement) => within(dlg).getByRole('button', { name: 'Save' }) as HTMLButtonElement
+/** A fake long-term key whose alias names `account` (IAM's `…-at-<account id>`). */
+const longKey = (account: string, secret: string) => `ABSK${btoa(`fake-key-user-at-${account}:${secret}`)}`
+/** A fake short-term key for `region`, valid for an hour from now; the mock reads the account from the access key id. */
+function shortKey(region: string, accessKeyId: string): string {
+  const d = new Date(Date.now() - 60_000).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')
+  const cred = encodeURIComponent(`${accessKeyId}/${d.slice(0, 8)}/${region}/bedrock/aws4_request`)
+  return `bedrock-api-key-${btoa(`bedrock.amazonaws.com/?Action=CallWithBearerToken&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${cred}&X-Amz-Date=${d}&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Signature=fake&Version=1`)}`
+}

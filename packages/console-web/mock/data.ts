@@ -109,6 +109,8 @@ export interface MockDb {
   providerKeys: Map<string, { value: string; updatedAt: string }>
   /** ADR 0008: Secrets Manager `<prefix>/accounts/<code>` of API key Accounts: held here, never returned by any route. */
   accountKeys: Map<string, MockAccountKey>
+  /** ADR 0009 (MOCK_API_KEY_ACCOUNTS=any): API key Accounts may be in any AWS account but the Home one. */
+  apiKeyAccounts?: 'any'
   /** ADR 0004: every running router task reports the 'lanes' feature (a lane binding needs it). */
   laneSupport: boolean
 }

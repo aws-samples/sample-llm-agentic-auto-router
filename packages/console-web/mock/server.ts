@@ -61,6 +61,8 @@ export interface MockOptions {
   noProviderKeys?: boolean
   /** ADR 0002: a deployment without an egress mode (MOCK_BOUNDARY=none): no providers, none allowed. */
   noBoundary?: boolean
+  /** ADR 0009 (MOCK_API_KEY_ACCOUNTS=any): the Account boundary's apiKeyAccounts `any`. */
+  apiKeyAccountsAny?: boolean
   /** ADR 0004 (MOCK_LANES=1): a config version with lanes hr (sealed) and research, identity require, Mia bound to hr. */
   lanes?: boolean
   /** ADR 0004 (MOCK_LANE_SUPPORT=off): a router task without the 'lanes' feature (bindings refused). */
@@ -90,6 +92,7 @@ export async function startMock(opts: MockOptions = {}): Promise<MockStack> {
   if (opts.noProviderKeys) delete db.secretPrefix
   if (opts.noBoundary) { db.boundary = NO_BOUNDARY; delete db.baked.providers }
   if (opts.noTranslator) delete db.rulesTranslator
+  if (opts.apiKeyAccountsAny) db.apiKeyAccounts = 'any'
   if (opts.routing === 'v11') {
     const at = Date.now() - 3600_000
     const n = (db.versions[db.versions.length - 1]?.n ?? 0) + 1
@@ -139,6 +142,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     noProviderKeys: env.MOCK_PROVIDER_KEYS === 'off',
     noBoundary: env.MOCK_BOUNDARY === 'none',
     lanes: env.MOCK_LANES === '1',
+    apiKeyAccountsAny: env.MOCK_API_KEY_ACCOUNTS === 'any',
     noLaneSupport: env.MOCK_LANE_SUPPORT === 'off',
     ...(env.MOCK_CONFIG_FAILURE === '404' || env.MOCK_CONFIG_FAILURE === '503' ? { configFailure: Number(env.MOCK_CONFIG_FAILURE) as 404 | 503 } : {}),
     ...(env.MOCK_CATALOG === 'held' || env.MOCK_CATALOG === 'blocked' || env.MOCK_CATALOG === 'off' ? { catalog: env.MOCK_CATALOG } : {}),

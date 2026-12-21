@@ -263,3 +263,67 @@ describe('API key Accounts (-c mantleApiKeys=on, ADR 0008)', () => {
     expect(JSON.stringify(endpoint(mk('keys-off', false), 'bedrock-mantle'))).not.toContain('CallWithBearerToken')
   })
 })
+
+describe('API key Accounts in any account (-c mantleApiKeyAccounts=any, ADR 0009)', () => {
+  const KEYS = { ...ACCTS, mantleApiKeys: 'on', providerEgressMode: 'nat-dns', providerEgressAzs: '1', providerHosts: '*' }
+  const ANY = { ...KEYS, mantleApiKeyAccounts: 'any' }
+  const endpoint = (res: Res, svc: string) => ofType(res, 'AWS::EC2::VPCEndpoint').find(([, x]) => JSON.stringify(x.Properties?.ServiceName).includes(svc))?.[1]
+  const statements = (res: Res, svc: string) => endpoint(res, svc)?.Properties?.PolicyDocument.Statement as any[]
+  const envOf = (res: Res) => Object.fromEntries(ofType(res, 'AWS::ECS::TaskDefinition')[0]![1].Properties!.ContainerDefinitions[0].Environment.map((x: any) => [x.Name, x.Value]))
+  const params = (res: Res) => Object.fromEntries(ofType(res, 'AWS::SSM::Parameter').map(([, x]) => [x.Properties?.Name, x.Properties?.Value]))
+  const unconditioned = { Sid: 'ApiKeyAccounts', Effect: 'Allow', Principal: '*', Action: ['bedrock-mantle:CallWithBearerToken', 'bedrock-mantle:CreateInference'], Resource: '*' }
+  it('settings: boundary by default (no field); any goes into the boundary; any needs mantleApiKeys=on; bad values refused', () => {
+    expect(settings(KEYS).accounts.boundary).not.toHaveProperty('apiKeyAccounts')
+    expect(settings({ ...KEYS, mantleApiKeyAccounts: 'boundary' }).accounts.boundary).toEqual(settings(KEYS).accounts.boundary)
+    expect(settings(ANY).accounts.boundary).toEqual({ ...settings(KEYS).accounts.boundary, apiKeyAccounts: 'any' })
+    expect(() => settings({ ...ACCTS, mantleApiKeyAccounts: 'any' })).toThrow(/mantleApiKeyAccounts: any needs -c mantleApiKeys=on/)
+    expect(() => settings({ ...KEYS, mantleApiKeyAccounts: 'all' })).toThrow(/mantleApiKeyAccounts: 'boundary' \| 'any', got 'all'/)
+    // any: no accountIds or accountOrgIds needed (still a Mantle endpoint).
+    expect(settings({ mantle: 'on', mantleApiKeys: 'on', mantleApiKeyAccounts: 'any' }).accounts.boundary).toEqual({ accountIds: [], orgIds: [], rolePrefix: '', regions: [], apiKeyAccounts: 'any' })
+    expect(() => settings({ mantle: 'on', mantleApiKeys: 'on' })).toThrow(/accountIds or accountOrgIds/)
+    expect(() => settings({ mantleApiKeys: 'on', mantleApiKeyAccounts: 'any' })).toThrow(/bedrock-mantle endpoint/)
+  })
+  const any = router(settings(ANY), true)
+  const bounded = router(settings(KEYS))
+  it('synthesizes with cdk-nag', () => { expect(() => any.app.synth()).not.toThrow() })
+  it('the deploy Region\'s bedrock-mantle endpoint: one API key statement without a condition; every other statement unchanged', () => {
+    const st = statements(any.res, 'bedrock-mantle')
+    expect(st.filter((x) => x.Sid?.startsWith('ApiKeyAccounts'))).toEqual([unconditioned])
+    const others = (s: any[]) => s.filter((x) => !x.Sid?.startsWith('ApiKeyAccounts'))
+    expect(others(st)).toEqual(others(statements(bounded.res, 'bedrock-mantle')))
+    // The role-prefix statement still conditions on the boundary's accounts and the prefix.
+    expect(st).toContainEqual(expect.objectContaining({ Condition: { StringEquals: { 'aws:PrincipalAccount': [B, C] }, ArnLike: { 'aws:PrincipalArn': 'arn:aws:iam::*:role/llmar-bedrock-*' } } }))
+  })
+  it('bedrock-runtime, STS, the task role\'s AssumeRole and its permissions boundary are unchanged', () => {
+    for (const svc of ['bedrock-runtime', '.sts']) expect(endpoint(any.res, svc)).toEqual(endpoint(bounded.res, svc))
+    const pol = (res: Res) => ofType(res, 'AWS::IAM::Policy').find(([id]) => id.startsWith('TaskRoleAccounts'))?.[1]
+    expect(pol(any.res)).toEqual(pol(bounded.res))
+    const pb = (res: Res) => ofType(res, 'AWS::IAM::ManagedPolicy').find(([, x]) => x.Properties?.ManagedPolicyName === 'llmar-router-boundary')?.[1]
+    expect(pb(any.res)).toEqual(pb(bounded.res))
+  })
+  it('the router and the console learn the mode with the boundary (env and SSM parameter)', () => {
+    expect(JSON.parse(envOf(any.res).ROUTER_ACCOUNT_BOUNDARY)).toMatchObject({ apiKeyAccounts: 'any' })
+    expect(JSON.parse(envOf(bounded.res).ROUTER_ACCOUNT_BOUNDARY)).not.toHaveProperty('apiKeyAccounts')
+    expect(JSON.parse(params(any.res)['/llmar/router/account-boundary'])).toMatchObject({ apiKeyAccounts: 'any' })
+    expect(JSON.parse(params(bounded.res)['/llmar/router/account-boundary'])).not.toHaveProperty('apiKeyAccounts')
+  })
+  it('an Organization boundary with any: the same single unconditioned statement (no Org statement)', () => {
+    const org = router(settings({ accountOrgIds: 'o-abcdefghij', mantle: 'on', mantleApiKeys: 'on', mantleApiKeyAccounts: 'any' })).res
+    expect(statements(org, 'bedrock-mantle').filter((x) => x.Sid?.startsWith('ApiKeyAccounts'))).toEqual([unconditioned])
+  })
+  it('no other accounts at all: the task role statement and the unconditioned API key statement only; no STS endpoint', () => {
+    const lone = router(settings({ mantle: 'on', mantleApiKeys: 'on', mantleApiKeyAccounts: 'any' })).res
+    const st = statements(lone, 'bedrock-mantle')
+    expect(st).toHaveLength(2)
+    expect(st).toContainEqual(unconditioned)
+    expect(endpoint(lone, '.sts')).toBeUndefined()
+  })
+  it('the remote bedrock-mantle endpoint gets the unconditioned statement too; its other statements unchanged', () => {
+    const mk = (id: string, c: Record<string, string>) => Template.fromStack(new MantleRegionStack(new App({ outdir: testTempDir(`infra-mantle-region-${id}`) }), id, { env: { account: ACCOUNT, region: 'us-east-1' }, prefix: 'llmar', homeRegion: REGION, region: 'us-east-1',
+      cidr: '10.91.0.0/24', boundary: settings(c).accounts.boundary, apiKeys: true, tags: {} })).toJSON().Resources as Res
+    const a = statements(mk('any', ANY), 'bedrock-mantle')
+    const b = statements(mk('bounded', KEYS), 'bedrock-mantle')
+    expect(a.filter((x) => x.Sid?.startsWith('ApiKeyAccounts'))).toEqual([unconditioned])
+    expect(a.filter((x) => !x.Sid?.startsWith('ApiKeyAccounts'))).toEqual(b.filter((x) => !x.Sid?.startsWith('ApiKeyAccounts')))
+  })
+})

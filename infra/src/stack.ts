@@ -17,7 +17,7 @@ import {
   CustomResource, custom_resources as cr, triggers,
 } from 'aws-cdk-lib'
 import { boundaryBedrockStatements, DEPLOY_INPUTS_KEY, DYN_POLICY_SLOTS, dynPolicyArn, GRANT_DRAINING_KEY, UNCONFIRM_DELAY_MS } from '@auto-router/catalog-service'
-import { accountKeySecretName, allowsOtherAccounts, catalogKeys, managedSecretName, providerKeys, type AccountBoundary } from '@auto-router/pricing'
+import { accountKeySecretName, allowsOtherAccounts, apiKeyAccountsMode, catalogKeys, managedSecretName, providerKeys, type AccountBoundary } from '@auto-router/pricing'
 import type { Construct } from 'constructs'
 import { BAKED_KEY, bakedArtifact, bakedVersionKey, type BakedArtifact } from './baked.ts'
 import { routerParamName, type RouterParam } from './console-stack.ts'
@@ -1051,9 +1051,12 @@ export function assumeAccountRoleStatements(b: AccountBoundary): StatementProps[
  * bedrock-mantle endpoint-policy statements admitting bearer-token calls of API key Accounts (ADR 0008; -c
  * mantleApiKeys=on): any principal of an allowed account (aws:PrincipalAccount) or Organization (aws:PrincipalOrgID),
  * no role-name condition, only CallWithBearerToken and CreateInference. Never the Home account by itself.
+ * With apiKeyAccounts `any` (-c mantleApiKeyAccounts=any; ADR 0009): one statement without an account condition, so
+ * principals of any account pass (SigV4 callers too: no condition key tells a bearer call apart there, PR #15 probe).
  */
 export function apiKeyEndpointStatements(b: AccountBoundary): StatementProps[] {
   const actions = [...API_KEY_ACTIONS]
+  if (apiKeyAccountsMode(b) === 'any') return [{ sid: 'ApiKeyAccounts', principals: [new iam.StarPrincipal()], actions, resources: ['*'] }]
   return [
     ...(b.accountIds.length ? [{ sid: 'ApiKeyAccounts', principals: [new iam.StarPrincipal()], actions, resources: ['*'], conditions: { StringEquals: { 'aws:PrincipalAccount': [...b.accountIds] } } }] : []),
     ...(b.orgIds.length ? [{ sid: 'ApiKeyAccountsOrg', principals: [new iam.StarPrincipal()], actions, resources: ['*'], conditions: { StringEquals: { 'aws:PrincipalOrgID': [...b.orgIds] } } }] : []),

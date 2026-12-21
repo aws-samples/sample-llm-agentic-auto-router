@@ -18,9 +18,9 @@ describe('route table', () => {
     for (const r of ROUTES.filter((x) => x.access === 'self')) expect(r.path, r.id).not.toMatch(/:(id|principal|sub|caller)\b/)
   })
 
-  it('marks every non-GET route as mutating, except validate', () => {
+  it('marks every non-GET route as mutating, except validate and key-info (read-only POSTs with a body)', () => {
     for (const r of ROUTES) {
-      if (r.method === 'GET' || r.id === 'admin.config.validate') continue
+      if (r.method === 'GET' || r.id === 'admin.config.validate' || r.id === 'admin.accounts.keyInfo') continue
       expect('mutates' in r && r.mutates, r.id).toBe(true)
     }
   })

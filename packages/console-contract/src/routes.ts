@@ -102,9 +102,14 @@ export const ROUTES = [
   /**
    * API key Accounts' keys (ADR 0008), write-only: Secrets Manager `<prefix>/accounts/<code>`. GET answers
    * AccountKeyStatus (DescribeSecret and its tags, never the value); PUT body AccountKeyRequest (a short-term key is
-   * checked with sts:GetAccessKeyInfo first); DELETE schedules deletion with a 7-day recovery window. The Account need
+   * checked with sts:GetAccessKeyInfo first; the account id comes from the key when it names one, ADR 0009); DELETE schedules deletion with a 7-day recovery window. The Account need
    * not be active yet (its key is set before activation).
    */
+  /**
+   * ADR 0009: what a pasted key is and which AWS account it names (sts:GetAccessKeyInfo for a short-term key, the alias
+   * suffix of a long-term key), without storing it. Body { key }; answers AccountKeyInfo.
+   */
+  r('admin.accounts.keyInfo', 'POST', '/api/admin/accounts/key-info', 'admin'),
   r('admin.accounts.key.get', 'GET', '/api/admin/accounts/:code/key', 'admin'),
   r('admin.accounts.key.put', 'PUT', '/api/admin/accounts/:code/key', 'admin', true),
   r('admin.accounts.key.delete', 'DELETE', '/api/admin/accounts/:code/key', 'admin', true),

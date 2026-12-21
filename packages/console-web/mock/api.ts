@@ -4,11 +4,11 @@
 // token's sub (another principal's ids → 404). Bound to 127.0.0.1 by server.ts.
 
 import type {
-  AccountKeyStatus, AccountsSectionDoc, AccountsView, ActivateRequest, ApiErrorBody, AuditQuery, Baseline, BudgetsPatch, BudgetStatus, Cap, ClientPatch, ConfigDocument, ConfigSectionName, ConfigState, CreateClientRequest, DeploymentSettings, ReportedConfig, RouterMode, SettingSource,
+  AccountKeyInfo, AccountKeyStatus, AccountsSectionDoc, AccountsView, ActivateRequest, ApiErrorBody, AuditQuery, Baseline, BudgetsPatch, BudgetStatus, Cap, ClientPatch, ConfigDocument, ConfigSectionName, ConfigState, CreateClientRequest, DeploymentSettings, ReportedConfig, RouterMode, SettingSource,
   DeploymentInfo, Dialect, HealthRange, HealthReport, InviteRequest, LaneBinding, Member, MemberDetail, MemberPatch, PrincipalKey, Profile, RecordQuery, Role,
   SaveDraftRequest, SavingsQuery, Series, SettingsPatch, SetupInfo, StatusClass, Tier, UsageDimension, UsageQuery, ValidateRequest, TranslateRulesRequest, TranslateRulesResponse,
 } from '@auto-router/console-contract'
-import { ACCOUNT_ID_PATTERN, ACCOUNT_ID_REQUIRED, ACCOUNT_KEY_TEXT_REQUIRED, accountKeyTextOk, apiKeyAccountRefusal, apiKeyRegionAllowed, apiKeyRegionRefusal, parseAccountKey } from '@auto-router/pricing'
+import { ACCOUNT_ID_PATTERN, ACCOUNT_ID_REQUIRED, ACCOUNT_KEY_TEXT_REQUIRED, accountKeyTextOk, apiKeyAccountRefusal, apiKeyRegionAllowed, apiKeyRegionRefusal, longTermKeyAccount, parseAccountKey, REGION_PATTERN, type AccountBoundary } from '@auto-router/pricing'
 import { allowed, isDay, maskExternalIds, unmaskExternalIds, matchRoute, qBool, qList, qStr } from '@auto-router/console-contract'
 import { guardedModelIds, isLaneName } from '@auto-router/core'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -120,10 +120,21 @@ export function createApi(o: ApiOptions) {
   const routed = (c = cat(), doc = inForce()) => routingCatalog(c, registryFor(doc))
   const routable = (doc = inForce()) => [...new Set([...universe(), ...registryModelIds(registryFor(doc))])]
   const providerCtx = () => ({ boundary: db.boundary, allowedArns: allowedArns(db.baked) })
+  // ADR 0009: the Account boundary, with apiKeyAccounts `any` when the mock runs with MOCK_API_KEY_ACCOUNTS=any.
+  const accountBoundary = (): AccountBoundary => (db.apiKeyAccounts === 'any' ? { ...MOCK_ACCOUNT_BOUNDARY, apiKeyAccounts: 'any' } : MOCK_ACCOUNT_BOUNDARY)
+  /**
+   * The account a key names (ADR 0009). The mock has no STS: a short-term key's access key id that ends in 12 digits
+   * names that account, any other the boundary's first account. A long-term key: its alias suffix, as the API.
+   */
+  const mockKeyAccount = (key: string, parsed: Extract<ReturnType<typeof parseAccountKey>, { ok: true }>): { accountId?: string; accountSource: 'sts' | 'alias' | 'none' } => {
+    if (parsed.kind === 'short-term') return { accountId: /(\d{12})$/.exec(parsed.accessKeyId)?.[1] ?? MOCK_ACCOUNT_BOUNDARY.accountIds[0]!, accountSource: 'sts' }
+    const named = longTermKeyAccount(key)
+    return named ? { accountId: named, accountSource: 'alias' } : { accountSource: 'none' }
+  }
   const validatorFor = (doc: unknown, c = cat()) => {
     const d = (typeof doc === 'object' && doc !== null ? doc : undefined) as ConfigDocument | undefined
     return interimValidator({ catalog: routed(c, d), universe: routable(d), packs: db.packs.packs, providers: providerCtx(),
-      accounts: { boundary: MOCK_ACCOUNT_BOUNDARY, homeAccountId: MOCK_HOME_ACCOUNT, deployRegion: REGION, apiKeys: true } })
+      accounts: { boundary: accountBoundary(), homeAccountId: MOCK_HOME_ACCOUNT, deployRegion: REGION, apiKeys: true } })
   }
   const validator = { validate: (doc: unknown) => validatorFor(doc).validate(doc),
     effects: (prev: ConfigDocument, next: ConfigDocument) => validatorFor(next).effects(prev, next) }
@@ -753,11 +764,21 @@ export function createApi(o: ApiOptions) {
       case 'admin.gateway': return [200, db.gateway]
       case 'admin.accounts.get': {
         const section = (inForce() as { accounts?: AccountsSectionDoc }).accounts
-        return [200, { boundary: MOCK_ACCOUNT_BOUNDARY, home: { code: 'home', accountId: MOCK_HOME_ACCOUNT, region: REGION, weight: section?.homeWeight ?? 100 },
+        return [200, { boundary: accountBoundary(), home: { code: 'home', accountId: MOCK_HOME_ACCOUNT, region: REGION, weight: section?.homeWeight ?? 100 },
           accounts: maskExternalIds({ accounts: section ?? { accounts: [] } }).accounts.accounts, source: section ? 'document' : 'none', apiKeys: true } satisfies AccountsView]
       }
       // ADR 0008: write-only keys of API key Accounts (Secrets Manager <prefix>/accounts/<code>); the value is never
       // returned. The mock decodes short-term keys like the API, and takes the body's account as the key's owner (no STS).
+      case 'admin.accounts.keyInfo': {
+        const b = asBody<{ key?: unknown }>(await readJson(req))
+        for (const k of Object.keys(b)) if (k !== 'key') throw new HttpError(400, 'bad-request', `${k.slice(0, 40)}: unexpected key`)
+        if (!accountKeyTextOk(b.key)) throw new HttpError(400, 'bad-request', ACCOUNT_KEY_TEXT_REQUIRED)
+        const parsed = parseAccountKey(b.key)
+        if (!parsed.ok) throw new HttpError(400, 'bad-key', `key: ${parsed.reason}`)
+        const { accountId, accountSource } = mockKeyAccount(b.key, parsed)
+        return [200, { kind: parsed.kind, accountSource, ...(accountId ? { accountId } : {}),
+          ...(parsed.kind === 'short-term' ? { region: parsed.region, expiresAt: parsed.expiresAt } : {}) } satisfies AccountKeyInfo]
+      }
       case 'admin.accounts.key.get': case 'admin.accounts.key.put': case 'admin.accounts.key.delete': {
         const code = params.code ?? ''
         if (!/^[a-z][a-z0-9-]{0,31}$/.test(code) || code === 'home') throw new HttpError(400, 'bad-request', 'code: an Account code')
@@ -767,15 +788,27 @@ export function createApi(o: ApiOptions) {
         if (id === 'admin.accounts.key.put') {
           const b = asBody<{ key?: unknown; accountId?: unknown; region?: unknown; expiresAt?: unknown }>(await readJson(req))
           const key = typeof b.key === 'string' ? b.key : ''
-          // In the API's order, with its shared checks: key text, account id format, Region, the account (Home, boundary), the key's
-          // form. Not mirrored: unknown body fields, expiresAt on a short-term key, a long-term alias naming another account.
+          // In the API's order, with its shared checks: key text, account id format (when given), Region, the given account
+          // (Home, boundary), the key's form, the key's own account (ADR 0009). Not mirrored: unknown body fields,
+          // expiresAt on a short-term key.
           if (!accountKeyTextOk(key)) throw new HttpError(400, 'bad-request', ACCOUNT_KEY_TEXT_REQUIRED)
-          if (typeof b.accountId !== 'string' || !ACCOUNT_ID_PATTERN.test(b.accountId)) throw new HttpError(400, 'bad-request', ACCOUNT_ID_REQUIRED)
-          if (!apiKeyRegionAllowed(MOCK_ACCOUNT_BOUNDARY, REGION, b.region)) throw new HttpError(400, 'account-outside-boundary', apiKeyRegionRefusal(MOCK_ACCOUNT_BOUNDARY, REGION))
-          const refusal = apiKeyAccountRefusal(MOCK_ACCOUNT_BOUNDARY, MOCK_HOME_ACCOUNT, b.accountId)
-          if (refusal) throw new HttpError(400, 'account-outside-boundary', refusal)
+          const given = b.accountId
+          if (given !== undefined && (typeof given !== 'string' || !ACCOUNT_ID_PATTERN.test(given))) throw new HttpError(400, 'bad-request', ACCOUNT_ID_REQUIRED)
+          if (typeof b.region !== 'string' || !REGION_PATTERN.test(b.region)) throw new HttpError(400, 'bad-request', 'region: the Account\'s AWS Region required')
+          const boundary = accountBoundary()
+          if (!apiKeyRegionAllowed(boundary, REGION, b.region)) throw new HttpError(400, 'account-outside-boundary', apiKeyRegionRefusal(boundary, REGION))
+          const refuse = (accountId: string) => {
+            const refusal = apiKeyAccountRefusal(boundary, MOCK_HOME_ACCOUNT, accountId)
+            if (refusal) throw new HttpError(400, 'account-outside-boundary', refusal)
+          }
+          if (given !== undefined) refuse(given as string)
           const parsed = parseAccountKey(key)
           if (!parsed.ok) throw new HttpError(400, 'bad-key', `key: ${parsed.reason}`)
+          const owner = mockKeyAccount(key, parsed).accountId
+          if (owner !== undefined && given !== undefined && owner !== given) throw new HttpError(400, 'key-account-mismatch', 'key: made by another AWS account than this Account\'s')
+          const accountId = owner ?? (given as string | undefined)
+          if (accountId === undefined) throw new HttpError(400, 'bad-request', 'accountId: required, because this key does not name its AWS account')
+          refuse(accountId)
           let expiresAt: string | undefined
           if (parsed.kind === 'short-term') {
             if (parsed.region !== b.region) throw new HttpError(400, 'key-region-mismatch', `key: a short-term key for ${parsed.region}`)
@@ -786,7 +819,7 @@ export function createApi(o: ApiOptions) {
             if (!Number.isFinite(t) || t <= Date.now()) throw new HttpError(400, 'bad-request', 'expiresAt: a future ISO 8601 date')
             expiresAt = new Date(t).toISOString()
           }
-          const k: MockAccountKey = { value: key, kind: parsed.kind, accountId: b.accountId, region: b.region, updatedAt: new Date().toISOString(), ...(expiresAt ? { expiresAt } : {}) }
+          const k: MockAccountKey = { value: key, kind: parsed.kind, accountId, region: b.region, updatedAt: new Date().toISOString(), ...(expiresAt ? { expiresAt } : {}) }
           db.accountKeys.set(code, k)
           audit(c, 'account.key.set', `account:${code}`, `Set the ${parsed.kind} key of account ${code}`, { after: { action: 'set', account: code } })
           return [200, statusOf(k)]

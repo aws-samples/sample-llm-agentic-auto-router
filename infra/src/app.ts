@@ -7,6 +7,7 @@
 //                 [-c console=true [-c adminEmail=<e-mail>] [-c consoleBundle=true] [-c ingest=true]]
 //                 [-c mantle=on] [-c accountIds=<id>,... | -c accountOrgIds=<o-…>,...] [-c accountRolePrefix=<p>]
 //                 [-c accountRegions=<region>,... [-c accountRegionCidrs=<region>:<10.x.y.0/24>,...]]
+//                 [-c mantleApiKeys=on [-c mantleApiKeyAccounts=boundary|any]]
 // Bring the router up with -c routerDesiredCount=1 only after the anonymous-denial checks (E0) pass.
 import { App, Tags, Validations } from 'aws-cdk-lib'
 import { AwsSolutionsChecks } from 'cdk-nag'

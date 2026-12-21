@@ -6,6 +6,10 @@
 // API key Accounts (ADR 0008; the deployment's -c mantleApiKeys=on): Account auth `apiKey` instead of a role. Their key
 // is not part of the configuration: the Key action writes it to Secrets Manager (write-only; the page shows only set,
 // its last 4 characters, the save time, its kind and expiry), checked against the account id and Region in the table.
+// ADR 0009: the account id of an API key Account comes from its key. The Account form takes the key too (before or after
+// the other fields): POST key-info reads its account (STS for a short-term key, the alias suffix of a long-term key)
+// and the form shows it read-only; it can be typed only when the key names none. Saving the form stores the key first
+// and adds the Account to the draft once it is stored. With the boundary's apiKeyAccounts `any`, any account but Home.
 import Alert from '@cloudscape-design/components/alert'
 import DatePicker from '@cloudscape-design/components/date-picker'
 import StatusIndicator from '@cloudscape-design/components/status-indicator'
@@ -24,10 +28,10 @@ import Select from '@cloudscape-design/components/select'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import Table from '@cloudscape-design/components/table'
 import Toggle from '@cloudscape-design/components/toggle'
-import type { AccountsSectionDoc, AccountsView, BedrockAccountDoc, ConfigDocument, ConfigState, ValidationIssue } from '@auto-router/console-contract'
+import type { AccountBoundaryView, AccountKeyInfo, AccountsSectionDoc, AccountsView, BedrockAccountDoc, ConfigDocument, ConfigState, ValidationIssue } from '@auto-router/console-contract'
 import { useEffect, useState } from 'react'
 import { ApiError } from '../../api/client.ts'
-import { useAccountKey, useAccounts, useConfig, useDeleteAccountKey, usePutAccountKey, useValidateConfig } from '../../api/hooks.ts'
+import { useAccountKey, useAccountKeyInfo, useAccounts, useConfig, useDeleteAccountKey, usePutAccountKey, useValidateConfig } from '../../api/hooks.ts'
 import { useFlash } from '../../app/flash.tsx'
 import { DeliveryBanner } from '../../components/delivery.tsx'
 import { QueryView } from '../../components/states.tsx'
@@ -94,6 +98,7 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
             { label: t('accounts.boundary.orgs'), value: view.boundary.orgIds.length ? <SpaceBetween size="xxs">{view.boundary.orgIds.map((x) => <Mono key={x}>{x}</Mono>)}</SpaceBetween> : '—' },
             { label: t('accounts.boundary.prefix'), value: view.boundary.rolePrefix ? <Mono>{view.boundary.rolePrefix}</Mono> : '—' },
             { label: t('accounts.boundary.regions'), value: regions.join(', ') },
+            ...(view.apiKeys ? [{ label: t('accounts.boundary.keyAccounts'), value: <span data-testid="accounts-key-accounts">{t(view.boundary.apiKeyAccounts === 'any' ? 'accounts.boundary.keyAccounts.any' : 'accounts.boundary.keyAccounts.boundary')}</span> }] : []),
           ]} />
         </Container>
         {dirty && <Alert type="info" data-testid="accounts-unsaved">{t('accounts.unsaved')}</Alert>}
@@ -129,7 +134,7 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
           ]} />
       </SpaceBetween>
       {editing && (
-        <AccountModal initial={editing.draft} isNew={editing.index === undefined} homeAccountId={view.home.accountId} regions={regions} models={models} keyModels={keyModels} apiKeys={view.apiKeys}
+        <AccountModal initial={editing.draft} isNew={editing.index === undefined} homeAccountId={view.home.accountId} boundary={view.boundary} regions={regions} models={models} keyModels={keyModels} apiKeys={view.apiKeys}
           taken={list.filter((_, k) => k !== editing.index).map((x) => x.code)} issues={editing.index === undefined ? [] : underAccount(issues, editing.index)}
           onClose={() => setEditing(undefined)}
           onSave={(a) => { setList((cur) => (editing.index === undefined ? [...cur, a] : cur.map((x, k) => (k === editing.index ? a : x)))); setEditing(undefined) }} />
@@ -143,19 +148,61 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
   )
 }
 
-function AccountModal({ initial, isNew, homeAccountId, regions, models, keyModels, apiKeys, taken, issues, onSave, onClose }: {
-  initial: BedrockAccountDoc; isNew: boolean; homeAccountId: string; regions: string[]; models: string[]; keyModels: string[]; apiKeys: boolean; taken: string[]; issues: ValidationIssue[]
-  onSave: (a: BedrockAccountDoc) => void; onClose: () => void
+function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models, keyModels, apiKeys, taken, issues, onSave, onClose }: {
+  initial: BedrockAccountDoc; isNew: boolean; homeAccountId: string; boundary: AccountBoundaryView; regions: string[]; models: string[]; keyModels: string[]; apiKeys: boolean; taken: string[]
+  issues: ValidationIssue[]; onSave: (a: BedrockAccountDoc) => void; onClose: () => void
 }) {
   const { t } = useI18n()
+  const time = useTime()
   const [a, setA] = useState<BedrockAccountDoc>(initial)
   const set = (fn: (d: BedrockAccountDoc) => void) => setA((cur) => { const d = structuredClone(cur); fn(d); return d })
   const home = a.accountId === homeAccountId
   const keyAuth = a.auth === 'apiKey'
   const [dropped, setDropped] = useState(0)
+  // ADR 0009: the key, read (never stored) to fill in the account id; stored when the form is saved.
+  const [key, setKey] = useState('')
+  const [expires, setExpires] = useState('')
+  const [info, setInfo] = useState<AccountKeyInfo | undefined>()
+  const [infoError, setInfoError] = useState<string | undefined>()
+  const [saveError, setSaveError] = useState<string | undefined>()
+  const readKey = useAccountKeyInfo()
+  const putKey = usePutAccountKey()
+  // The account id as it was before any key: an existing API key Account keeps it, and a key of another one is refused.
+  const before = isNew ? '' : initial.accountId
+  useEffect(() => {
+    setInfo(undefined); setInfoError(undefined); setSaveError(undefined)
+    if (!keyAuth || !(key.startsWith('ABSK') || key.startsWith('bedrock-api-key-'))) return
+    let live = true
+    const timer = setTimeout(() => readKey.mutate({ key }, {
+      onSuccess: (r) => {
+        if (!live) return
+        setInfo(r)
+        set((d) => {
+          if (r.accountId !== undefined && !(before && before !== r.accountId)) d.accountId = r.accountId
+          else if (r.accountId === undefined && !before) d.accountId = ''
+          if (r.region && regions.includes(r.region)) d.region = r.region
+        })
+      },
+      onError: (e) => { if (live) setInfoError(e instanceof ApiError ? e.message : '') },
+    }), 250)
+    return () => { live = false; clearTimeout(timer) }
+  }, [key, keyAuth])
   const fieldError = (f: string) => { const hits = issues.filter((x) => x.path.split('/')[4] === f); return hits.length ? hits.map((x) => x.message).join('; ') : undefined }
   const codeError = !CODE_RE.test(a.code) || a.code === 'home' ? t('accounts.form.code.invalid') : taken.includes(a.code) ? t('accounts.form.code.taken') : undefined
-  const ok = !codeError && ACCOUNT_RE.test(a.accountId) && (keyAuth ? !home : home || (!!a.roleArn && !!a.externalId))
+  // An API key Account's account id: from the key (read-only); typed only when the key names none.
+  const manual = keyAuth && info?.accountSource === 'none'
+  const keyAccount = info?.accountId
+  const otherAccount = keyAuth && keyAccount !== undefined && before !== '' && keyAccount !== before
+  const outside = keyAuth && ACCOUNT_RE.test(a.accountId) && a.accountId !== homeAccountId && boundary.apiKeyAccounts !== 'any'
+    && boundary.orgIds.length === 0 && !boundary.accountIds.includes(a.accountId)
+  const regionOutside = keyAuth && info?.region !== undefined && !regions.includes(info.region)
+  const expired = keyAuth && info?.expiresAt !== undefined && Date.parse(info.expiresAt) <= Date.now()
+  const keyProblem = otherAccount ? t('accounts.form.apiKey.otherAccount', { accountId: keyAccount ?? '', current: before })
+    : home ? t('accounts.form.apiKey.home') : outside ? t('accounts.form.apiKey.outside', { accountId: a.accountId })
+    : regionOutside ? t('accounts.form.apiKey.regionOutside', { region: info?.region ?? '' }) : expired ? t('accounts.form.apiKey.expired', { at: time(info?.expiresAt ?? '') }) : undefined
+  // A new API key Account needs its key (it names the account); an existing one may keep the stored key.
+  const keyReady = key === '' ? !isNew : info !== undefined && !readKey.isPending
+  const ok = !codeError && ACCOUNT_RE.test(a.accountId) && (keyAuth ? keyReady && !keyProblem : home || (!!a.roleArn && !!a.externalId))
   // An Account in the Home AWS account is signed by the task role, an API key Account by its key: no role, no ExternalId.
   const tidy = (x: BedrockAccountDoc): BedrockAccountDoc => {
     const out = structuredClone(x)
@@ -163,28 +210,41 @@ function AccountModal({ initial, isNew, homeAccountId, regions, models, keyModel
     if (out.auth !== 'apiKey') delete out.auth // absent = role: documents stay as they were
     return out
   }
+  const save = () => {
+    if (!keyAuth || key === '') { onSave(tidy(a)); return }
+    setSaveError(undefined)
+    putKey.mutate({ code: a.code, key, region: a.region, ...(manual ? { accountId: a.accountId } : {}),
+      ...(info?.kind === 'long-term' && expires ? { expiresAt: `${expires}T00:00:00.000Z` } : {}) }, {
+      // The account the key was stored for is the Account's (it equals the one shown).
+      onSuccess: (r) => onSave(tidy({ ...a, accountId: r.accountId ?? a.accountId })),
+      onError: (e) => setSaveError(t('accounts.key.failed', { message: e instanceof ApiError ? e.message : '' })),
+    })
+  }
   const choices = keyAuth ? keyModels : models
+  const accountHelp = !keyAuth ? undefined : manual ? t('accounts.form.account.typeIt') : a.accountId ? t('accounts.form.account.fromKey') : t('accounts.form.account.waiting')
   return (
     <Modal visible size="large" onDismiss={onClose} header={isNew ? t('accounts.form.title.new') : t('accounts.form.title.edit', { code: initial.code })}
       footer={<Box float="right"><SpaceBetween direction="horizontal" size="xs">
         <Button variant="link" onClick={onClose}>{t('common.cancel')}</Button>
-        <Button variant="primary" disabled={!ok} onClick={() => onSave(tidy(a))}>{t('accounts.form.save')}</Button>
+        <Button variant="primary" disabled={!ok} loading={putKey.isPending} onClick={save}>{t('accounts.form.save')}</Button>
       </SpaceBetween></Box>}>
       <ColumnLayout columns={2}>
         <FormField label={t('accounts.col.code')} description={t('accounts.form.code.help')} errorText={(isNew ? codeError : undefined) ?? fieldError('code')}>
           <Input value={a.code} disabled={!isNew} onChange={(e) => set((d) => { d.code = e.detail.value.trim() })} />
         </FormField>
-        <FormField label={t('accounts.col.account')} errorText={fieldError('accountId')}>
-          <Input value={a.accountId} inputMode="numeric" onChange={(e) => set((d) => { d.accountId = e.detail.value.trim() })} />
+        <FormField label={t('accounts.col.account')} description={accountHelp} errorText={fieldError('accountId')}>
+          <Input value={a.accountId} inputMode="numeric" readOnly={keyAuth && !manual} data-testid="account-id"
+            onChange={(e) => set((d) => { d.accountId = e.detail.value.trim() })} />
         </FormField>
         <FormField label={t('accounts.col.region')} errorText={fieldError('region')}>
-          <Select selectedOption={opt(a.region)} options={regions.map((r) => opt(r))} onChange={(e) => set((d) => { d.region = e.detail.selectedOption.value as string })} />
+          <Select selectedOption={opt(a.region)} options={regions.map((r) => opt(r))} disabled={keyAuth && info?.region !== undefined}
+            onChange={(e) => set((d) => { d.region = e.detail.selectedOption.value as string })} />
         </FormField>
         <FormField label={t('accounts.col.weight')} errorText={fieldError('weight')}>
           <Input type="number" value={String(a.weight)} onChange={(e) => { const n = Number(e.detail.value); if (Number.isInteger(n) && n >= 0 && n <= 1000) set((d) => { d.weight = n }) }} />
         </FormField>
         {(apiKeys || keyAuth) && (
-          <FormField data-testid="account-auth" label={t('accounts.form.auth')} description={t('accounts.form.auth.help')} errorText={fieldError('auth') ?? (keyAuth && home ? t('accounts.form.apiKey.home') : undefined)}>
+          <FormField data-testid="account-auth" label={t('accounts.form.auth')} description={t('accounts.form.auth.help')} errorText={fieldError('auth')}>
             <Select selectedOption={opt(keyAuth ? 'apiKey' : 'role', t(keyAuth ? 'accounts.auth.apiKey' : 'accounts.auth.role'))}
               options={[opt('role', t('accounts.auth.role')), opt('apiKey', t('accounts.auth.apiKey'))]}
               onChange={(e) => {
@@ -194,8 +254,21 @@ function AccountModal({ initial, isNew, homeAccountId, regions, models, keyModel
               }} />
           </FormField>
         )}
+        {keyAuth && (
+          <FormField data-testid="account-form-key" label={t('accounts.form.apiKey.key')} description={isNew ? t('accounts.form.apiKey.key.help') : t('accounts.form.apiKey.key.keep')}
+            errorText={infoError !== undefined ? t('accounts.form.apiKey.readFailed', { message: infoError }) : keyProblem ?? (isNew && key === '' && ACCOUNT_RE.test(a.accountId) ? t('accounts.form.apiKey.needKey') : undefined)}
+            constraintText={readKey.isPending ? t('accounts.form.apiKey.reading') : undefined}>
+            <Input type="password" value={key} autoComplete={false} spellcheck={false} ariaLabel={t('accounts.form.apiKey.key')} onChange={(e) => setKey(e.detail.value.trim())} />
+          </FormField>
+        )}
+        {keyAuth && info?.kind === 'long-term' && (
+          <FormField label={t('accounts.key.expires')} description={t('accounts.key.expires.help')}>
+            <DatePicker value={expires} placeholder="YYYY/MM/DD" onChange={(e) => setExpires(e.detail.value)} />
+          </FormField>
+        )}
         {keyAuth && <Box color="text-body-secondary">{t('accounts.form.apiKey.note')}</Box>}
         {keyAuth && dropped > 0 && <Alert type="warning" data-testid="account-models-dropped">{t('accounts.form.apiKey.dropped', { count: dropped })}</Alert>}
+        {saveError && <Alert type="error" data-testid="account-key-save-error">{saveError}</Alert>}
         {!home && !keyAuth && (
           <FormField label={t('accounts.form.roleArn')} description={t('accounts.form.roleArn.help')} errorText={fieldError('roleArn')}>
             <Input value={a.roleArn ?? ''} onChange={(e) => set((d) => { d.roleArn = e.detail.value.trim() })} />

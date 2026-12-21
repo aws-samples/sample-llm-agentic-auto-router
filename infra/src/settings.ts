@@ -1,6 +1,6 @@
 // Deploy-time settings (parent PRD N5, publishable): nothing about a particular deployment is baked into code.
 // Every value comes from CDK context (-c key=value) or the environment; required ones fail fast at synth.
-import { ANY_HOST, hostPatternsIssue, NO_ACCOUNT_BOUNDARY, validateAccountBoundary, type AccountBoundary } from '@auto-router/pricing'
+import { ANY_HOST, API_KEY_ACCOUNTS_MODES, hostPatternsIssue, NO_ACCOUNT_BOUNDARY, validateAccountBoundary, type AccountBoundary, type ApiKeyAccountsMode } from '@auto-router/pricing'
 import type { Node } from 'constructs'
 
 /**
@@ -96,8 +96,11 @@ export interface Settings {
    * deploy Region's, and each <prefix>-mantle-<region> stack's) also admit bearer-token calls
    * (bedrock-mantle:CallWithBearerToken, CreateInference) from any principal of an account (or Organization) in the
    * Account boundary; the router reads keys from Secrets Manager `<prefix>/accounts/*` through the secretsmanager
-   * endpoint; the console may write (never read) them and call sts:GetAccessKeyInfo. Needs accountIds or accountOrgIds,
-   * and a Mantle endpoint (mantle=on or accountRegions).
+   * endpoint; the console may write (never read) them and call sts:GetAccessKeyInfo. Needs accountIds or accountOrgIds
+   * (unless -c mantleApiKeyAccounts=any), and a Mantle endpoint (mantle=on or accountRegions).
+   * -c mantleApiKeyAccounts=any|boundary (default boundary; ADR 0009; needs mantleApiKeys=on) is part of the boundary
+   * (`accounts.boundary.apiKeyAccounts`): with any, the endpoints' API key statement has no account condition and API
+   * key Accounts may be in any AWS account but the Home one.
    */
   mantleApiKeys: boolean
   /**
@@ -195,7 +198,7 @@ export function resolveCommon(str: (k: string) => string | undefined, env: NodeJ
  * Router stack context keys: the common ones (resolveCommon), azIds (comma list), policyFile, catalogFile, providersFile,
  * providerEgress (comma list of <cidr>[:<port>]), providerEgressMode, providerEgressAzs, providerEgressAck, providerHosts,
  * allowedModelUniverse (policy | catalog | comma list of model ids, default policy),
- * routerDesiredCount, routerAutoscale ('<min>,<max>'), routerScaleCpu (percent, default 60), stateStore (memory | dynamodb, default memory), mantle (on | off, default off), mantleApiKeys (on | off, default off), accountIds / accountOrgIds (comma lists), accountRolePrefix (default <prefix>-bedrock-), accountRegions (comma list), accountRegionCidrs (<region>:<cidr>,...), throttle ('<rate>,<burst>'), e2eFault, e2eIdleTimeoutMs, identity (identityMode, cliRedirectPorts,
+ * routerDesiredCount, routerAutoscale ('<min>,<max>'), routerScaleCpu (percent, default 60), stateStore (memory | dynamodb, default memory), mantle (on | off, default off), mantleApiKeys (on | off, default off), mantleApiKeyAccounts (boundary | any, default boundary), accountIds / accountOrgIds (comma lists), accountRolePrefix (default <prefix>-bedrock-), accountRegions (comma list), accountRegionCidrs (<region>:<cidr>,...), throttle ('<rate>,<burst>'), e2eFault, e2eIdleTimeoutMs, identity (identityMode, cliRedirectPorts,
  * codexOauthPort, cliRefreshDays), and the tier assessor: assessorMode
  * (off | observe | auto, default off), assessorModel, assessorThreshold, assessorPack, assessorTimeoutMs,
  * assessorAutoRules (pack | all), assessorHoldTiers (comma list of tiers, or none). policyFile falls back to ROUTER_POLICY_FILE.
@@ -235,8 +238,16 @@ export function resolveSettings(node: Ctx, env: NodeJS.ProcessEnv, defaultPolicy
   if (mantle !== 'on' && mantle !== 'off') issues.push(`mantle: 'on' | 'off', got '${mantle}'`)
   const mantleApiKeys = str('mantleApiKeys') ?? 'off'
   if (mantleApiKeys !== 'on' && mantleApiKeys !== 'off') issues.push(`mantleApiKeys: 'on' | 'off', got '${mantleApiKeys}'`)
+  // ADR 0009: where API key Accounts may be. `any` travels in the boundary, so the router and the console learn it
+  // with the boundary (ROUTER_ACCOUNT_BOUNDARY, the console's SSM parameter); `boundary` leaves the boundary as it was.
+  const keyAccounts = str('mantleApiKeyAccounts') ?? 'boundary'
+  if (!API_KEY_ACCOUNTS_MODES.includes(keyAccounts as ApiKeyAccountsMode)) issues.push(`mantleApiKeyAccounts: ${API_KEY_ACCOUNTS_MODES.map((m) => `'${m}'`).join(' | ')}, got '${keyAccounts}'`)
+  else if (keyAccounts === 'any') {
+    if (mantleApiKeys !== 'on') issues.push('mantleApiKeyAccounts: any needs -c mantleApiKeys=on')
+    else accounts.boundary = { ...accounts.boundary, apiKeyAccounts: 'any' }
+  }
   if (mantleApiKeys === 'on') {
-    if (accounts.boundary.accountIds.length === 0 && accounts.boundary.orgIds.length === 0) issues.push('mantleApiKeys: on needs accountIds or accountOrgIds (API key Accounts are other AWS accounts inside the Account boundary)')
+    if (keyAccounts !== 'any' && accounts.boundary.accountIds.length === 0 && accounts.boundary.orgIds.length === 0) issues.push('mantleApiKeys: on needs accountIds or accountOrgIds (API key Accounts are other AWS accounts inside the Account boundary), or -c mantleApiKeyAccounts=any')
     if (mantle !== 'on' && accounts.boundary.regions.length === 0) issues.push('mantleApiKeys: on needs a bedrock-mantle endpoint (mantle=on or accountRegions)')
   }
   const stateStore = str('stateStore') ?? 'memory'

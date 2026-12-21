@@ -792,8 +792,12 @@ export interface BedrockAccountDoc {
 }
 export interface AccountsSectionDoc { homeWeight?: number; accounts: BedrockAccountDoc[] }
 
-/** The deployment's Account boundary (a deploy decision, read-only in the console). */
-export interface AccountBoundaryView { accountIds: string[]; orgIds: string[]; rolePrefix: string; regions: string[] }
+/**
+ * The deployment's Account boundary (a deploy decision, read-only in the console). `apiKeyAccounts: 'any'`
+ * (-c mantleApiKeyAccounts=any; ADR 0009): API key Accounts may be in any AWS account but the Home one; absent = inside
+ * the boundary's accounts.
+ */
+export interface AccountBoundaryView { accountIds: string[]; orgIds: string[]; rolePrefix: string; regions: string[]; apiKeyAccounts?: 'any' }
 
 /** GET /api/admin/accounts: the Accounts in force and what they are checked against. */
 export interface AccountsView {
@@ -824,9 +828,24 @@ export interface AccountKeyStatus {
 }
 /**
  * PUT /api/admin/accounts/:code/key body: the key (write-only), the account and Region of the Account it is for (the
- * Account may be a draft), and for a long-term key an optional expiry date (ISO 8601, in the future).
+ * Account may be a draft), and for a long-term key an optional expiry date (ISO 8601, in the future). `accountId`
+ * (ADR 0009): needed only when the key names no account (a long-term key without the alias suffix); given and named
+ * different is refused (key-account-mismatch). The answer's accountId is the one the key was stored for.
  */
-export interface AccountKeyRequest { key: string; accountId: string; region: string; expiresAt?: string }
+export interface AccountKeyRequest { key: string; accountId?: string; region: string; expiresAt?: string }
+/**
+ * POST /api/admin/accounts/key-info (ADR 0009): what a pasted key is, never stored. `accountSource`: `sts`
+ * (sts:GetAccessKeyInfo on a short-term key's access key id), `alias` (a long-term key's alias ends in
+ * `-at-<account id>`; undocumented, unverified) or `none` (the admin types the account id). A short-term key also
+ * carries its Region and expiry.
+ */
+export interface AccountKeyInfo {
+  kind: 'long-term' | 'short-term'
+  accountId?: string
+  accountSource: 'sts' | 'alias' | 'none'
+  region?: string
+  expiresAt?: string
+}
 
 // ---------------------------------------------------------------------------------------------------- provider registry
 // Mirrors @auto-router/pricing ProviderDef (validateRegistry, providersIssues are the validators; this package has no
