@@ -93,7 +93,7 @@ describe('account key route (write-only)', () => {
     expect(outside).toBe('accountId: outside the Account boundary (add the account to the deploy setting accountIds and redeploy; accountOrgIds admits a whole Organization)')
     expect(outside).not.toContain('Home')
     expect((await put(s, 'bkey', { key: LONG, accountId: B, region: 'eu-west-1' })).body.error?.message)
-      .toBe(`region: one of ${s.deps.env.region}, us-east-1 (add the Region to the deploy setting accountRegions and redeploy)`)
+      .toBe(`region: one of ${s.deps.env.region}, us-east-1 (add the Region to the deploy setting accountRegions and deploy its stacks)`)
     // An Organization boundary admits any account at save time, but never the Home account.
     const org = deployed()
     org.deps.env.accounts = { boundary: { ...boundary, accountIds: [], orgIds: ['o-abcdefghij'] }, homeAccountId: HOME, apiKeys: true }

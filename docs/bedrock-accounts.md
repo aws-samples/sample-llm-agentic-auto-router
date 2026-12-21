@@ -193,9 +193,10 @@ AWS recommends temporary credentials over API keys, and a long-term key is a lon
   (as in validation); the endpoint policy holds it to the Organization. With `boundary` the endpoint policy enforces a
   long-term key's account at run time; with `any` nothing checks it, so it only labels the Account. The key is stored bound to the account id and Region
   it was checked against: edit either, and the key must be saved again. A refused account answers 400
-  `account-outside-boundary`, whose message says which: the Home AWS account, or an account outside the boundary (add
-  it to the deploy setting `accountIds` and redeploy; `accountOrgIds` admits a whole Organization, see above). A Region
-  outside the boundary answers the same code, listing the allowed Regions and naming `accountRegions`.
+  `account-outside-boundary`, whose message says which: the Home AWS account, or (with `boundary`) an account outside
+  the boundary (add it to the deploy setting `accountIds` and redeploy; `accountOrgIds` admits a whole Organization,
+  see section 1). A Region outside the boundary answers the same code, listing the allowed Regions and naming
+  `accountRegions` (a new Region also needs its stacks, section 1).
 - **Refused keys never reach clients.** When no other Account can take the request, the client gets 502
   `{"error":"upstream unavailable","code":"account-key-refused"}` (or `account-refused` for another access refusal, such as the model not enabled there), never Mantle's 401 (OpenAI clients would take it
   for their own key) or its text; the request line keeps Mantle's status and code (`accountKeyRefused`), and the call

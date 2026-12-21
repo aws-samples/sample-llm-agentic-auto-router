@@ -231,6 +231,6 @@ describe('API key Account save-time refusals (ADR 0008)', () => {
     expect(apiKeyAccountRefusal(org, '111111111111', '111111111111')).toMatch(/Home AWS account/)
     expect([apiKeyRegionAllowed(ids, 'us-west-2', 'us-west-2'), apiKeyRegionAllowed(ids, 'us-west-2', 'us-east-1'), apiKeyRegionAllowed(ids, 'us-west-2', 'eu-west-1'), apiKeyRegionAllowed(ids, 'us-west-2', 7)])
       .toEqual([true, true, false, false])
-    expect(apiKeyRegionRefusal(ids, 'us-west-2')).toBe('region: one of us-west-2, us-east-1 (add the Region to the deploy setting accountRegions and redeploy)')
+    expect(apiKeyRegionRefusal(ids, 'us-west-2')).toBe('region: one of us-west-2, us-east-1 (add the Region to the deploy setting accountRegions and deploy its stacks)')
   })
 })
