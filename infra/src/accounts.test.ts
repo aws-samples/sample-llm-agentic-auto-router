@@ -228,7 +228,7 @@ describe('API key Accounts (-c mantleApiKeys=on, ADR 0008)', () => {
     expect(endpoint(on.res, 'bedrock-mantle')?.Properties?.PolicyDocument.Statement).toContainEqual(expect.objectContaining({ Sid: 'ApiKeyAccountsInference', ...inference }))
     expect(JSON.stringify(endpoint(off.res, 'bedrock-mantle'))).not.toContain('CallWithBearerToken')
     expect(JSON.stringify(endpoint(on.res, 'bedrock-runtime'))).not.toContain('CallWithBearerToken')
-    // The existing statements are unchanged: the flag only adds one.
+    // The existing statements are unchanged: the flag only adds two (ApiKeyAccounts and ApiKeyAccountsInference).
     const without = (st: any[]) => st.filter((x) => x.Sid !== 'ApiKeyAccounts' && x.Sid !== 'ApiKeyAccountsInference')
     expect(without(endpoint(on.res, 'bedrock-mantle')?.Properties?.PolicyDocument.Statement)).toEqual(endpoint(off.res, 'bedrock-mantle')?.Properties?.PolicyDocument.Statement)
   })

@@ -93,9 +93,9 @@ export interface Settings {
   accounts: { boundary: AccountBoundary; regionCidrs: Record<string, string> }
   /**
    * -c mantleApiKeys=on|off (default off; ADR 0008): API key Accounts. on: both kinds of bedrock-mantle endpoint (the
-   * deploy Region's, and each <prefix>-mantle-<region> stack's) also admit bearer-token calls
-   * (bedrock-mantle:CallWithBearerToken, CreateInference) from any principal of an account (or Organization) in the
-   * Account boundary; the router reads keys from Secrets Manager `<prefix>/accounts/*` through the secretsmanager
+   * deploy Region's, and each <prefix>-mantle-<region> stack's) also admit bearer-token calls only, from any principal
+   * of an account (or Organization) in the Account boundary: bedrock-mantle:CallWithBearerToken, and CreateInference
+   * only when bedrock-mantle:BearerTokenType is present; the router reads keys from Secrets Manager `<prefix>/accounts/*` through the secretsmanager
    * endpoint; the console may write (never read) them and call sts:GetAccessKeyInfo. Needs accountIds or accountOrgIds,
    * and a Mantle endpoint (mantle=on or accountRegions).
    */

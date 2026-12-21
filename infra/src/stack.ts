@@ -1056,15 +1056,16 @@ export function assumeAccountRoleStatements(b: AccountBoundary): StatementProps[
  */
 export function apiKeyEndpointStatements(b: AccountBoundary): StatementProps[] {
   const out: StatementProps[] = []
+  const [bearerAction, inferenceAction] = API_KEY_ACTIONS
   const add = (sid: string, key: 'aws:PrincipalAccount' | 'aws:PrincipalOrgID', values: string[]) => out.push(
-    { sid, principals: [new iam.StarPrincipal()], actions: [API_KEY_ACTIONS[0]], resources: ['*'], conditions: { StringEquals: { [key]: [...values] } } },
-    { sid: `${sid}Inference`, principals: [new iam.StarPrincipal()], actions: [API_KEY_ACTIONS[1]], resources: ['*'],
+    { sid, principals: [new iam.StarPrincipal()], actions: [bearerAction], resources: ['*'], conditions: { StringEquals: { [key]: [...values] } } },
+    { sid: `${sid}Inference`, principals: [new iam.StarPrincipal()], actions: [inferenceAction], resources: ['*'],
       conditions: { StringEquals: { [key]: [...values] }, Null: { [BEARER_TOKEN_TYPE]: 'false' } } })
   if (b.accountIds.length) add('ApiKeyAccounts', 'aws:PrincipalAccount', b.accountIds)
   if (b.orgIds.length) add('ApiKeyAccountsOrg', 'aws:PrincipalOrgID', b.orgIds)
   return out
 }
-/** Set by Mantle on a request authenticated with a Bedrock API key (SHORT_TERM or LONG_TERM); absent on SigV4. */
+/** Set by Mantle on a request authenticated with a Bedrock API key (SHORT_TERM or LONG_TERM); expected absent on SigV4. */
 export const BEARER_TOKEN_TYPE = 'bedrock-mantle:BearerTokenType'
 /** What a bearer-token Mantle call needs (ADR 0008): the bearer action and the inference action. */
 export const API_KEY_ACTIONS = ['bedrock-mantle:CallWithBearerToken', 'bedrock-mantle:CreateInference'] as const
