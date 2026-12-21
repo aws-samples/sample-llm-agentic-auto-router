@@ -5,7 +5,7 @@
 // config/redeliver repeats it. With nat-dns (ADR 0003) the DNS Firewall provider list is synced to the document
 // before config/active.json is written: before the transaction on activation (a failure activates nothing), and in
 // every delivery of a version not synced yet (a failure leaves it undelivered).
-import { maskExternalIds, unmaskExternalIds, type ActivateResponse, type ConfigState, type ConfigVersionMeta, type Page, type RouterConfigState, type SwapEffect, type ValidateResponse } from '@auto-router/console-contract'
+import { externalIdChanges, maskExternalIds, unmaskExternalIds, type ActivateResponse, type ConfigState, type ConfigVersionMeta, type Page, type RouterConfigState, type SwapEffect, type ValidateResponse } from '@auto-router/console-contract'
 import { policySwapEffects, validatePolicy } from '@auto-router/core/policy'
 import { hasAssessorAdapter } from '@auto-router/router'
 import { changedSections, validateConfigDocument, versionNumber, versionString, type DocResult } from '../config-doc.ts'
@@ -25,9 +25,13 @@ const ACTIVE_KEY = 'config/active.json'
 export const versionKey = (n: number) => `config/versions/${n}.json`
 // ExternalIds are write-only (PR #11 review N3): masked in every answer, restored from the stored document on save.
 const view = (v: StoredVersion): ConfigVersionMeta & { document: ConfigDocument } => ({ ...v.meta, document: maskExternalIds(v.document) })
-/** `raw` with masked ExternalIds restored from the effective document and the saved draft (then `extra`). */
+/**
+ * `raw` with masked ExternalIds restored from `extra`, then the saved draft, then the effective document. The draft
+ * comes first: the editors start from it, so a mask they send back for an ExternalId changed in the draft means the
+ * draft's value (the mock API's order too), not the one in force.
+ */
 async function unmasked(deps: Deps, raw: unknown, extra: readonly unknown[] = []): Promise<unknown> {
-  return unmaskExternalIds(raw, [...extra, (await effectiveConfig(deps)).document, (await deps.console.getDraft())?.document])
+  return unmaskExternalIds(raw, [...extra, (await deps.console.getDraft())?.document, (await effectiveConfig(deps)).document])
 }
 
 /**
@@ -291,6 +295,12 @@ const activate: Handler = async (ctx) => {
   return { status: 201, body: { ...out, warnings: r.warnings } }
 }
 
+/** The saved draft as answered: ExternalIds masked, and the Accounts whose ExternalId it changes named. */
+function draftView(draft: { document: ConfigDocument; author: string; updatedAt: string; baseVersion: string }, live: unknown): ConfigState['draft'] {
+  const changed = externalIdChanges(draft.document, live)
+  return { ...draft, document: maskExternalIds(draft.document), ...(changed.length ? { externalIdChanges: changed } : {}) } as ConfigState['draft']
+}
+
 /** The config page state (also the answer of draft save/discard and redeliver, like the mock API). */
 export async function configState(deps: Deps): Promise<ConfigState> {
   const active = await activeVersion(deps)
@@ -302,7 +312,7 @@ export async function configState(deps: Deps): Promise<ConfigState> {
       ...(eff.bakedProviders ? { bakedProviders: eff.bakedProviders } : {}) },
     // What each running task really runs: its latest state line (≤ 15 min), not a scan of past config lines.
     reported: reportedConfigs(await freshStates(deps), eff.settings, deps.now()),
-    active: view(active) as ConfigState['active'], ...(draft ? { draft: { ...draft, document: maskExternalIds(draft.document) } as ConfigState['draft'] } : {}),
+    active: view(active) as ConfigState['active'], ...(draft ? { draft: draftView(draft, eff.document ?? active.document) } : {}),
     router: await routerState(deps, active),
     delivery: pointer && pointer.n >= 1 && pointer.delivered === false ? { state: 'notDelivered', errorCode: 'delivery-failed' } : { state: 'delivered' },
     // Registry models are routable outside the IAM universe (external providers P3).

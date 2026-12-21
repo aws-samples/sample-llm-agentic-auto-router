@@ -5,13 +5,17 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { createTranslator, loadMessages, type Translate } from '../../i18n/messages.ts'
-import { renderWithMock, startMock, type Mock, type SentRequest } from '../../test/mock-page.tsx'
+import { adminRequest, renderWithMock, startMock, type Mock, type SentRequest } from '../../test/mock-page.tsx'
 import BedrockAccounts from './BedrockAccounts.tsx'
 
 let mock: Mock
+let anyMock: Mock | undefined
+let slow: Mock | undefined
+let draftMock: Mock | undefined
 beforeAll(async () => { mock = await startMock() }, 60_000)
 afterAll(() => { mock.child?.kill('SIGTERM') })
-afterEach(() => cleanup())
+// Edits go to the mock's one server-side draft: each test starts without one.
+afterEach(async () => { cleanup(); for (const m of [mock, anyMock, slow, draftMock]) if (m) expect((await adminRequest(m, 'DELETE', '/api/admin/config')).ok).toBe(true) })
 
 const T = 8000
 async function open(sent?: SentRequest[]): Promise<Translate> {
@@ -223,13 +227,12 @@ describe('Bedrock accounts page, an API key Account in force (review fixes)', ()
 })
 
 describe('Bedrock accounts page, API key Accounts in any account (MOCK_API_KEY_ACCOUNTS=any, ADR 0009)', () => {
-  let anyMock: Mock
   beforeAll(async () => { anyMock = await startMock({ MOCK_API_KEY_ACCOUNTS: 'any' }) }, 60_000)
-  afterAll(() => { anyMock.child?.kill('SIGTERM') })
+  afterAll(() => { anyMock?.child?.kill('SIGTERM'); anyMock = undefined })
   it('a key of an account outside the boundary is stored and validates; the Home account still is not', async () => {
     const sent: SentRequest[] = []
     const t = createTranslator('en', await loadMessages('en'))
-    await renderWithMock(BedrockAccounts, { mock: anyMock, sent })
+    await renderWithMock(BedrockAccounts, { mock: anyMock!, sent })
     await screen.findByTestId('accounts-boundary', {}, { timeout: T })
     expect(screen.getByTestId('accounts-key-accounts').textContent).toBe(t('accounts.boundary.keyAccounts.any'))
     fireEvent.click(screen.getByRole('button', { name: t('accounts.add') }))
@@ -256,12 +259,11 @@ describe('Bedrock accounts page, API key Accounts in any account (MOCK_API_KEY_A
 })
 
 describe('Bedrock accounts page, a slow key save (MOCK_LATENCY_MS, review N2)', () => {
-  let slow: Mock
   beforeAll(async () => { slow = await startMock({ MOCK_LATENCY_MS: '1500' }) }, 60_000)
-  afterAll(() => { slow.child?.kill('SIGTERM') })
+  afterAll(() => { slow?.child?.kill('SIGTERM'); slow = undefined })
   it('Cancel is disabled while the key is being stored, and the Account joins the draft when it is', async () => {
     const t = createTranslator('en', await loadMessages('en'))
-    await renderWithMock(BedrockAccounts, { mock: slow })
+    await renderWithMock(BedrockAccounts, { mock: slow! })
     await screen.findByTestId('accounts-boundary', {}, { timeout: T })
     fireEvent.click(screen.getByRole('button', { name: t('accounts.add') }))
     const dlg = await screen.findByRole('dialog', {}, { timeout: T })
@@ -277,6 +279,144 @@ describe('Bedrock accounts page, a slow key save (MOCK_LATENCY_MS, review N2)', 
   }, 30_000)
 })
 
+describe('Bedrock accounts page, the draft (a reload keeps unactivated Accounts)', () => {
+  beforeAll(async () => { draftMock = await startMock() }, 60_000)
+  afterAll(() => { draftMock?.child?.kill('SIGTERM'); draftMock = undefined })
+  const show = async (sent?: SentRequest[]) => {
+    await renderWithMock(BedrockAccounts, { mock: draftMock!, ...(sent ? { sent } : {}) })
+    await screen.findByTestId('accounts-boundary', {}, { timeout: T })
+  }
+  const table = () => screen.getByTestId('accounts-table').textContent ?? ''
+  async function addKeyAccount(t: Translate, code: string, secret: string) {
+    fireEvent.click(screen.getByRole('button', { name: t('accounts.add') }))
+    const dlg = await screen.findByRole('dialog', {}, { timeout: T })
+    fireEvent.change(within(dlg).getByLabelText(t('accounts.col.code')), { target: { value: code } })
+    await chooseKeyAuth(dlg)
+    fireEvent.change(keyInput(dlg), { target: { value: longKey('222222222222', secret) } })
+    await waitFor(() => expect(saveButton(dlg).disabled).toBe(false), { timeout: T })
+    fireEvent.click(saveButton(dlg))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: T })
+  }
+
+  it('an added Account is saved to the draft and survives a remount; Discard draft clears it and the banner', async () => {
+    const t = createTranslator('en', await loadMessages('en'))
+    const sent: SentRequest[] = []
+    await show(sent)
+    expect(screen.queryByTestId('accounts-unsaved')).toBeNull()
+    expect(screen.getByRole('button', { name: t('accounts.add') })).toBeTruthy()
+    await addKeyAccount(t, 'kept', 'FAKE-UI-KEPT')
+    await waitFor(() => expect(sent.some((r) => r.method === 'PUT' && r.path === '/api/admin/config')).toBe(true), { timeout: T })
+    const draft = sent.filter((r) => r.method === 'PUT' && r.path === '/api/admin/config').at(-1)?.body as { document: { accounts?: { accounts: Array<{ code: string }> } }; baseVersion: string }
+    expect(draft.document.accounts?.accounts.map((a) => a.code)).toEqual(['kept'])
+    expect(screen.getByTestId('accounts-unsaved').textContent).toContain(t('accounts.pending', { count: 1 }))
+    // The key is stored but the Account is not in force: the table says it goes live after Activate.
+    await waitFor(() => expect(screen.getByTestId('account-key-pending').textContent).toBe(t('accounts.key.pendingNote')), { timeout: T })
+    // A reload: a fresh page (new query cache) reads the draft back.
+    cleanup()
+    await show()
+    expect(table()).toContain('kept')
+    expect(screen.getByTestId('accounts-unsaved').textContent).toContain(t('accounts.pending', { count: 1 }))
+    fireEvent.click(screen.getByRole('button', { name: t('config.discardDraft') }))
+    await waitFor(() => expect(screen.queryByTestId('accounts-unsaved')).toBeNull(), { timeout: T })
+    expect(table()).not.toContain('kept')
+    cleanup()
+    await show()
+    expect(table()).not.toContain('kept')
+    expect(screen.queryByRole('button', { name: t('config.discardDraft') })).toBeNull()
+  }, 30_000)
+
+  it('a removed Account and a changed Home weight are kept too; the banner counts them and clears after Activate', async () => {
+    const t = createTranslator('en', await loadMessages('en'))
+    const sent: SentRequest[] = []
+    await show(sent)
+    await addKeyAccount(t, 'gone', 'FAKE-UI-GONE')
+    await waitFor(() => expect(screen.getByTestId('accounts-unsaved').textContent).toContain(t('accounts.pending', { count: 1 })), { timeout: T })
+    const weight = screen.getByLabelText(t('accounts.home.weightLabel')) as HTMLInputElement
+    fireEvent.change(weight, { target: { value: '50' } })
+    fireEvent.blur(weight)
+    await waitFor(() => expect(screen.getByTestId('accounts-unsaved').textContent).toContain(t('accounts.pending', { count: 2 })), { timeout: T })
+    await waitFor(() => expect((sent.filter((r) => r.method === 'PUT' && r.path === '/api/admin/config').at(-1)?.body as { document: { accounts?: { homeWeight?: number } } }).document.accounts?.homeWeight).toBe(50), { timeout: T })
+    cleanup()
+    await show(sent)
+    expect((screen.getByLabelText(t('accounts.home.weightLabel')) as HTMLInputElement).value).toBe('50')
+    expect(table()).toContain('gone')
+    // Activate: the banner clears, the draft is gone and the Account is in force (no "after Activate" note).
+    fireEvent.click(screen.getByRole('button', { name: t('config.activate') }))
+    const comment = await screen.findByRole('textbox', { name: t('config.comment') }, { timeout: T })
+    fireEvent.change(comment, { target: { value: 'add gone' } })
+    const modal = comment.closest('[role="dialog"]') as HTMLElement
+    const go = within(modal).getAllByRole('button').find((b) => b.textContent === t('config.activate') || b.textContent === t('config.effects.confirm')) as HTMLButtonElement
+    const confirm = within(modal).queryByRole('checkbox')
+    if (confirm) fireEvent.click(confirm)
+    await waitFor(() => expect(go.disabled).toBe(false), { timeout: T })
+    fireEvent.click(go)
+    await waitFor(() => expect(screen.queryByTestId('accounts-unsaved')).toBeNull(), { timeout: T })
+    await waitFor(() => expect(screen.queryByTestId('account-key-pending')).toBeNull(), { timeout: T })
+    expect(screen.queryByRole('button', { name: t('config.discardDraft') })).toBeNull()
+    // Removing it is a draft change that also survives a remount.
+    fireEvent.click(within(screen.getByTestId('accounts-table')).getByRole('button', { name: t('accounts.remove') }))
+    await waitFor(() => expect(screen.getByTestId('accounts-unsaved').textContent).toContain(t('accounts.pending', { count: 1 })), { timeout: T })
+    await waitFor(() => expect(screen.getByRole('button', { name: t('config.discardDraft') })).toBeTruthy(), { timeout: T })
+    cleanup()
+    await show()
+    expect(table()).not.toContain('gone')
+    expect(screen.getByTestId('accounts-unsaved').textContent).toContain(t('accounts.pending', { count: 1 }))
+  }, 40_000)
+
+  it('after a reload the draft still shows a Home weight back to 100 and an ExternalId change (masked alike)', async () => {
+    const t = createTranslator('en', await loadMessages('en'))
+    await show()
+    const activate = async (text: string) => {
+      fireEvent.click(screen.getByRole('button', { name: t('config.activate') }))
+      const comment = await screen.findByRole('textbox', { name: t('config.comment') }, { timeout: T })
+      fireEvent.change(comment, { target: { value: text } })
+      const modal = comment.closest('[role="dialog"]') as HTMLElement
+      const go = within(modal).getAllByRole('button').find((b) => b.textContent === t('config.activate') || b.textContent === t('config.effects.confirm')) as HTMLButtonElement
+      const confirm = within(modal).queryByRole('checkbox')
+      if (confirm) fireEvent.click(confirm)
+      await waitFor(() => expect(go.disabled).toBe(false), { timeout: T })
+      fireEvent.click(go)
+      await waitFor(() => expect(screen.queryByTestId('accounts-unsaved')).toBeNull(), { timeout: T })
+    }
+    // In force: Home weight 30 and a role Account with ExternalId ext-a.
+    const weight = () => screen.getByLabelText(t('accounts.home.weightLabel')) as HTMLInputElement
+    fireEvent.change(weight(), { target: { value: '30' } })
+    fireEvent.blur(weight())
+    fireEvent.click(screen.getByRole('button', { name: t('accounts.add') }))
+    let dlg = await screen.findByRole('dialog', {}, { timeout: T })
+    const field = (label: string) => within(dlg).getByLabelText(label) as HTMLInputElement
+    fireEvent.change(field(t('accounts.col.code')), { target: { value: 'rot' } })
+    fireEvent.change(field(t('accounts.col.account')), { target: { value: '222222222222' } })
+    fireEvent.change(field(t('accounts.form.roleArn')), { target: { value: 'arn:aws:iam::222222222222:role/llmar-bedrock-invoke' } })
+    fireEvent.change(field(t('accounts.form.externalId')), { target: { value: 'ext-a' } })
+    // us-east-1: the earlier test's Account in force holds this account in the deploy Region.
+    const { default: wrap } = await import('@cloudscape-design/components/test-utils/dom')
+    const region = wrap(within(dlg).getByTestId('account-region')).findSelect()!
+    region.openDropdown()
+    region.selectOptionByValue('us-east-1')
+    fireEvent.click(saveButton(dlg))
+    await waitFor(() => expect(table()).toContain('rot'), { timeout: T })
+    await activate('rot')
+    // The draft: weight back to 100, ExternalId ext-b.
+    fireEvent.change(weight(), { target: { value: '100' } })
+    fireEvent.blur(weight())
+    const rotRow = within(screen.getByTestId('accounts-table')).getAllByRole('row').find((r) => r.textContent?.includes('rot')) as HTMLElement
+    fireEvent.click(within(rotRow).getByRole('button', { name: t('common.edit') }))
+    dlg = await screen.findByRole('dialog', {}, { timeout: T })
+    fireEvent.change(field(t('accounts.form.externalId')), { target: { value: 'ext-b' } })
+    fireEvent.click(saveButton(dlg))
+    await waitFor(() => expect(screen.getByTestId('accounts-unsaved').textContent).toContain(t('accounts.pending', { count: 2 })), { timeout: T })
+    await waitFor(() => expect(screen.queryByRole('button', { name: t('config.saveDraft') })).toBeNull(), { timeout: T })
+    cleanup()
+    await show()
+    expect(weight().value).toBe('100')
+    expect(screen.getByTestId('accounts-unsaved').textContent).toContain(t('accounts.pending', { count: 2 }))
+    expect(screen.queryByRole('button', { name: t('config.saveDraft') })).toBeNull() // nothing unsaved: no unload warning either
+    expect((screen.getByRole('button', { name: t('config.activate') }) as HTMLButtonElement).disabled).toBe(false)
+    await activate('rotate')
+  }, 40_000)
+})
+
 /** Account auth: API key. */
 async function chooseKeyAuth(dlg: HTMLElement) {
   const { default: wrapper } = await import('@cloudscape-design/components/test-utils/dom')
@@ -286,7 +426,7 @@ async function chooseKeyAuth(dlg: HTMLElement) {
 }
 const keyInput = (dlg: HTMLElement) => within(dlg).getByTestId('account-form-key').querySelector('input') as HTMLInputElement
 const accountInput = (dlg: HTMLElement) => within(dlg).getByTestId('account-id').querySelector('input') as HTMLInputElement
-const saveButton = (dlg: HTMLElement) => within(dlg).getByRole('button', { name: 'Save' }) as HTMLButtonElement
+const saveButton = (dlg: HTMLElement) => within(dlg).getByRole('button', { name: 'Add to draft' }) as HTMLButtonElement
 /** A fake long-term key whose alias names `account` (IAM's `…-at-<account id>`). */
 const longKey = (account: string, secret: string) => `ABSK${btoa(`fake-key-user-at-${account}:${secret}`)}`
 /** A fake short-term key for `region`, valid for an hour from now; the mock reads the account from the access key id. */

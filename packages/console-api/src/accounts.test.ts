@@ -64,6 +64,19 @@ describe('accounts section', () => {
     const second = await act(edited, v1)
     expect(second.status, JSON.stringify(second.body)).toBe(201)
     expect(stored()[0].accounts.accounts[0]).toMatchObject({ weight: 70, externalId: 'ext-0001' })
+    // An ExternalId changed in the draft: a mask sent back later (the editor reloaded) means the draft's value.
+    const rotated = structuredClone(edited)
+    rotated.accounts.accounts[0].externalId = 'ext-0002'
+    const v2 = second.body.version.version as string
+    expect((await call(s.handler, ev('PUT', '/api/admin/config', { body: { document: rotated, baseVersion: v2 } }))).status).toBe(200)
+    const reloaded = (await call(s.handler, ev('GET', '/api/admin/config'))).body.draft.document
+    expect(reloaded.accounts.accounts[0].externalId).toBe(EXTERNAL_ID_MASK)
+    reloaded.accounts.accounts[0].weight = 60
+    expect((await call(s.handler, ev('PUT', '/api/admin/config', { body: { document: reloaded, baseVersion: v2 } }))).status).toBe(200)
+    expect(JSON.parse(JSON.stringify(await s.deps.console.getDraft())).document.accounts.accounts[0]).toMatchObject({ weight: 60, externalId: 'ext-0002' })
+    const third = await act(reloaded, v2)
+    expect(third.status, JSON.stringify(third.body)).toBe(201)
+    expect(stored()[0].accounts.accounts[0]).toMatchObject({ weight: 60, externalId: 'ext-0002' })
     // A mask for an Account with another role or account matches nothing: refused, never saved.
     const other = structuredClone(edited)
     other.accounts.accounts[0].roleArn = `arn:aws:iam::${B}:role/llmar-bedrock-other`

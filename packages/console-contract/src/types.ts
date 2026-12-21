@@ -988,7 +988,11 @@ export interface CatalogModelView {
 
 export interface ConfigState {
   active: ConfigVersionMeta & { document: ConfigDocument }
-  draft?: { document: ConfigDocument; author: string; updatedAt: string; baseVersion: string }
+  /**
+   * The saved draft, ExternalIds masked. `externalIdChanges`: codes of the Accounts whose ExternalId the draft changes
+   * (masked, the change cannot be seen otherwise); absent when none.
+   */
+  draft?: { document: ConfigDocument; author: string; updatedAt: string; baseVersion: string; externalIdChanges?: string[] }
   router: RouterConfigState
   /** config/active.json delivery (S3 put); notDelivered → admin.config.redeliver. */
   delivery: Delivery
