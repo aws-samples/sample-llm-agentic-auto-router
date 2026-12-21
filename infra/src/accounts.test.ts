@@ -207,7 +207,9 @@ describe('the API key user template (account side, ADR 0008)', () => {
 
 describe('API key Accounts (-c mantleApiKeys=on, ADR 0008)', () => {
   const KEYS = { ...ACCTS, mantleApiKeys: 'on', providerEgressMode: 'nat-dns', providerEgressAzs: '1', providerHosts: '*' }
-  const bearer = { Principal: '*', Action: ['bedrock-mantle:CallWithBearerToken', 'bedrock-mantle:CreateInference'], Resource: '*', Condition: { StringEquals: { 'aws:PrincipalAccount': [B, C] } } }
+  const bearer = { Principal: '*', Action: 'bedrock-mantle:CallWithBearerToken', Resource: '*', Condition: { StringEquals: { 'aws:PrincipalAccount': [B, C] } } }
+  const inference = { Principal: '*', Action: 'bedrock-mantle:CreateInference', Resource: '*',
+    Condition: { StringEquals: { 'aws:PrincipalAccount': [B, C] }, Null: { 'bedrock-mantle:BearerTokenType': 'false' } } }
   const endpoint = (res: Res, svc: string) => ofType(res, 'AWS::EC2::VPCEndpoint').find(([, x]) => JSON.stringify(x.Properties?.ServiceName).includes(svc))?.[1]
   const envOf = (res: Res) => Object.fromEntries(ofType(res, 'AWS::ECS::TaskDefinition')[0]![1].Properties!.ContainerDefinitions[0].Environment.map((x: any) => [x.Name, x.Value]))
   it('settings: off by default; on needs other accounts and a Mantle endpoint', () => {
@@ -222,15 +224,19 @@ describe('API key Accounts (-c mantleApiKeys=on, ADR 0008)', () => {
   it('synthesizes with cdk-nag', () => { expect(() => on.app.synth()).not.toThrow() })
   it('the deploy Region\'s bedrock-mantle endpoint admits bearer calls of the boundary\'s accounts only with the flag; bedrock-runtime never', () => {
     expect(endpoint(on.res, 'bedrock-mantle')?.Properties?.PolicyDocument.Statement).toContainEqual(expect.objectContaining({ Sid: 'ApiKeyAccounts', ...bearer }))
+    // Bearer calls only (review N3): CreateInference needs the bearer-token condition key.
+    expect(endpoint(on.res, 'bedrock-mantle')?.Properties?.PolicyDocument.Statement).toContainEqual(expect.objectContaining({ Sid: 'ApiKeyAccountsInference', ...inference }))
     expect(JSON.stringify(endpoint(off.res, 'bedrock-mantle'))).not.toContain('CallWithBearerToken')
     expect(JSON.stringify(endpoint(on.res, 'bedrock-runtime'))).not.toContain('CallWithBearerToken')
     // The existing statements are unchanged: the flag only adds one.
-    const without = (st: any[]) => st.filter((x) => x.Sid !== 'ApiKeyAccounts')
+    const without = (st: any[]) => st.filter((x) => x.Sid !== 'ApiKeyAccounts' && x.Sid !== 'ApiKeyAccountsInference')
     expect(without(endpoint(on.res, 'bedrock-mantle')?.Properties?.PolicyDocument.Statement)).toEqual(endpoint(off.res, 'bedrock-mantle')?.Properties?.PolicyDocument.Statement)
   })
   it('an Organization boundary: the statement conditions on aws:PrincipalOrgID', () => {
     const org = router(settings({ accountOrgIds: 'o-abcdefghij', mantle: 'on', mantleApiKeys: 'on' })).res
     expect(endpoint(org, 'bedrock-mantle')?.Properties?.PolicyDocument.Statement).toContainEqual(expect.objectContaining({ Sid: 'ApiKeyAccountsOrg', Condition: { StringEquals: { 'aws:PrincipalOrgID': ['o-abcdefghij'] } } }))
+    expect(endpoint(org, 'bedrock-mantle')?.Properties?.PolicyDocument.Statement).toContainEqual(expect.objectContaining({ Sid: 'ApiKeyAccountsOrgInference',
+      Condition: { StringEquals: { 'aws:PrincipalOrgID': ['o-abcdefghij'] }, Null: { 'bedrock-mantle:BearerTokenType': 'false' } } }))
   })
   it('the task role reads <prefix>/accounts/* only through the secretsmanager endpoint, which admits only the task role', () => {
     const pol = ofType(on.res, 'AWS::IAM::Policy').find(([id]) => id.startsWith('TaskRoleAccountKeys'))?.[1]
@@ -260,6 +266,7 @@ describe('API key Accounts (-c mantleApiKeys=on, ADR 0008)', () => {
     const mk = (id: string, apiKeys: boolean) => Template.fromStack(new MantleRegionStack(new App({ outdir: testTempDir(`infra-mantle-region-${id}`) }), id, { env: { account: ACCOUNT, region: 'us-east-1' }, prefix: 'llmar', homeRegion: REGION, region: 'us-east-1',
       cidr: '10.91.0.0/24', boundary: settings(KEYS).accounts.boundary, apiKeys, tags: {} })).toJSON().Resources as Res
     expect(endpoint(mk('keys-on', true), 'bedrock-mantle')?.Properties?.PolicyDocument.Statement).toContainEqual(expect.objectContaining({ Sid: 'ApiKeyAccounts', ...bearer }))
+    expect(endpoint(mk('keys-on', true), 'bedrock-mantle')?.Properties?.PolicyDocument.Statement).toContainEqual(expect.objectContaining({ Sid: 'ApiKeyAccountsInference', ...inference }))
     expect(JSON.stringify(endpoint(mk('keys-off', false), 'bedrock-mantle'))).not.toContain('CallWithBearerToken')
   })
 })

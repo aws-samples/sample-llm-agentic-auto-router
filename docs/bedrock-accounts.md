@@ -38,7 +38,8 @@ accounts or Organizations (`aws:ResourceAccount` / `aws:ResourceOrgID`), its per
 bedrock-runtime and bedrock-mantle endpoint policies admit only the task role and sessions of those roles
 (`aws:PrincipalAccount` / `aws:PrincipalOrgID` plus the role ARN pattern). With `-c mantleApiKeys=on` (default off;
 ADR 0008) both bedrock-mantle endpoint policies also admit bearer-token calls (`bedrock-mantle:CallWithBearerToken` and
-`CreateInference`) from any principal of an allowed account or Organization, with no role-name condition, for
+`CreateInference`, the latter only with `bedrock-mantle:BearerTokenType` present, so for bearer calls only) from any
+principal of an allowed account or Organization, with no role-name condition, for
 [API key Accounts](#5-api-key-accounts-adr-0008); the bedrock-runtime and STS endpoint policies are unchanged.
 
 ## 2. The Account owner deploys the role (account side)

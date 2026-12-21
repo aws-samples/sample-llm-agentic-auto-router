@@ -1050,15 +1050,22 @@ export function assumeAccountRoleStatements(b: AccountBoundary): StatementProps[
 /**
  * bedrock-mantle endpoint-policy statements admitting bearer-token calls of API key Accounts (ADR 0008; -c
  * mantleApiKeys=on): any principal of an allowed account (aws:PrincipalAccount) or Organization (aws:PrincipalOrgID),
- * no role-name condition, only CallWithBearerToken and CreateInference. Never the Home account by itself.
+ * no role-name condition. Bearer calls only (PR #14 review N3): CallWithBearerToken, and CreateInference only when the
+ * request carries a Bedrock API key (`bedrock-mantle:BearerTokenType` present), so a SigV4 call of such a principal is
+ * not admitted by these statements. Never the Home account by itself.
  */
 export function apiKeyEndpointStatements(b: AccountBoundary): StatementProps[] {
-  const actions = [...API_KEY_ACTIONS]
-  return [
-    ...(b.accountIds.length ? [{ sid: 'ApiKeyAccounts', principals: [new iam.StarPrincipal()], actions, resources: ['*'], conditions: { StringEquals: { 'aws:PrincipalAccount': [...b.accountIds] } } }] : []),
-    ...(b.orgIds.length ? [{ sid: 'ApiKeyAccountsOrg', principals: [new iam.StarPrincipal()], actions, resources: ['*'], conditions: { StringEquals: { 'aws:PrincipalOrgID': [...b.orgIds] } } }] : []),
-  ]
+  const out: StatementProps[] = []
+  const add = (sid: string, key: 'aws:PrincipalAccount' | 'aws:PrincipalOrgID', values: string[]) => out.push(
+    { sid, principals: [new iam.StarPrincipal()], actions: [API_KEY_ACTIONS[0]], resources: ['*'], conditions: { StringEquals: { [key]: [...values] } } },
+    { sid: `${sid}Inference`, principals: [new iam.StarPrincipal()], actions: [API_KEY_ACTIONS[1]], resources: ['*'],
+      conditions: { StringEquals: { [key]: [...values] }, Null: { [BEARER_TOKEN_TYPE]: 'false' } } })
+  if (b.accountIds.length) add('ApiKeyAccounts', 'aws:PrincipalAccount', b.accountIds)
+  if (b.orgIds.length) add('ApiKeyAccountsOrg', 'aws:PrincipalOrgID', b.orgIds)
+  return out
 }
+/** Set by Mantle on a request authenticated with a Bedrock API key (SHORT_TERM or LONG_TERM); absent on SigV4. */
+export const BEARER_TOKEN_TYPE = 'bedrock-mantle:BearerTokenType'
 /** What a bearer-token Mantle call needs (ADR 0008): the bearer action and the inference action. */
 export const API_KEY_ACTIONS = ['bedrock-mantle:CallWithBearerToken', 'bedrock-mantle:CreateInference'] as const
 
