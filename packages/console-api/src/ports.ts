@@ -314,9 +314,14 @@ export interface ProviderKeyStore {
 export interface AccountKeyStore {
   /** DescribeSecret: last change and tags; undefined when the secret is absent or scheduled for deletion. */
   status(name: string): Promise<{ updatedAt?: string; tags: Record<string, string> } | undefined>
-  /** CreateSecret with `tags`, else (restored first when scheduled for deletion) PutSecretValue and TagResource. */
-  put(name: string, value: string, tags: Readonly<Record<string, string>>): Promise<void>
+  /**
+   * CreateSecret with `tags`, else (restored first when scheduled for deletion) PutSecretValue and TagResource. The
+   * value is stored when this resolves; `tagged` false: TagResource failed (twice), so the tags may describe the old key.
+   */
+  put(name: string, value: string, tags: Readonly<Record<string, string>>): Promise<{ tagged: boolean }>
   delete(name: string, recoveryDays: number): Promise<void>
+  /** RestoreSecret when the secret is scheduled for deletion; true when it restored one. */
+  restore(name: string): Promise<boolean>
 }
 
 /** sts:GetAccessKeyInfo: the account an access key id belongs to (rejects with an Error named by the STS code). */

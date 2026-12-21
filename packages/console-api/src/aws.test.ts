@@ -454,6 +454,15 @@ describe('API key Accounts wiring and adapters (ADR 0008)', () => {
     await store.put('llmar/accounts/b', '{"v":1}', { 'llmar:key-last4': 'wxyz' })
     expect(sm.calls.map((c) => c.op)).toEqual(['DescribeSecret', 'CreateSecret', 'TagResource', 'DescribeSecret', 'DescribeSecret', 'PutSecretValue', 'TagResource'])
     expect(sm.calls.some((c) => c.op === 'GetSecretValue')).toBe(false)
+    // restore: only a secret scheduled for deletion.
+    expect(await store.restore('llmar/accounts/b')).toBe(false)
+    const del = fake((op) => (op === 'DescribeSecret' ? { DeletedDate: new Date(0) } : {}))
+    expect(await new SecretsManagerAccountKeyStore(del).restore('llmar/accounts/b')).toBe(true)
+    expect(del.calls.map((c) => c.op)).toEqual(['DescribeSecret', 'RestoreSecret'])
+    // A failed TagResource (twice) after the value is stored is reported, not thrown.
+    const noTag = fake((op) => (op === 'DescribeSecret' ? { LastChangedDate: new Date(0) } : op === 'TagResource' ? err('ThrottlingException') : {}))
+    expect(await new SecretsManagerAccountKeyStore(noTag).put('llmar/accounts/b', '{}', {})).toEqual({ tagged: false })
+    expect(noTag.calls.map((c) => c.op)).toEqual(['DescribeSecret', 'PutSecretValue', 'TagResource', 'TagResource'])
   })
   it('sts:GetAccessKeyInfo: one signed Query POST; the account, or the STS code only', async () => {
     const { stsAccessKeyAccount } = await import('./aws/sts.ts')

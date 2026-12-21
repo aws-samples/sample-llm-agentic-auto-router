@@ -123,4 +123,37 @@ describe('API key Accounts in the configuration', () => {
     expect(second.status, JSON.stringify(second.body)).toBe(201)
     expect(s.keys.values.get('llmar/accounts/bkey')?.deleted).toEqual({ recoveryDays: 7 })
   })
+  it('a roll back to a version with the API key Account restores its key from scheduled deletion', async () => {
+    const s = deployed()
+    await put(s, 'bkey', { key: LONG, accountId: B, region: 'us-east-1' })
+    const act = (document: unknown, baseVersion: string, rollbackOf?: string) => call(s.handler, ev('POST', '/api/admin/config/activate', { body: { document, comment: 'keys', baseVersion, ...(rollbackOf ? { rollbackOf } : {}) } }))
+    const v1 = (await act(docWith({ accounts: [keyAccount] }), BAKED)).body.version.version as string
+    const v2 = (await act(docWith({ accounts: [] }), v1)).body.version.version as string
+    expect(s.keys.values.get('llmar/accounts/bkey')?.deleted).toEqual({ recoveryDays: 7 })
+    const back = await act(docWith({ accounts: [keyAccount] }), v2, v1)
+    expect(back.status, JSON.stringify(back.body)).toBe(201)
+    expect(s.keys.values.get('llmar/accounts/bkey')?.deleted).toBeUndefined()
+    expect(s.console.audit.some((e) => e.action === 'account.key.set' && e.summary.includes('restored'))).toBe(true)
+  })
+  it('a removal whose delivery failed still schedules the key for deletion (the version is in force)', async () => {
+    const s = deployed()
+    await put(s, 'bkey', { key: LONG, accountId: B, region: 'us-east-1' })
+    const act = (document: unknown, baseVersion: string) => call(s.handler, ev('POST', '/api/admin/config/activate', { body: { document, comment: 'keys', baseVersion } }))
+    const v1 = (await act(docWith({ accounts: [keyAccount] }), BAKED)).body.version.version as string
+    s.objects.failPut = (k) => k === 'config/active.json'
+    const r = await act(docWith({ accounts: [] }), v1)
+    expect(r.body.error?.code).toBe('delivery-failed')
+    expect(s.keys.values.get('llmar/accounts/bkey')?.deleted).toEqual({ recoveryDays: 7 })
+  })
+  it('a key stored whose status tags could not be updated is audited as stored, with a note', async () => {
+    const s = deployed()
+    await put(s, 'bkey', { key: LONG, accountId: B, region: 'us-east-1' })
+    s.keys.failTags = true
+    const other = `ABSK${btoa('fake-key-user-at-000000000000:second-fake-secret')}`
+    const r = await put(s, 'bkey', { key: other, accountId: B, region: 'us-east-1' })
+    expect(r.status).toBe(200)
+    expect(JSON.parse(s.keys.values.get('llmar/accounts/bkey')!.value).key).toBe(other)
+    expect(s.console.audit.at(-1)).toMatchObject({ action: 'account.key.set', result: 'succeeded' })
+    expect(s.console.audit.at(-1)?.summary).toContain('status tags were not updated')
+  })
 })

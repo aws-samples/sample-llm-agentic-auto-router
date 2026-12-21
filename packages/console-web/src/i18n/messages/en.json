@@ -1633,7 +1633,7 @@
   "accounts.key.help": "Write-only: the key goes to Secrets Manager and is never shown again. A short-term key (bedrock-api-key-…) is checked against this account and Region first; a long-term key (ABSK…) is checked for its format only.",
   "accounts.key.input": "API key",
   "accounts.key.expires": "Expiry date (long-term key, optional)",
-  "accounts.key.expires.help": "The key's expiry, if it has one (YYYY-MM-DD, UTC). The router stops using it then, and alerts 7 days before. A short-term key carries its own expiry.",
+  "accounts.key.expires.help": "The key's expiry date, if it has one (UTC). The router stops using the key at 00:00 UTC on that date, so pick the day IAM shows; it alerts 7 days before. A short-term key carries its own expiry.",
   "accounts.key.save": "Save key",
   "accounts.key.remove": "Remove key",
   "accounts.key.saved": "Key of {code} saved.",

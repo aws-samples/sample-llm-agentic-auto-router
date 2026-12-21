@@ -627,10 +627,16 @@ export function createRouter(deps: RouterDeps): Router {
     // OpenAI dialects (ADR 0008): otherwise it is left out of the draw, which is no failure (no cooldown). The serving
     // set (setOf) keeps it, so an expiring key does not change any lineage's assignment key.
     const keyUsable = (a: BedrockAccount) => !isApiKeyAccount(a) || (API_KEY_DIALECTS.includes(route.dialect) && deps.accountKeys?.get(a) !== undefined)
+    /** The model's serving Accounts that can be called now (a model's only one is never cooled). */
+    const usableCands = (model: string) => setOf(model).cands.filter((x) => x.choice.account === undefined || keyUsable(x.choice.account))
     const pick = (model: string, o: { exclude?: ReadonlySet<string>; sticky?: boolean } = {}) => {
       const assigned = o.sticky !== false ? assignedFor(model) : undefined
+      // A response chain stays on its Account even when that is an API key Account without a usable key: the call then
+      // fails as the Account's (account-key), never moves to an Account that does not hold the response.
+      const locked = o.sticky !== false && chainLocked
       return chooseAccount({
-        model, entry: entryOf(catalog, model), section, deployRegion: config.region, cooldowns, random, chainLocked: o.sticky !== false && chainLocked, usable: keyUsable,
+        model, entry: entryOf(catalog, model), section, deployRegion: config.region, cooldowns, random, chainLocked: locked,
+        ...(locked && assigned !== undefined ? {} : { usable: keyUsable }),
         ...(assigned !== undefined ? { assigned } : {}), ...(o.sticky !== false && point !== undefined ? { point } : {}), ...(o.exclude ? { exclude: o.exclude } : {}),
       })
     }
@@ -765,10 +771,10 @@ export function createRouter(deps: RouterDeps): Router {
       let auth: { headers: Record<string, string> } | { signer: Signer } | undefined
       if (bedrock && c?.account && isApiKeyAccount(c.account)) {
         const k = API_KEY_DIALECTS.includes(route.dialect) && serviceOf(entryOf(catalog, model)) === 'mantle' ? deps.accountKeys?.get(c.account) : undefined
-        if (!k) return { network: 'account-key' }
+        if (!k) { delete log.accountKey; return { network: 'account-key' } }
         log.accountKey = k.fingerprint
         auth = { headers: { ...headers, authorization: `Bearer ${k.key}` } }
-      } else if (bedrock && c) auth = { signer: signerOf(model, c) }
+      } else if (bedrock && c) { delete log.accountKey; auth = { signer: signerOf(model, c) } }
       try {
         return await forward({ url, body: b, headers, ...auth,
           signal: AbortSignal.any([abort.signal, deadline.signal]), ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) })
@@ -789,7 +795,7 @@ export function createRouter(deps: RouterDeps): Router {
     type Judged = { r: Response | { network: string }; kind?: FailureKind; code?: string }
     const judge = async (r: Response | { network: string }, c: AccountChoice | undefined, model: string): Promise<Judged> => {
       if (!bedrock || c === undefined) return { r }
-      const shared = setOf(model).cands.length > 1
+      const shared = usableCands(model).length > 1
       if (!(r instanceof Response)) {
         // The Region's private path is down (private-path.ts wrote the alert): the Account is unavailable there.
         if (r.network === 'no-private-path') { if (shared) cooldowns.cool(c.code, model, 'capacity', 'no-private-path'); return { r, kind: 'capacity', code: 'no-private-path' } }
@@ -971,7 +977,7 @@ export function createRouter(deps: RouterDeps): Router {
     if (bedrock && choice && up.status === 200 && serviceOf(entryOf(catalog, served)) === 'mantle' && isOutputCutoff(r.finish, r.usage?.outputTokens, summary.maxOutputTokens)) {
       // Only with usage, a truncating finish, and output below the client's limit (review S8); never the only Account.
       log.outputCutoff = true
-      if (setOf(served).cands.length > 1) cooldowns.cool(choice.code, served, 'capacity', 'output-cutoff')
+      if (usableCands(served).length > 1) cooldowns.cool(choice.code, served, 'capacity', 'output-cutoff')
     }
     const rec = await record(engine, summary, decision, served, status, r.usage, r.responseId,
       bedrock && choice ? { ...accountOutcome(served, choice.code), ...(status >= 400 ? failureFlags(a) : {}), ...(accountFailover ? { accountFailover: true } : {}) } : undefined)

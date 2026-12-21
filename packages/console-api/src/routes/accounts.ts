@@ -119,25 +119,35 @@ async function checkedKey(ctx: Ctx, b: Record<string, unknown>): Promise<Account
 }
 
 /**
- * After an activation: schedule deletion (7-day recovery window) of the keys of API key Accounts that `next` no longer
- * has (removed, or switched to role auth). Failures are logged and audited, never fail the activation: the router
- * stops using a key whose Account is gone anyway.
+ * After an activation (whether or not it was delivered: the version is in force from now on): the keys of API key
+ * Accounts that `next` no longer has (removed, or switched to role auth) are scheduled for deletion with a 7-day
+ * recovery window; the keys of API key Accounts that `next` brings back (a roll back, or re-adding a code within the
+ * window) are restored when they are scheduled for deletion. Failures are logged and audited, never fail the
+ * activation: the router stops using a key whose Account is gone anyway, and a key can always be saved again.
  */
-export async function retireAccountKeys(ctx: Ctx, prev: AccountsSection | undefined, next: AccountsSection | undefined): Promise<void> {
+export async function syncAccountKeys(ctx: Ctx, prev: AccountsSection | undefined, next: AccountsSection | undefined): Promise<void> {
   const { deps } = ctx
-  if (!deps.accountKeys || !deps.env.accountKeyPrefix) return
-  const kept = new Set((next?.accounts ?? []).filter(isApiKeyAccount).map((a) => a.code))
-  for (const a of (prev?.accounts ?? []).filter(isApiKeyAccount)) {
-    if (kept.has(a.code)) continue
-    const target = `account:${a.code}`
+  const prefix = deps.env.accountKeyPrefix
+  if (!deps.accountKeys || !prefix) return
+  const before = new Set((prev?.accounts ?? []).filter(isApiKeyAccount).map((a) => a.code))
+  const after = new Set((next?.accounts ?? []).filter(isApiKeyAccount).map((a) => a.code))
+  const step = async (code: string, op: 'retire' | 'restore') => {
+    const target = `account:${code}`
+    const name = accountKeySecretName(prefix, code)
     try {
-      await deps.accountKeys.delete(accountKeySecretName(deps.env.accountKeyPrefix, a.code), KEY_RECOVERY_DAYS)
-      await audit(ctx, { action: 'account.key.delete', target, summary: `account ${a.code}: removed from the configuration; key scheduled for deletion (recoverable for ${KEY_RECOVERY_DAYS} days)` })
+      if (op === 'retire') {
+        await deps.accountKeys!.delete(name, KEY_RECOVERY_DAYS)
+        await audit(ctx, { action: 'account.key.delete', target, summary: `account ${code}: removed from the configuration; key scheduled for deletion (recoverable for ${KEY_RECOVERY_DAYS} days)` })
+      } else if (await deps.accountKeys!.restore(name)) {
+        await audit(ctx, { action: 'account.key.set', target, summary: `account ${code}: back in the configuration; its key was restored from scheduled deletion` })
+      }
     } catch (e) {
-      deps.log({ kind: 'console-api-account-key-failed', op: 'retire', account: a.code, error: errName(e) })
-      await audit(ctx, { action: 'account.key.delete', target, summary: `account ${a.code}: key not scheduled for deletion`, result: 'failed', errorCode: 'secrets-unavailable' }).catch(() => undefined)
+      deps.log({ kind: 'console-api-account-key-failed', op, account: code, error: errName(e) })
+      await audit(ctx, { action: op === 'retire' ? 'account.key.delete' : 'account.key.set', target, summary: `account ${code}: key not ${op === 'retire' ? 'scheduled for deletion' : 'restored'}`, result: 'failed', errorCode: 'secrets-unavailable' }).catch(() => undefined)
     }
   }
+  for (const code of before) if (!after.has(code)) await step(code, 'retire')
+  for (const code of after) if (!before.has(code)) await step(code, 'restore')
 }
 
 export const accountHandlers = {
@@ -168,13 +178,16 @@ export const accountHandlers = {
       [KEY_TAGS.expires]: doc.expiresAt ?? 'none', [KEY_TAGS.accountId]: doc.accountId, [KEY_TAGS.region]: doc.region,
     }
     const target = `account:${code}`
+    let tagged: boolean
     try {
-      await secrets(ctx, 'put', code, () => store.put(accountKeySecretName(prefix, code), JSON.stringify(doc), tags))
+      ({ tagged } = await secrets(ctx, 'put', code, () => store.put(accountKeySecretName(prefix, code), JSON.stringify(doc), tags)))
     } catch (e) {
       await audit(ctx, { action: 'account.key.set', target, summary: `account ${code}: ${doc.kind} key ${fp} not stored`, result: 'failed', errorCode: 'secrets-unavailable' })
       throw e
     }
-    await audit(ctx, { action: 'account.key.set', target, summary: `account ${code}: ${doc.kind} key ${fp} stored${doc.expiresAt ? `, expires ${doc.expiresAt}` : ''}` })
+    // Stored, but the tags (what GET shows) may still describe the previous key: said so, never reported as not stored.
+    if (!tagged) ctx.deps.log({ kind: 'console-api-account-key-failed', op: 'tag', account: code, error: 'tag-failed' })
+    await audit(ctx, { action: 'account.key.set', target, summary: `account ${code}: ${doc.kind} key ${fp} stored${doc.expiresAt ? `, expires ${doc.expiresAt}` : ''}${tagged ? '' : ' (its status tags were not updated: save it again to refresh them)'}` })
     ctx.deps.log({ kind: 'console-api-account-key-set', account: code, keyKind: doc.kind, keyFingerprint: fp })
     const body: AccountKeyStatus = { set: true, updatedAt: doc.savedAt, last4: tags[KEY_TAGS.last4], kind: doc.kind, ...(doc.expiresAt ? { expiresAt: doc.expiresAt } : {}), accountId: doc.accountId, region: doc.region }
     return { body }

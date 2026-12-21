@@ -184,9 +184,20 @@ export class MemoryAccountKeys implements AccountKeyStore {
     const v = this.values.get(name)
     return v && !v.deleted ? { updatedAt: v.updatedAt, tags: { ...v.tags } } : undefined
   }
+  /** Makes the next puts' TagResource fail (the value is still stored). */
+  failTags = false
   async put(name: string, value: string, tags: Readonly<Record<string, string>>) {
     this.check('put', name)
-    this.values.set(name, { value, updatedAt: new Date(this.now()).toISOString(), tags: { ...(this.values.get(name)?.tags ?? {}), ...tags } })
+    const cur = this.values.get(name)
+    this.values.set(name, { value, updatedAt: new Date(this.now()).toISOString(), tags: this.failTags && cur ? cur.tags : { ...(cur?.tags ?? {}), ...tags } })
+    return { tagged: !(this.failTags && cur) }
+  }
+  async restore(name: string) {
+    this.check('restore', name)
+    const cur = this.values.get(name)
+    if (!cur?.deleted) return false
+    delete cur.deleted
+    return true
   }
   async delete(name: string, recoveryDays: number) {
     this.check('delete', name)

@@ -78,12 +78,23 @@ export class SecretsManagerAccountKeyStore implements AccountKeyStore {
     return { ...(at ? { updatedAt: new Date(at).toISOString() } : {}), tags }
   }
 
-  async put(name: string, value: string, tags: Readonly<Record<string, string>>): Promise<void> {
+  async put(name: string, value: string, tags: Readonly<Record<string, string>>): Promise<{ tagged: boolean }> {
     await this.base.put(name, value, tags)
     // An existing secret (or one created concurrently) gets the new key's tags too: the same tag keys every time, so
-    // none goes stale.
-    await this.sm.send(new TagResourceCommand({ SecretId: name, Tags: Object.entries(tags).map(([Key, Value]) => ({ Key, Value })) }))
+    // none goes stale. The value is stored already: a tag failure is reported, not thrown (one retry).
+    const tag = () => this.sm.send(new TagResourceCommand({ SecretId: name, Tags: Object.entries(tags).map(([Key, Value]) => ({ Key, Value })) }))
+    try { await tag() } catch {
+      try { await tag() } catch { return { tagged: false } }
+    }
+    return { tagged: true }
   }
 
   delete(name: string, recoveryDays: number): Promise<void> { return this.base.delete(name, recoveryDays) }
+
+  async restore(name: string): Promise<boolean> {
+    const d = await this.describe(name)
+    if (!d?.DeletedDate) return false
+    await this.sm.send(new RestoreSecretCommand({ SecretId: name }))
+    return true
+  }
 }

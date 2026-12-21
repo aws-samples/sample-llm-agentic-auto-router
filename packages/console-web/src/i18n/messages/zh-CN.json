@@ -1633,7 +1633,7 @@
   "accounts.key.help": "只写：key 存入 Secrets Manager，之后不再显示。短期 key（bedrock-api-key-…）会先按这里的账户和 Region 校验；长期 key（ABSK…）只校验格式。",
   "accounts.key.input": "API key",
   "accounts.key.expires": "到期日（长期 key，可选）",
-  "accounts.key.expires.help": "key 的到期日（如果有，YYYY-MM-DD，UTC）。到期后 router 不再使用，提前 7 天告警。短期 key 自带到期时间。",
+  "accounts.key.expires.help": "key 的到期日（如果有，UTC）。router 在该日 00:00 UTC 起停止使用这个 key，请选 IAM 显示的那一天；提前 7 天告警。短期 key 自带到期时间。",
   "accounts.key.save": "保存 key",
   "accounts.key.remove": "移除 key",
   "accounts.key.saved": "已保存 {code} 的 key。",

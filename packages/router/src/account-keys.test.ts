@@ -150,7 +150,7 @@ describe('the bearer path (fake Mantle)', () => {
     cleanups.push(runtime.close, east.close, router.close)
     const applied = rt!.applyDocument({ schemaVersion: 1, version: '2-20261221T000000Z', policy: policy(), access: { groups: {} }, accounts: o.accounts })
     await accountKeys.use(rt!.current().document.accounts?.accounts ?? [])
-    return { east, router, applied, keyLines }
+    return { east, router, applied, keyLines, keys: accountKeys }
   }
   const chat = (url: string, session: string) => fetch(`${url}/v1/chat/completions`, { method: 'POST',
     headers: { 'content-type': 'application/json', ...hopHeaders(), 'x-session-id': session }, body: JSON.stringify({ model: ASTRA3, messages: [{ role: 'user', content: 'hi' }] }) })
@@ -190,10 +190,38 @@ describe('the bearer path (fake Mantle)', () => {
     const [log] = await waitForRequests(router, 1)
     expect(east.requests.map(who)).toEqual(['bearer-long', 'crole'])
     expect(log).toMatchObject({ account: 'crole', accountRetries: [{ from: 'bkey', to: 'crole', status: 401 }] })
+    expect(log.accountKey).toBeUndefined() // the key did not serve the call
     expect(router.logs.find((l) => l.kind === 'account-access')).toMatchObject({ account: 'bkey', model: ASTRA3, cooldownMs: 600_000 })
     // Cooling: the next lineage goes straight to the role Account.
     expect((await chat(router.url, 'k-6')).status).toBe(200)
     expect(east.requests.map(who)).toEqual(['bearer-long', 'crole', 'crole'])
+  })
+  it('a keyless API key Account does not count as another serving Account: the only usable one is never cooled', async () => {
+    const throttled = (): Reply => ({ status: 429, chunks: ['{"error":{"type":"rate_limit_exceeded","code":"rate_limit_exceeded","message":"tpm"}}'] })
+    const { east, router } = await setup({ accounts: { homeWeight: 0, accounts: [keyAcct(), roleC] }, secrets: {}, mantleReply: () => throttled() })
+    expect((await chat(router.url, 'k-8')).status).toBe(429)
+    expect((await chat(router.url, 'k-9')).status).toBe(429)
+    await waitForRequests(router, 2)
+    expect(east.requests.map(who)).toEqual(['crole', 'crole'])
+    expect(router.logs.filter((l) => 'status' in l).map((l) => l.accountCooling)).toEqual([undefined, undefined])
+  })
+  it('a Responses chain on an API key Account whose key is gone fails as that Account\'s, never moves (it holds the response)', async () => {
+    const secrets: Record<string, string> = { 'llmar/accounts/bkey': secret() }
+    const { east, router, keys } = await setup({ accounts: { homeWeight: 0, accounts: [keyAcct(), roleC] }, secrets })
+    const first = await resp(router.url, 'k-10')
+    expect(first.status).toBe(200)
+    const id = ((await first.json()) as { id: string }).id
+    await waitForRequests(router, 1)
+    expect(east.requests.map(who)).toEqual(['bearer-long'])
+    delete secrets['llmar/accounts/bkey']
+    await keys.use([]) // the key is dropped (as after a removal)
+    await keys.use([keyAcct(), roleC])
+    const r = await fetch(`${router.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json', ...hopHeaders(), 'x-session-id': 'k-10' },
+      body: JSON.stringify({ model: ASTRA3, input: 'more', previous_response_id: id }) })
+    expect(r.status).toBe(502)
+    const [, log] = await waitForRequests(router, 2)
+    expect(log).toMatchObject({ account: 'bkey', accountError: 'account-key' })
+    expect(east.requests.map(who)).toEqual(['bearer-long'])
   })
   it('the same 401 from a role Account classifies as before: relayed, nothing cooled', async () => {
     const { east, router } = await setup({ accounts: { homeWeight: 0, accounts: [roleC, { ...roleC, code: 'brole', accountId: B, roleArn: `arn:aws:iam::${B}:role/llmar-bedrock-invoke` }] }, secrets: {},
