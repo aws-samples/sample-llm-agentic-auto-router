@@ -17,7 +17,7 @@ import {
   CustomResource, custom_resources as cr, triggers,
 } from 'aws-cdk-lib'
 import { boundaryBedrockStatements, DEPLOY_INPUTS_KEY, DYN_POLICY_SLOTS, dynPolicyArn, GRANT_DRAINING_KEY, UNCONFIRM_DELAY_MS } from '@auto-router/catalog-service'
-import { allowsOtherAccounts, catalogKeys, managedSecretName, providerKeys, type AccountBoundary } from '@auto-router/pricing'
+import { accountKeySecretName, allowsOtherAccounts, catalogKeys, managedSecretName, providerKeys, type AccountBoundary } from '@auto-router/pricing'
 import type { Construct } from 'constructs'
 import { BAKED_KEY, bakedArtifact, bakedVersionKey, type BakedArtifact } from './baked.ts'
 import { routerParamName, type RouterParam } from './console-stack.ts'
@@ -310,7 +310,10 @@ export class RouterStack extends Stack {
     // `<prefix>/providers/*`. Read only through this VPC's secretsmanager endpoint.
     const providerSecretResources = [...models.providerSecretArns,
       ...(cfg.providerEgressMode ? [`arn:${Aws.PARTITION}:secretsmanager:${cfg.region}:${Aws.ACCOUNT_ID}:secret:${managedSecretName(cfg.prefix, 'x').replace(/x$/, '*')}`] : [])]
-    const secretsVpce = providerSecretResources.length
+    // API key Accounts' keys (ADR 0008, -c mantleApiKeys=on): `<prefix>/accounts/*`, the console writes them, the router
+    // reads them through the same endpoint (statements of their own, so the provider ones stay as they are).
+    const accountKeyResources = cfg.mantleApiKeys ? [`arn:${Aws.PARTITION}:secretsmanager:${cfg.region}:${Aws.ACCOUNT_ID}:secret:${accountKeySecretName(cfg.prefix, 'x').replace(/x$/, '*')}`] : []
+    const secretsVpce = providerSecretResources.length || accountKeyResources.length
       ? vpc.addInterfaceEndpoint('SecretsManager', { service: ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER, subnets, securityGroups: [endpointSg], privateDnsEnabled: true, open: false })
       : undefined
 
@@ -530,8 +533,10 @@ export class RouterStack extends Stack {
     const cluster = new ecs.Cluster(this, 'Cluster', { clusterName: n('cluster'), vpc, containerInsightsV2: ecs.ContainerInsights.DISABLED })
     const routerLogs = new logs.LogGroup(this, 'RouterLogs', { logGroupName: `/${cfg.prefix}/router`, retention: logs.RetentionDays.ONE_WEEK, removalPolicy: RemovalPolicy.DESTROY })
     // Provider secrets (design 11-28 §5): exactly the registry's ARNs, read only, through this VPC's endpoint only.
-    const secretsGrant = secretsVpce ? (sid: string) => new iam.PolicyStatement({ sid, actions: ['secretsmanager:GetSecretValue'],
+    const secretsGrant = secretsVpce && providerSecretResources.length ? (sid: string) => new iam.PolicyStatement({ sid, actions: ['secretsmanager:GetSecretValue'],
       resources: providerSecretResources, conditions: { StringEquals: { 'aws:SourceVpce': secretsVpce.vpcEndpointId } } }) : undefined
+    const accountKeysGrant = secretsVpce && accountKeyResources.length ? (sid: string) => new iam.PolicyStatement({ sid, actions: ['secretsmanager:GetSecretValue'],
+      resources: accountKeyResources, conditions: { StringEquals: { 'aws:SourceVpce': secretsVpce.vpcEndpointId } } }) : undefined
     // Permissions boundary: what the router uses (Bedrock invoke on profiles, foundation models and the Responses
     // default project; read of the runtime config and identity objects; with -c stateStore=dynamodb the three item
     // actions on the state table through its endpoint) and nothing else. It caps the dynamic policies
@@ -548,6 +553,7 @@ export class RouterStack extends Stack {
         new iam.PolicyStatement({ sid: 'CatalogRead', actions: ['s3:GetObject'], resources: ROUTER_CATALOG_READS.map((k) => configBucket.arnForObjects(k)) }),
         ...(stateStore ? [stateStore.grant('StateStore')] : []),
         ...(secretsGrant ? [secretsGrant('ProviderSecrets')] : []),
+        ...(accountKeysGrant ? [accountKeysGrant('AccountKeys')] : []),
       ],
     })
     const taskRole = new iam.Role(this, 'TaskRole', {
@@ -569,6 +575,7 @@ export class RouterStack extends Stack {
     const taskAccounts = otherAccounts ? new iam.Policy(this, 'TaskRoleAccounts', { roles: [taskRole], statements: assumeAccountRoleStatements(acct).map((st) => new iam.PolicyStatement(st)) }) : undefined
     const taskStateStore = stateStore ? new iam.Policy(this, 'TaskRoleStateStore', { roles: [taskRole], statements: [stateStore.grant('StateStore')] }) : undefined
     const taskProviderSecrets = secretsGrant ? new iam.Policy(this, 'TaskRoleProviderSecrets', { roles: [taskRole], statements: [secretsGrant('ProviderSecrets')] }) : undefined
+    const taskAccountKeys = accountKeysGrant ? new iam.Policy(this, 'TaskRoleAccountKeys', { roles: [taskRole], statements: [accountKeysGrant('AccountKeys')] }) : undefined
     // ... and only through this VPC's S3 gateway endpoint.
     configBucket.addToResourcePolicy(new iam.PolicyStatement({ sid: 'RouterViaEndpointOnly', effect: iam.Effect.DENY,
       principals: [new iam.ArnPrincipal(taskRole.roleArn)], actions: ['s3:GetObject', 's3:ListBucket'],
@@ -577,8 +584,12 @@ export class RouterStack extends Stack {
     // Provider secrets: the endpoint admits only the task role, only GetSecretValue, only the registry's ARNs. The role
     // ARN is spelled out (as for the DynamoDB endpoint): the role's boundary names this endpoint, so a reference would
     // be a cycle.
-    if (secretsVpce) secretsVpce.addToPolicy(new iam.PolicyStatement({
+    if (secretsVpce && providerSecretResources.length) secretsVpce.addToPolicy(new iam.PolicyStatement({
       principals: [new iam.StarPrincipal()], actions: ['secretsmanager:GetSecretValue'], resources: providerSecretResources,
+      conditions: { ArnEquals: { 'aws:PrincipalArn': `arn:aws:iam::${Aws.ACCOUNT_ID}:role/${taskRoleName}` } },
+    }))
+    if (secretsVpce && accountKeyResources.length) secretsVpce.addToPolicy(new iam.PolicyStatement({
+      principals: [new iam.StarPrincipal()], actions: ['secretsmanager:GetSecretValue'], resources: accountKeyResources,
       conditions: { ArnEquals: { 'aws:PrincipalArn': `arn:aws:iam::${Aws.ACCOUNT_ID}:role/${taskRoleName}` } },
     }))
     // bedrock-runtime endpoint: only the router task role, only model invocation.
@@ -593,6 +604,9 @@ export class RouterStack extends Stack {
     // or Organization. The endpoints admit nothing else, whatever an Account's own policies allow.
     for (const st of accountEndpointStatements(acct, ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'])) bedrockVpce.addToPolicy(new iam.PolicyStatement(st))
     if (mantleVpce) for (const st of accountEndpointStatements(acct, [...MANTLE_ACTIONS])) mantleVpce.addToPolicy(new iam.PolicyStatement(st))
+    // ... and, with -c mantleApiKeys=on, bearer-token calls of API key Accounts (ADR 0008): any principal of an allowed
+    // account or Organization (a long-term key resolves to an IAM user, a short-term key to the role that made it).
+    if (mantleVpce && cfg.mantleApiKeys) for (const st of apiKeyEndpointStatements(acct)) mantleVpce.addToPolicy(new iam.PolicyStatement(st))
     // STS endpoint: only the task role, only AssumeRole into the boundary's roles.
     if (stsVpce) for (const st of assumeAccountRoleStatements(acct)) stsVpce.addToPolicy(new iam.PolicyStatement({ ...st, principals: [new iam.ArnPrincipal(taskRole.roleArn)] }))
     const task = new ecs.FargateTaskDefinition(this, 'Task', {
@@ -618,6 +632,8 @@ export class RouterStack extends Stack {
       // The egress boundary console providers must lie in, and the console-written secrets' prefix (ADR 0002). Absent
       // without an egress mode: the router then allows no providers other than Bedrock in a configuration document.
       ...(cfg.providerEgressMode ? { ROUTER_PROVIDER_BOUNDARY: JSON.stringify(models.boundary), ROUTER_SECRET_PREFIX: cfg.prefix } : {}),
+      // API key Accounts' keys (ADR 0008, -c mantleApiKeys=on): `<prefix>/accounts/<code>`. Absent: none allowed.
+      ...(cfg.mantleApiKeys ? { ROUTER_ACCOUNT_KEY_PREFIX: cfg.prefix } : {}),
       ROUTER_HINTS: JSON.stringify({ chatIncludeUsage: 'inject-strip' }),
       // E2E task revisions only (-c e2eFault=… / -c e2eIdleTimeoutMs=…); the router logs a startup warning.
       ...(cfg.e2e?.fault ? { ROUTER_FAULT_INJECT: cfg.e2e.fault, ROUTER_FAULT_INJECT_ALLOW: '1' } : {}),
@@ -671,6 +687,7 @@ export class RouterStack extends Stack {
     // No task starts before the route to DynamoDB, the SG rule that lets it out and the role's grant exist (the service waits for the role and its default policy only).
     if (stateStore && taskStateStore) service.node.addDependency(stateStore.endpoint, taskStateStore, routerSg)
     if (secretsVpce && taskProviderSecrets) service.node.addDependency(secretsVpce, taskProviderSecrets)
+    if (secretsVpce && taskAccountKeys) service.node.addDependency(secretsVpce, taskAccountKeys)
     // ---------------------------------------------------------------- jwks-sync (pool JWKS -> identity/jwks.json, every 5 min)
     // Outside the VPC (it reads the pool's public JWKS); writes one object. The router never fetches keys at request time.
     const jwksLogs = new logs.LogGroup(this, 'JwksSyncLogs', { logGroupName: `/aws/lambda/${n('jwks-sync')}`, retention: logs.RetentionDays.ONE_MONTH, removalPolicy: RemovalPolicy.DESTROY })
@@ -796,6 +813,8 @@ export class RouterStack extends Stack {
       providerBoundary: JSON.stringify(models.boundary), providerSecretPrefix: cfg.providerEgressMode ? cfg.prefix : 'none',
       providerDnsSyncFunction: natDns ? n('provider-dns-sync') : 'none',
       accountBoundary: JSON.stringify(acct),
+      // API key Accounts (ADR 0008, -c mantleApiKeys=on): the console's key prefix; 'none' = off.
+      accountKeyPrefix: cfg.mantleApiKeys ? cfg.prefix : 'none',
     }
     // The router subnets' route tables for the <prefix>-mantle-link-<region> stacks (only with Account Regions).
     if (acct.regions.length) new ssm.StringParameter(this, 'Param-routeTables', { parameterName: routerRouteTablesParam(cfg.prefix),
@@ -993,6 +1012,13 @@ export class RouterStack extends Stack {
       ack(boundary, keys, keysReason)
       if (taskProviderSecrets) ack(taskProviderSecrets, keys, keysReason)
     }
+    if (taskAccountKeys) {
+      // ADR 0008: the console writes API key Accounts' keys under <prefix>/accounts/; the router reads them, through its endpoint only.
+      const keys = `AwsSolutions-IAM5[Resource::arn:<AWS::Partition>:secretsmanager:${cfg.region}:<AWS::AccountId>:secret:${cfg.prefix}/accounts/*]`
+      const keysReason = 'API key Accounts\' Bedrock API keys (ADR 0008): GetSecretValue on this deployment\'s accounts prefix only, with aws:SourceVpce = the secretsmanager endpoint.'
+      ack(boundary, keys, keysReason)
+      ack(taskAccountKeys, keys, keysReason)
+    }
     ack(gatewayRole, `AwsSolutions-IAM5[Resource::arn:aws:execute-api:<AWS::Region>:<AWS::AccountId>:<RouterApi>/${STAGE}/*/*]`,
       'Invoke on every method and path of the one router API stage, nothing else.')
     ack(task, 'AwsSolutions-IAM5[Resource::*]', 'Execution role: ecr:GetAuthorizationToken has no resource-level permissions (CDK-generated).')
@@ -1020,6 +1046,21 @@ export function assumeAccountRoleStatements(b: AccountBoundary): StatementProps[
     ...(b.orgIds.length ? [{ sid: 'AssumeAccountRolesOrg', actions: ['sts:AssumeRole'], resources, conditions: { StringEquals: { 'aws:ResourceOrgID': [...b.orgIds] } } }] : []),
   ]
 }
+
+/**
+ * bedrock-mantle endpoint-policy statements admitting bearer-token calls of API key Accounts (ADR 0008; -c
+ * mantleApiKeys=on): any principal of an allowed account (aws:PrincipalAccount) or Organization (aws:PrincipalOrgID),
+ * no role-name condition, only CallWithBearerToken and CreateInference. Never the Home account by itself.
+ */
+export function apiKeyEndpointStatements(b: AccountBoundary): StatementProps[] {
+  const actions = [...API_KEY_ACTIONS]
+  return [
+    ...(b.accountIds.length ? [{ sid: 'ApiKeyAccounts', principals: [new iam.StarPrincipal()], actions, resources: ['*'], conditions: { StringEquals: { 'aws:PrincipalAccount': [...b.accountIds] } } }] : []),
+    ...(b.orgIds.length ? [{ sid: 'ApiKeyAccountsOrg', principals: [new iam.StarPrincipal()], actions, resources: ['*'], conditions: { StringEquals: { 'aws:PrincipalOrgID': [...b.orgIds] } } }] : []),
+  ]
+}
+/** What a bearer-token Mantle call needs (ADR 0008): the bearer action and the inference action. */
+export const API_KEY_ACTIONS = ['bedrock-mantle:CallWithBearerToken', 'bedrock-mantle:CreateInference'] as const
 
 /** Endpoint-policy statements admitting sessions of the boundary's roles (aws:PrincipalAccount / aws:PrincipalOrgID + role ARN prefix). */
 export function accountEndpointStatements(b: AccountBoundary, actions: string[]): StatementProps[] {

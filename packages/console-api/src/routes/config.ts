@@ -16,6 +16,7 @@ import type { Ctx, Handler } from '../app.ts'
 import { audit, iso, stringField } from './common.ts'
 import { BAKED_VERSION, effectiveConfig, freshStates, identityKeys, identityKeysMessage, reportedConfigs } from '../effective.ts'
 import { packInfo, runningPacks } from './packs.ts'
+import { syncAccountKeys } from './accounts.ts'
 import { catalogRef } from '../catalog.ts'
 import { mergeRegistry, type ProviderRegistry } from '@auto-router/pricing'
 import { boundaryOf, documentRegistry, registryModelIds, registryObject, routingCatalog } from '../providers.ts'
@@ -53,7 +54,8 @@ export async function validateDraft(deps: Deps, raw: unknown): Promise<DocResult
   const r = validateConfigDocument(raw, {
     catalog: deps.catalog, packs: running.packs.map(packInfo), universe: new Set(deps.env.modelUniverse), hasAdapter: hasAssessorAdapter,
     boundary: boundaryOf(deps), ...(baked ? { bakedRegistry: baked } : {}),
-    ...(deps.env.accounts ? { accounts: { ...deps.env.accounts, deployRegion: deps.env.region } } : {}),
+    ...(deps.env.accounts ? { accounts: { boundary: deps.env.accounts.boundary, homeAccountId: deps.env.accounts.homeAccountId, deployRegion: deps.env.region,
+      ...(deps.env.accounts.apiKeys && deps.env.accountKeyPrefix ? { apiKeys: true } : {}) } } : {}),
   })
   r.warnings.push(...running.warnings)
   return r
@@ -279,6 +281,9 @@ const activate: Handler = async (ctx) => {
     after: { version, changed: v.meta.changed, identity: (r.document.identity ?? eff.baked?.identity)?.mode, assessor: (r.document.assessor ?? eff.baked?.assessor)?.mode,
       ...(effects.length ? { effects: effects.map((e) => e.effect) } : {}) }, ...(delivered ? {} : { result: 'failed', errorCode: d.dnsSyncFailed ? 'provider-dns-sync-failed' : 'delivery-failed' }),
   })
+  // ADR 0008: the version is in force (delivered or not): the keys of API key Accounts it removed are scheduled for
+  // deletion (recoverable for 7 days), and those it brings back are restored.
+  await syncAccountKeys(ctx, prevDoc.accounts, document.accounts)
   if (!delivered) {
     throw new HttpError(502, d.dnsSyncFailed ? 'provider-dns-sync-failed' : 'delivery-failed', `version ${version} is active but was not delivered to the router${d.dnsSyncFailed ? ' (the DNS Firewall provider allow list could not be updated)' : ''}; retry with POST /api/admin/config/redeliver`)
   }

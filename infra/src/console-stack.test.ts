@@ -183,6 +183,23 @@ describe('console stack', () => {
     expect(JSON.stringify(fnEnv.PROVIDER_SECRET_PREFIX)).toContain('llmarrouterprovidersecretprefix')
   })
 
+  it('API key Accounts (ADR 0008): write-only <prefix>/accounts/* and sts:GetAccessKeyInfo, only when the router parameter is not none', () => {
+    const t = full.template.toJSON()
+    const fnEnv = Object.values(t.Resources as Record<string, any>).find((r) => r.Type === 'AWS::Lambda::Function'
+      && r.Properties?.Environment?.Variables?.ACCOUNT_KEY_PREFIX)?.Properties.Environment.Variables
+    expect(JSON.stringify(fnEnv.ACCOUNT_KEY_PREFIX)).toContain('llmarrouteraccountkeyprefix')
+    const param = Object.entries((t.Parameters ?? {}) as Record<string, { Default?: string }>).find(([, p]) => p.Default === routerParamName('llmar', 'accountKeyPrefix'))?.[0]
+    expect(t.Conditions?.AccountKeysEnabled).toEqual({ 'Fn::Not': [{ 'Fn::Equals': [{ Ref: param }, 'none'] }] })
+    const [, pol] = ofType(full.template, 'AWS::IAM::Policy').find(([id]) => id.startsWith('AccountKeys'))!
+    expect((pol as Res & { Condition?: string }).Condition).toBe('AccountKeysEnabled')
+    const st = pol.Properties?.PolicyDocument.Statement as any[]
+    expect(st.map((x) => x.Sid)).toEqual(['AccountKeys', 'KeyAccountLookup'])
+    expect([st[0].Action].flat().sort()).toEqual(['secretsmanager:CreateSecret', 'secretsmanager:DeleteSecret', 'secretsmanager:DescribeSecret', 'secretsmanager:PutSecretValue', 'secretsmanager:RestoreSecret', 'secretsmanager:TagResource'])
+    expect(JSON.stringify(st[0].Resource)).toMatch(/:secret:llmar\/accounts\/\*"/)
+    expect(st[1]).toMatchObject({ Action: 'sts:GetAccessKeyInfo', Resource: '*' })
+    expect(JSON.stringify(t)).not.toContain('secretsmanager:GetSecretValue')
+  })
+
   it('provider-dns-sync (ADR 0003): console-api gets its name from SSM and may invoke that one function, only when the router has it', () => {
     const t = full.template.toJSON()
     const fnEnv = Object.values(t.Resources as Record<string, any>).find((r) => r.Type === 'AWS::Lambda::Function'

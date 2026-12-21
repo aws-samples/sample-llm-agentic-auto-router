@@ -99,6 +99,15 @@ export const ROUTES = [
   r('admin.catalog.versions', 'GET', '/api/admin/catalog/versions', 'admin'),
   /** The Bedrock Accounts in force (the active document's accounts section) and the deployment's Account boundary (ADR 0007). */
   r('admin.accounts.get', 'GET', '/api/admin/accounts', 'admin'),
+  /**
+   * API key Accounts' keys (ADR 0008), write-only: Secrets Manager `<prefix>/accounts/<code>`. GET answers
+   * AccountKeyStatus (DescribeSecret and its tags, never the value); PUT body AccountKeyRequest (a short-term key is
+   * checked with sts:GetAccessKeyInfo first); DELETE schedules deletion with a 7-day recovery window. The Account need
+   * not be active yet (its key is set before activation).
+   */
+  r('admin.accounts.key.get', 'GET', '/api/admin/accounts/:code/key', 'admin'),
+  r('admin.accounts.key.put', 'PUT', '/api/admin/accounts/:code/key', 'admin', true),
+  r('admin.accounts.key.delete', 'DELETE', '/api/admin/accounts/:code/key', 'admin', true),
   /** The provider registry in force, the egress boundary and whether keys can be stored (ADR 0002). */
   r('admin.providers.get', 'GET', '/api/admin/providers', 'admin'),
   /**

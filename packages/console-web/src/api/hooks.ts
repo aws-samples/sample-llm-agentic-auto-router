@@ -6,7 +6,7 @@ import type {
   ConfigState, ConfigVersionMeta, CreateClientRequest, DeploymentSettings, GatewayInfo, HealthRange, HealthReport, InviteRequest, LatestResponse,
   Member, MemberAction, MemberDetail, MemberPatch, PackEntry, PacksResponse, Page, Profile, RecordDetail, RecordLookup, RecordQuery, RecordSummary, SavingsQuery,
   SavingsReport, ServiceClient, SessionDetail, SettingsPatch, SetupInfo, UsageQuery, TranslateRulesRequest, TranslateRulesResponse, UsageReport, ValidateResponse,
-  CatalogRefreshBody, CatalogRefreshResponse, CustomRulesEvidenceResponse, FamilyRulesResponse, CatalogRollbackBody, CatalogVersionsResponse, ModelAddBody, ModelEditBody, ModelMutationResponse, ModelsResponse, ProviderKeyStatus, AccountsView, ProviderRegistryView,
+  CatalogRefreshBody, CatalogRefreshResponse, CustomRulesEvidenceResponse, FamilyRulesResponse, CatalogRollbackBody, CatalogVersionsResponse, ModelAddBody, ModelEditBody, ModelMutationResponse, ModelsResponse, ProviderKeyStatus, AccountKeyRequest, AccountKeyStatus, AccountsView, ProviderRegistryView,
 } from '@auto-router/console-contract'
 import { pathOf, toQuery } from '@auto-router/console-contract'
 import { keepPreviousData, QueryClient, useMutation, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query'
@@ -99,6 +99,9 @@ export const useSettings = () => useGet<DeploymentSettings>(['settings'], '/api/
 export const useModels = (pollMs?: number | false) => useGet<ModelsResponse>(['models'], '/api/admin/models', { refetchInterval: pollMs ?? false })
 /** The Bedrock Accounts in force and the deployment's Account boundary (ADR 0007). */
 export const useAccounts = () => useGet<AccountsView>(['accounts'], '/api/admin/accounts')
+/** An API key Account's key status (ADR 0008): set, last 4, kind, dates; never the key. */
+export const useAccountKey = (code: string | undefined, enabled = true) =>
+  useGet<AccountKeyStatus>(['accounts', 'key', code], code && enabled ? pathOf('/api/admin/accounts/:code/key', { code }) : undefined, { retry: false })
 /** The provider registry in force, the egress boundary and whether keys can be stored (ADR 0002). */
 export const useProviders = () => useGet<ProviderRegistryView>(['providers'], '/api/admin/providers')
 /** Whether a provider key is stored (never the key); off while `enabled` is false (no secret prefix). */
@@ -132,9 +135,12 @@ export const useTranslateRules = () => useMut<TranslateRulesRequest, TranslateRu
 export const useValidateConfig = () => useMut<{ document: ConfigDocument }, ValidateResponse>((a, v) => a.post('/api/admin/config/validate', v), [])
 export const useSaveDraft = () => useMut<{ document: ConfigDocument; baseVersion: string }, ConfigState>((a, v) => a.put('/api/admin/config', v), [['config']])
 export const useDiscardDraft = () => useMut<void, ConfigState>((a) => a.delete('/api/admin/config'), [['config']])
-export const useActivate = () => useMut<ActivateRequest, ActivateResponse>((a, v) => a.post('/api/admin/config/activate', v), [['config'], ['audit'], ['profile'], ['setup'], ['providers']])
+export const useActivate = () => useMut<ActivateRequest, ActivateResponse>((a, v) => a.post('/api/admin/config/activate', v), [['config'], ['audit'], ['profile'], ['setup'], ['providers'], ['accounts']])
 /** Write-only: the key goes to Secrets Manager and is never sent back. */
 export const usePutProviderKey = () => useMut<{ id: string; key: string }, ProviderKeyStatus>((a, v) => a.put(pathOf('/api/admin/providers/:id/key', { id: v.id }), { key: v.key }), [['providers', 'key'], ['audit']])
+/** Write-only: the key goes to Secrets Manager (after the server's checks) and is never sent back. */
+export const usePutAccountKey = () => useMut<AccountKeyRequest & { code: string }, AccountKeyStatus>((a, { code, ...body }) => a.put(pathOf('/api/admin/accounts/:code/key', { code }), body), [['accounts', 'key'], ['audit']])
+export const useDeleteAccountKey = () => useMut<{ code: string }, AccountKeyStatus>((a, v) => a.delete(pathOf('/api/admin/accounts/:code/key', { code: v.code })), [['accounts', 'key'], ['audit']])
 export const useDeleteProviderKey = () => useMut<{ id: string }, ProviderKeyStatus>((a, v) => a.delete(pathOf('/api/admin/providers/:id/key', { id: v.id })), [['providers', 'key'], ['audit']])
 export const usePutBudgets = () => useMut<BudgetsPatch, unknown>((a, v) => a.put('/api/admin/budgets', v), [['budgets'], ['audit']])
 export const useRepublishIdentity = () => useMut<void, { identity: Delivery }>((a) => a.post('/api/admin/identity/republish'), [['members'], ['clients'], ['settings'], ['audit']])

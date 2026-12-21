@@ -63,6 +63,9 @@ export interface StoredRecord { p: PrincipalKey; detail: RecordDetail; sv?: Savi
 
 export interface Principal { key: PrincipalKey; caller: CallerRef }
 
+/** A stored API key Account key (ADR 0008): the mock's stand-in for the secret. */
+export interface MockAccountKey { value: string; kind: 'long-term' | 'short-term'; accountId: string; region: string; updatedAt: string; expiresAt?: string }
+
 export interface MockDb {
   now: number
   catalog: PriceCatalog
@@ -104,6 +107,8 @@ export interface MockDb {
   secretPrefix?: string
   /** Secrets Manager `<prefix>/providers/<id>`: held here, never returned by any route. */
   providerKeys: Map<string, { value: string; updatedAt: string }>
+  /** ADR 0008: Secrets Manager `<prefix>/accounts/<code>` of API key Accounts: held here, never returned by any route. */
+  accountKeys: Map<string, MockAccountKey>
   /** ADR 0004: every running router task reports the 'lanes' feature (a lane binding needs it). */
   laneSupport: boolean
 }
@@ -469,7 +474,7 @@ export function buildDb(now: number = Date.now(), effectiveMode: EffectiveMode =
     configDelivery: { state: 'delivered', at: iso(v2At + 2_000) }, identityDelivery: { state: 'delivered', at: iso(now - 3600_000) }, identityKeys: KEY_STATES.loaded,
     baked, bakedReadable: effectiveMode !== 'unknown', reportedMismatch: false,
     router: { status: 'active', reportedVersion: versions.at(-1)!.version, since: iso(v2At + 25_000) },
-    universe, boundary: DEMO_BOUNDARY, secretPrefix: PREFIX, providerKeys: new Map(), laneSupport: true, rulesTranslator: { model: 'global.openai.gpt-6.1-sol' }, packs, audit, settings: { retentionDays: 90, defaultBaseline: DEFAULT_BASELINE }, defaultBudget: { monthlyUsd: 200, alertAt: 0.8, hardStop: false }, gateway,
+    universe, boundary: DEMO_BOUNDARY, secretPrefix: PREFIX, providerKeys: new Map(), accountKeys: new Map(), laneSupport: true, rulesTranslator: { model: 'global.openai.gpt-6.1-sol' }, packs, audit, settings: { retentionDays: 90, defaultBaseline: DEFAULT_BASELINE }, defaultBudget: { monthlyUsd: 200, alertAt: 0.8, hardStop: false }, gateway,
   }
 }
 

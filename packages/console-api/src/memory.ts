@@ -6,7 +6,7 @@ import { HttpError } from './http.ts'
 import type { Delivery, StoredVersion } from './local-types.ts'
 import type {
   ActivePointer, AuditQuery, ClientDirectory, ConfigReport, ConsoleStore, Directory, DirectoryUser, Draft, GatewayReader, MemberSettings,
-  CustomRuleRollupItem, FunctionInvoker, MetricsReader, ObjectStore, FamilyRollupItem, ProviderKeyStore, RecordScan, RollupItem, RouterTasks, StateReport, StoredRecord, UsageStore,
+  CustomRuleRollupItem, FunctionInvoker, MetricsReader, ObjectStore, FamilyRollupItem, ProviderKeyStore, AccountKeyStore, RecordScan, RollupItem, RouterTasks, StateReport, StoredRecord, UsageStore,
 } from './ports.ts'
 
 const clone = <T>(v: T): T => structuredClone(v)
@@ -166,6 +166,47 @@ export class MemoryProviderKeys implements ProviderKeyStore {
     this.check('delete', name)
     const cur = this.values.get(name)
     if (cur && !cur.deleted) cur.deleted = { recoveryDays }
+  }
+}
+
+/** API key Accounts' keys in memory (ADR 0008): as MemoryProviderKeys, and a put re-tags (TagResource) like the adapter. */
+export class MemoryAccountKeys implements AccountKeyStore {
+  values = new Map<string, { value: string; updatedAt: string; tags: Record<string, string>; deleted?: { recoveryDays: number } }>()
+  calls: Array<{ op: string; name: string }> = []
+  fail: ((op: string) => boolean) | undefined
+  now: () => number = () => Date.now()
+  private check(op: string, name: string) {
+    this.calls.push({ op, name })
+    if (this.fail?.(op)) throw Object.assign(new Error('injected secrets failure'), { name: 'AccessDeniedException' })
+  }
+  async status(name: string) {
+    this.check('describe', name)
+    const v = this.values.get(name)
+    return v && !v.deleted ? { updatedAt: v.updatedAt, tags: { ...v.tags } } : undefined
+  }
+  /** Makes the next puts' TagResource fail (the value is still stored). */
+  failTags = false
+  async put(name: string, value: string, tags: Readonly<Record<string, string>>) {
+    this.check('put', name)
+    const cur = this.values.get(name)
+    this.values.set(name, { value, updatedAt: new Date(this.now()).toISOString(), tags: this.failTags && cur ? cur.tags : { ...(cur?.tags ?? {}), ...tags } })
+    return { tagged: !(this.failTags && cur) }
+  }
+  /** Makes a restore's re-tag fail after the restore. */
+  failRestoreTag = false
+  async restore(name: string, by: 'activation'): Promise<'restored' | 'restored-untagged' | 'none'> {
+    this.check('restore', name)
+    const cur = this.values.get(name)
+    if (!cur?.deleted || cur.tags['llmar:retired-by'] !== by) return 'none'
+    delete cur.deleted
+    if (this.failRestoreTag) return 'restored-untagged'
+    cur.tags['llmar:retired-by'] = 'none'
+    return 'restored'
+  }
+  async delete(name: string, recoveryDays: number, by: 'activation' | 'delete') {
+    this.check('delete', name)
+    const cur = this.values.get(name)
+    if (cur && (!cur.deleted || (by === 'delete' && cur.tags['llmar:retired-by'] === 'activation'))) { cur.deleted = { recoveryDays }; cur.tags['llmar:retired-by'] = by }
   }
 }
 

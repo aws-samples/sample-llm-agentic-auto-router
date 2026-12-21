@@ -34,7 +34,7 @@ describe('accounts section', () => {
     const s = deployed()
     const v = await call(s.handler, ev('GET', '/api/admin/accounts'))
     expect(v.status).toBe(200)
-    expect(v.body).toEqual({ boundary, home: { code: 'home', accountId: HOME, region: s.deps.env.region, weight: 100 }, accounts: [], source: 'none' })
+    expect(v.body).toEqual({ boundary, home: { code: 'home', accountId: HOME, region: s.deps.env.region, weight: 100 }, accounts: [], source: 'none', apiKeys: false })
     expect(BAKED).toBeTruthy()
   })
   it('ExternalIds are write-only: masked in every answer; a save with the mask keeps the stored value (N3)', async () => {

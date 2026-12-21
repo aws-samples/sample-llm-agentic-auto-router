@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { checkPolicyAgainstCatalog, validatePolicy, type Policy, type Tier } from '@auto-router/core'
 import { DEFAULT_ASSESSOR_MODEL, defaultPackName, loadBundledPacks, manifestMismatches, PRESET_CUSTOM_RULES, readManifest, selectAdapter, type BundledPack, type PackName } from '@auto-router/assessor'
 import {
-  BEDROCK_PROVIDER, findModel, loadCatalog, managedSecretName, mergeRegistry, providerOf, validateAccountBoundary, validateBoundary, validateCatalog, validateRegistry,
+  accountKeySecretName, BEDROCK_PROVIDER, findModel, loadCatalog, managedSecretName, mergeRegistry, providerOf, validateAccountBoundary, validateBoundary, validateCatalog, validateRegistry,
   type AccountBoundary, type EgressBoundary, type ModelPrice, type PriceCatalog, type ProviderRegistry,
 } from '@auto-router/pricing'
 import type { RouterAssessorConfig } from './assessor.ts'
@@ -42,7 +42,13 @@ export interface RouterConfig {
    * ROUTER_ACCOUNT_BOUNDARY (JSON AccountBoundary) and ROUTER_HOME_ACCOUNT (ADR 0007): the Account boundary and the
    * deploy account. Absent (either env missing): a configuration document may have no accounts section.
    */
-  accounts?: { boundary: AccountBoundary; homeAccountId: string }
+  accounts?: { boundary: AccountBoundary; homeAccountId: string; apiKeys?: boolean }
+  /**
+   * ROUTER_ACCOUNT_KEY_PREFIX (ADR 0008; the deploy's -c mantleApiKeys=on): API key Accounts' keys are the secrets
+   * `<prefix>/accounts/<code>`, read through the secretsmanager endpoint. Absent: no API key Accounts (and
+   * `accounts.apiKeys` is unset, so a document with one is refused).
+   */
+  accountKeyPrefix?: string
   /**
    * ROUTER_ACCOUNT_REGION_CIDRS (JSON { region: CIDR }): the VPC CIDR of each Account Region's <prefix>-mantle-<region>
    * stack. A call to another Region's bedrock-mantle goes out only while its name resolves inside that CIDR
@@ -240,6 +246,13 @@ export function loadConfig(env: NodeJS.ProcessEnv, readFile: (p: string) => stri
       if (/^\d{12}$/.test(home)) accounts = { boundary, homeAccountId: home }
     } catch (e) { issues.push(`ROUTER_ACCOUNT_BOUNDARY: ${(e as Error).message.split('\n')[0]}`) }
   }
+  // ADR 0008 (-c mantleApiKeys=on): API key Accounts' keys are `<prefix>/accounts/<code>`; absent = none allowed.
+  let accountKeyPrefix: string | undefined
+  if (env.ROUTER_ACCOUNT_KEY_PREFIX) {
+    try { accountKeySecretName(env.ROUTER_ACCOUNT_KEY_PREFIX, 'x'); accountKeyPrefix = env.ROUTER_ACCOUNT_KEY_PREFIX } catch { issues.push('ROUTER_ACCOUNT_KEY_PREFIX: a Secrets Manager name prefix (letters, digits, /_+=.@-; no trailing /) required') }
+    if (!accounts && env.ROUTER_ACCOUNT_BOUNDARY === undefined) issues.push('ROUTER_ACCOUNT_KEY_PREFIX: needs ROUTER_ACCOUNT_BOUNDARY and ROUTER_HOME_ACCOUNT')
+    if (accounts && accountKeyPrefix) accounts.apiKeys = true
+  }
   let accountRegionCidrs: Record<string, string> | undefined
   if (env.ROUTER_ACCOUNT_REGION_CIDRS !== undefined) {
     try {
@@ -391,7 +404,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, readFile: (p: string) => stri
   const shutdownGraceMs = int(env, 'ROUTER_SHUTDOWN_GRACE_MS', DEFAULT_SHUTDOWN_GRACE_MS, issues, 0)
   if (shutdownGraceMs > timeouts.streamCapMs) issues.push(`ROUTER_SHUTDOWN_GRACE_MS: at most ROUTER_STREAM_CAP_MS (${timeouts.streamCapMs})`)
   if (issues.length || !policy || !catalog) throw new ConfigError(issues)
-  return { bind, port, maxBodyBytes, region, upstream, mantleUpstream, ...(accounts ? { accounts } : {}), ...(accountRegionCidrs ? { accountRegionCidrs } : {}), stsUrl, hopAuth, hints: h, policy, catalog, catalogSource, ...(providers ? { providers } : {}),
+  return { bind, port, maxBodyBytes, region, upstream, mantleUpstream, ...(accounts ? { accounts } : {}), ...(accountKeyPrefix ? { accountKeyPrefix } : {}), ...(accountRegionCidrs ? { accountRegionCidrs } : {}), stsUrl, hopAuth, hints: h, policy, catalog, catalogSource, ...(providers ? { providers } : {}),
     providerBoundary, ...(secretPrefix !== undefined ? { secretPrefix } : {}), fault, timeouts, assessor, packs,
     ...(modelUniverse ? { modelUniverse } : {}), ...(configSource ? { configSource } : {}), ...(identity ? { identity } : {}),
     ...(stateTable !== undefined ? { stateTable } : {}), ...(assessorHoldTiers ? { assessorHoldTiers } : {}), shutdownGraceMs }

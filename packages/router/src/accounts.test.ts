@@ -70,6 +70,17 @@ describe('configuration document: accounts section', () => {
     expect(issues({ ROUTER_STS_URL: 'https://sts.evil.example' }).some((i) => i.startsWith('ROUTER_STS_URL'))).toBe(true)
     expect(loadConfig({ ...base, ROUTER_STS_URL: 'http://127.0.0.1:9' }).stsUrl?.port).toBe('9')
   })
+  it('ROUTER_ACCOUNT_KEY_PREFIX (ADR 0008) turns API key Accounts on; it needs the Account boundary', () => {
+    const base = { ROUTER_REGION: 'us-west-2', ROUTER_POLICY_JSON: JSON.stringify({ schemaVersion: 1, version: 'v', mode: 'observe',
+      pools: { 'anthropic-messages': { defaultTier: 'standard', models: [{ model: 'global.anthropic.claude-sonnet-5-5' }] } }, observeDefaults: { 'anthropic-messages': 'global.anthropic.claude-sonnet-5-5' } }) }
+    const issues = (e: Record<string, string>) => { try { loadConfig({ ...base, ...e }); return [] } catch (x) { return (x as ConfigError).issues } }
+    const on = loadConfig({ ...base, ROUTER_ACCOUNT_BOUNDARY: JSON.stringify(BOUNDARY), ROUTER_HOME_ACCOUNT: HOME, ROUTER_ACCOUNT_KEY_PREFIX: 'llmar' })
+    expect([on.accounts?.apiKeys, on.accountKeyPrefix]).toEqual([true, 'llmar'])
+    const off = loadConfig({ ...base, ROUTER_ACCOUNT_BOUNDARY: JSON.stringify(BOUNDARY), ROUTER_HOME_ACCOUNT: HOME })
+    expect([off.accounts?.apiKeys, off.accountKeyPrefix]).toEqual([undefined, undefined])
+    expect(issues({ ROUTER_ACCOUNT_KEY_PREFIX: 'llmar' }).some((i) => i.startsWith('ROUTER_ACCOUNT_KEY_PREFIX'))).toBe(true)
+    expect(issues({ ROUTER_ACCOUNT_BOUNDARY: JSON.stringify(BOUNDARY), ROUTER_HOME_ACCOUNT: HOME, ROUTER_ACCOUNT_KEY_PREFIX: 'bad/' }).some((i) => i.startsWith('ROUTER_ACCOUNT_KEY_PREFIX'))).toBe(true)
+  })
 })
 
 describe('AssumeRole (fake STS on 127.0.0.1)', () => {

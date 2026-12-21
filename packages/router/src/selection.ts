@@ -10,7 +10,7 @@
 //   an access failure for 10 min with an alert line on a change of state. A model's only serving Account is never
 //   cooled. Cooldowns are per process. The classification never changes profile rotation (profileRotateOn); it only
 //   adds a move to another Account that serves the model.
-import { accountServes, HOME_ACCOUNT_CODE, homeWeightOf, modelRegions, type AccountsSection, type ModelPrice } from '@auto-router/pricing'
+import { accountServes, HOME_ACCOUNT_CODE, homeWeightOf, modelRegions, type AccountsSection, type BedrockAccount, type ModelPrice } from '@auto-router/pricing'
 import type { AccountChoice } from './accounts.ts'
 
 export type FailureKind = 'capacity' | 'access'
@@ -19,6 +19,13 @@ const CAPACITY_TYPES = new Set(['ThrottlingException', 'ServiceQuotaExceededExce
   'rate_limit_error', 'overloaded_error', 'rate_limit_exceeded', 'TooManyRequestsException'])
 /** Account-level refusals of inference: the Account may not call the model (never a client's own mistake). */
 const DENIED_TYPES = new Set(['AccessDeniedException', 'permission_error', 'UnrecognizedClientException'])
+/**
+ * API key Accounts only (ADR 0008): a refused key (a bare 401, or these types) is the Account's access failure. Home and
+ * role Accounts never use these (their 401s classify as before: nothing). Mantle's real shape for a malformed, inactive
+ * or expired key (live, 2026-12-21): 401, no x-amzn-errortype, error.type permission_denied_error, error.code
+ * invalid_api_key.
+ */
+const KEY_DENIED_TYPES = new Set(['authentication_error', 'invalid_api_key', 'permission_denied_error'])
 /** Not found: an Account-level failure only for the model itself (no previous_response_id or other resource named). */
 const NOT_FOUND_TYPES = new Set(['ResourceNotFoundException', 'not_found_error', 'model_not_found'])
 
@@ -28,6 +35,8 @@ const headerType = (v: string | null | undefined): string | undefined => (v ? v.
 export interface ClassifyContext {
   /** The request names another resource (a previous_response_id): a not-found is about it, not about the model. */
   namesResource?: boolean
+  /** The Account authenticates with a Bedrock API key (ADR 0008): a refused key is an access failure too. */
+  apiKey?: boolean
 }
 
 /**
@@ -41,10 +50,11 @@ export function classifyFailure(status: number, errType?: string | null, bodyCod
   for (const t of [headerType(errType), bodyCode]) {
     if (t === undefined) continue
     if (CAPACITY_TYPES.has(t)) return 'capacity'
-    if (DENIED_TYPES.has(t)) return 'access'
+    if (DENIED_TYPES.has(t) || (ctx.apiKey && KEY_DENIED_TYPES.has(t))) return 'access'
     if (NOT_FOUND_TYPES.has(t)) return ctx.namesResource ? undefined : 'access'
   }
   if (status === 429 || status === 529) return 'capacity'
+  if (ctx.apiKey && status === 401) return 'access'
   return undefined
 }
 
@@ -113,15 +123,17 @@ export interface Candidate { choice: AccountChoice; weight: number }
 
 /**
  * Every Account that serves `model`, with its weight: the Home account (when the deploy Region offers the model) and
- * each enabled Account that lists it. Weight 0 included (fallback only).
+ * each enabled Account that lists it. Weight 0 included (fallback only). `usable` leaves out Accounts that cannot be
+ * called now (an API key Account without a usable key: none saved, or expired; ADR 0008); absent = every Account.
  */
-export function candidatesFor(model: string, entry: ModelPrice | undefined, section: AccountsSection | undefined, deployRegion: string): Candidate[] {
+export function candidatesFor(model: string, entry: ModelPrice | undefined, section: AccountsSection | undefined, deployRegion: string,
+  usable?: (a: BedrockAccount) => boolean): Candidate[] {
   const out: Candidate[] = []
   // A model without a catalog entry (a hard-locked lineage's model that left the catalog) is a bedrock-runtime id: the
   // Home account serves it, as before Accounts (PR #11 review S1).
   if (entry === undefined || modelRegions(entry, deployRegion).includes(deployRegion)) out.push({ choice: { code: HOME_ACCOUNT_CODE, region: deployRegion }, weight: homeWeightOf(section) })
   // An Account skips a model the catalog no longer offers it (S2: a stale model list warns, never blocks a catalog).
-  for (const a of section?.accounts ?? []) if (a.enabled && accountServes(a, model, entry, deployRegion)) out.push({ choice: { code: a.code, region: a.region, account: a }, weight: a.weight })
+  for (const a of section?.accounts ?? []) if (a.enabled && accountServes(a, model, entry, deployRegion) && (usable?.(a) ?? true)) out.push({ choice: { code: a.code, region: a.region, account: a }, weight: a.weight })
   return out
 }
 
@@ -149,6 +161,8 @@ export interface ChooseOptions {
   random: () => number
   /** Account codes already tried in this request. */
   exclude?: ReadonlySet<string>
+  /** candidatesFor's `usable`. */
+  usable?: (a: BedrockAccount) => boolean
 }
 
 export type ChooseResult = { choice: AccountChoice; how: 'kept' | 'drawn' | 'fallback' | 'cooling' }
@@ -160,7 +174,7 @@ export type ChooseResult = { choice: AccountChoice; how: 'kept' | 'drawn' | 'fal
  * Account that serves the model is cooling; the one free soonest is tried (its answer passes through).
  */
 export function chooseAccount(o: ChooseOptions): ChooseResult | undefined {
-  const all = candidatesFor(o.model, o.entry, o.section, o.deployRegion).filter((c) => !o.exclude?.has(c.choice.code))
+  const all = candidatesFor(o.model, o.entry, o.section, o.deployRegion, o.usable).filter((c) => !o.exclude?.has(c.choice.code))
   if (all.length === 0) return undefined
   const cooling = (c: Candidate) => o.cooldowns.active(c.choice.code, o.model)
   const mine = o.assigned !== undefined ? all.find((c) => c.choice.code === o.assigned) : undefined

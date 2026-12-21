@@ -181,3 +181,41 @@ describe('Mantle models of other Regions', () => {
     expect(s.regionRows).toBeUndefined()
   })
 })
+
+describe('API key Accounts (ADR 0008)', () => {
+  const bKey = { code: 'b-key', accountId: B, region: 'us-east-1', auth: 'apiKey', enabled: true, weight: 50, models: ['openai.gpt-6.3-astra'] }
+  const keyCtx = (over: Partial<AccountsContext> = {}) => ctx({ apiKeys: true, ...over })
+  it('accepts an API key Account inside the boundary, with Mantle OpenAI-dialect models and no role', () => {
+    expect(accountsIssues({ accounts: [bKey, { ...bEast, accountId: C, roleArn: `arn:aws:iam::${C}:role/llmar-bedrock-invoke`, auth: 'role' }] }, keyCtx())).toEqual([])
+  })
+  it('missing auth is role: existing documents validate as before', () => {
+    expect(accountsIssues({ accounts: [bEast] }, ctx())).toEqual([])
+    expect(accountsIssues({ accounts: [{ ...bEast, auth: 'sso' }] }, ctx()).some((i) => i.includes('.auth: role | apiKey'))).toBe(true)
+  })
+  it('refuses API key Accounts without the deploy flag, in the Home account, outside the boundary, with a role, or with other models', () => {
+    const has = (issues: string[], s: string) => expect(issues.some((i) => i.includes(s)), s).toBe(true)
+    has(accountsIssues({ accounts: [bKey] }, ctx()), 'allows no API key Accounts (-c mantleApiKeys=on)')
+    const issues = accountsIssues({ accounts: [
+      { ...bKey, code: 'k1', accountId: HOME },
+      { ...bKey, code: 'k2', accountId: '444444444444' },
+      { ...bKey, code: 'k3', accountId: C, roleArn: `arn:aws:iam::${C}:role/llmar-bedrock-invoke`, externalId: 'ext-1234' },
+      { ...bKey, code: 'k4', region: 'us-west-2', accountId: C, models: ['global.anthropic.claude-sonnet-5-5'] },
+    ] }, keyCtx())
+    has(issues, '(k1).auth: the Home AWS account cannot be an API key Account')
+    has(issues, '(k2).accountId: outside the Account boundary')
+    has(issues, '(k3): an API key Account has no roleArn and no externalId')
+    has(issues, "(k4).models: 'global.anthropic.claude-sonnet-5-5' is not a Mantle model of the OpenAI dialects only")
+    has(accountsIssues({ accounts: [bKey] }, keyCtx({ boundary: { accountIds: [], orgIds: [], rolePrefix: '', regions: ['us-east-1'] } })), 'allows no Accounts in other AWS accounts')
+  })
+  it('an Organization boundary admits any account (the endpoint policy enforces it)', () => {
+    expect(accountsIssues({ accounts: [{ ...bKey, accountId: '444444444444' }] }, keyCtx({ boundary: { accountIds: [], orgIds: ['o-abcdefghij'], rolePrefix: '', regions: ['us-east-1'] } }))).toEqual([])
+  })
+  it('accountServes skips a model an API key Account cannot call', async () => {
+    const { accountServes } = await import('./accounts.ts')
+    const c = catalog()
+    const astra = c.models.find((m) => m.modelId === 'openai.gpt-6.3-astra') as ModelPrice
+    expect(accountServes(bKey as never, 'openai.gpt-6.3-astra', astra, 'us-west-2')).toBe(true)
+    expect(accountServes(bKey as never, 'openai.gpt-6.3-astra', { ...astra, dialects: ['openai-chat', 'anthropic-messages'] }, 'us-west-2')).toBe(false)
+    expect(accountServes({ ...bKey, auth: 'role' } as never, 'openai.gpt-6.3-astra', { ...astra, dialects: ['openai-chat', 'anthropic-messages'] }, 'us-west-2')).toBe(true)
+  })
+})

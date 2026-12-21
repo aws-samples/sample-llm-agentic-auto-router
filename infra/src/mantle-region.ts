@@ -20,7 +20,7 @@ import { MANTLE_ACTIONS } from '@auto-router/catalog-service'
 import type { AccountBoundary } from '@auto-router/pricing'
 import { DNS_FIREWALL_ASSOCIATION_PRIORITY } from './egress.ts'
 import { routerRouteTablesParam, routerVpcIdParam, ROUTER_SUBNET_CIDRS, ROUTER_VPC_CIDR } from './settings.ts'
-import { accountEndpointStatements } from './stack.ts'
+import { accountEndpointStatements, apiKeyEndpointStatements } from './stack.ts'
 
 export interface MantleRegionProps extends StackProps {
   prefix: string
@@ -30,6 +30,8 @@ export interface MantleRegionProps extends StackProps {
   region: string
   cidr: string
   boundary: AccountBoundary
+  /** -c mantleApiKeys=on (ADR 0008): the endpoint also admits bearer-token calls of API key Accounts in the boundary. */
+  apiKeys?: boolean
   tags: Record<string, string>
 }
 
@@ -68,6 +70,8 @@ export class MantleRegionStack extends Stack {
       principals: [new iam.ArnPrincipal(`arn:${Aws.PARTITION}:iam::${Aws.ACCOUNT_ID}:role/${n('router-task')}`)], actions: [...MANTLE_ACTIONS], resources: ['*'],
     }))
     for (const st of accountEndpointStatements(props.boundary, [...MANTLE_ACTIONS])) endpoint.addToPolicy(new iam.PolicyStatement(st))
+    // API key Accounts (ADR 0008): any principal of an allowed account or Organization, bearer calls only.
+    if (props.apiKeys) for (const st of apiKeyEndpointStatements(props.boundary)) endpoint.addToPolicy(new iam.PolicyStatement(st))
 
     // Peering to the router VPC (same account; CloudFormation accepts it) and the routes back.
     this.peering = new ec2.CfnVPCPeeringConnection(this, 'Peering', { vpcId: vpc.vpcId, peerVpcId: router.vpcId, peerRegion: props.homeRegion,

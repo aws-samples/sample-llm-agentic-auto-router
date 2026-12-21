@@ -427,3 +427,78 @@ describe('SecretsManagerKeyStore (ADR 0002: write-only provider keys)', () => {
     for (const f of [sm, gone]) expect(f.calls.some((c) => c.op === 'GetSecretValue')).toBe(false)
   })
 })
+
+describe('API key Accounts wiring and adapters (ADR 0008)', () => {
+  const clients: AwsClients = { dynamodb: fake(() => ({})), s3: fake(() => ({})), cognito: fake(() => ({})), agentcore: fake(() => ({})), cloudwatch: fake(() => ({})), ecs: fake(() => ({})) }
+  const env = {
+    CONSOLE_TABLE: 'c', USAGE_TABLE: 'u', CONFIG_BUCKET: 'b', USER_POOL_ID: 'p', PREFIX: 'llmar', CONSOLE_SCOPE: 'llmar/console', INVOKE_SCOPE: 'llmar/invoke',
+    GATEWAY_ID: 'gw', MODEL_UNIVERSE: 'a, b', ROUTER_CLUSTER: 'cl', ROUTER_SERVICE: 'sv', CLI_CLIENT_ID: 'cli', AWS_REGION: 'ap-northeast-1',
+    ACCOUNT_BOUNDARY: JSON.stringify({ accountIds: ['222222222222'], orgIds: [], rolePrefix: 'llmar-bedrock-', regions: [] }), HOME_ACCOUNT: '111111111111',
+  }
+  it('ACCOUNT_KEY_PREFIX: none or unset = off; set, it needs the boundary and a Secrets Manager client', () => {
+    const off = depsFromEnv({ ...env, ACCOUNT_KEY_PREFIX: 'none' }, clients)
+    expect([off.env.accountKeyPrefix, off.env.accounts?.apiKeys, off.accountKeys]).toEqual([undefined, undefined, undefined])
+    const on = depsFromEnv({ ...env, ACCOUNT_KEY_PREFIX: 'llmar' }, { ...clients, secretsmanager: fake(() => ({})) })
+    expect([on.env.accountKeyPrefix, on.env.accounts?.apiKeys, typeof on.accessKeyAccount]).toEqual(['llmar', true, 'function'])
+    expect(() => depsFromEnv({ ...env, ACCOUNT_KEY_PREFIX: 'llmar' }, clients)).toThrow(/secretsmanager client/)
+    expect(() => depsFromEnv({ ...env, ACCOUNT_BOUNDARY: '', HOME_ACCOUNT: '', ACCOUNT_KEY_PREFIX: 'llmar' }, { ...clients, secretsmanager: fake(() => ({})) })).toThrow(/ACCOUNT_BOUNDARY/)
+  })
+  it('the account key store creates with tags, re-tags an existing secret, and never reads a value', async () => {
+    const { SecretsManagerAccountKeyStore } = await import('./aws/secrets.ts')
+    let exists = false
+    const sm = fake((op) => (op === 'DescribeSecret' ? (exists ? { LastChangedDate: new Date(0), Tags: [{ Key: 'llmar:key-last4', Value: 'abcd' }] } : err('ResourceNotFoundException')) : {}))
+    const store = new SecretsManagerAccountKeyStore(sm)
+    await store.put('llmar/accounts/b', '{"v":1}', { 'llmar:key-last4': 'abcd' })
+    exists = true
+    expect(await store.status('llmar/accounts/b')).toEqual({ updatedAt: '1970-01-01T00:00:00.000Z', tags: { 'llmar:key-last4': 'abcd' } })
+    await store.put('llmar/accounts/b', '{"v":1}', { 'llmar:key-last4': 'wxyz' })
+    expect(sm.calls.map((c) => c.op)).toEqual(['DescribeSecret', 'CreateSecret', 'TagResource', 'DescribeSecret', 'DescribeSecret', 'PutSecretValue', 'TagResource'])
+    expect(sm.calls.some((c) => c.op === 'GetSecretValue')).toBe(false)
+    // restore: only a secret scheduled for deletion by an activation (review N9).
+    expect(await store.restore('llmar/accounts/b', 'activation')).toBe('none')
+    const del = fake((op) => (op === 'DescribeSecret' ? { DeletedDate: new Date(0), Tags: [{ Key: 'llmar:retired-by', Value: 'activation' }] } : {}))
+    expect(await new SecretsManagerAccountKeyStore(del).restore('llmar/accounts/b', 'activation')).toBe('restored')
+    expect(del.calls.map((c) => c.op)).toEqual(['DescribeSecret', 'RestoreSecret', 'TagResource'])
+    const byDelete = fake((op) => (op === 'DescribeSecret' ? { DeletedDate: new Date(0), Tags: [{ Key: 'llmar:retired-by', Value: 'delete' }] } : {}))
+    expect(await new SecretsManagerAccountKeyStore(byDelete).restore('llmar/accounts/b', 'activation')).toBe('none')
+    expect(byDelete.calls.map((c) => c.op)).toEqual(['DescribeSecret'])
+    // A re-tag failure after a successful restore is reported as restored-untagged, never thrown.
+    const noRetag = fake((op) => (op === 'DescribeSecret' ? { DeletedDate: new Date(0), Tags: [{ Key: 'llmar:retired-by', Value: 'activation' }] } : op === 'TagResource' ? err('ThrottlingException') : {}))
+    expect(await new SecretsManagerAccountKeyStore(noRetag).restore('llmar/accounts/b', 'activation')).toBe('restored-untagged')
+    expect(noRetag.calls.map((c) => c.op)).toEqual(['DescribeSecret', 'RestoreSecret', 'TagResource'])
+    // A DELETE of a key an activation retired: restored, re-tagged delete, scheduled again (recheck nit 2).
+    let scheduled = true
+    const retired = fake((op) => {
+      if (op === 'RestoreSecret') scheduled = false
+      if (op === 'DeleteSecret') scheduled = true
+      return op === 'DescribeSecret' ? (scheduled ? { DeletedDate: new Date(0), Tags: [{ Key: 'llmar:retired-by', Value: 'activation' }] } : { LastChangedDate: new Date(0) }) : {}
+    })
+    await new SecretsManagerAccountKeyStore(retired).delete('llmar/accounts/b', 7, 'delete')
+    expect(retired.calls.map((c) => [c.op, c.op === 'TagResource' ? c.input.Tags[0].Value : c.input.RecoveryWindowInDays])).toEqual([
+      ['DescribeSecret', undefined], ['RestoreSecret', undefined], ['TagResource', 'delete'], ['DescribeSecret', undefined], ['DeleteSecret', 7]])
+    // ... and an activation retire of a scheduled secret does nothing.
+    const again = fake((op) => (op === 'DescribeSecret' ? { DeletedDate: new Date(0), Tags: [{ Key: 'llmar:retired-by', Value: 'activation' }] } : {}))
+    await new SecretsManagerAccountKeyStore(again).delete('llmar/accounts/b', 7, 'activation')
+    expect(again.calls.map((c) => c.op)).toEqual(['DescribeSecret'])
+    // delete: tagged with who retired it, before DeleteSecret.
+    const live = fake((op) => (op === 'DescribeSecret' ? { LastChangedDate: new Date(0) } : {}))
+    await new SecretsManagerAccountKeyStore(live).delete('llmar/accounts/b', 7, 'activation')
+    expect(live.calls.map((c) => [c.op, c.op === 'TagResource' ? c.input.Tags : c.input.RecoveryWindowInDays])).toEqual([
+      ['DescribeSecret', undefined], ['TagResource', [{ Key: 'llmar:retired-by', Value: 'activation' }]], ['DescribeSecret', undefined], ['DeleteSecret', 7]])
+    // A failed TagResource (twice) after the value is stored is reported, not thrown.
+    const noTag = fake((op) => (op === 'DescribeSecret' ? { LastChangedDate: new Date(0) } : op === 'TagResource' ? err('ThrottlingException') : {}))
+    expect(await new SecretsManagerAccountKeyStore(noTag).put('llmar/accounts/b', '{}', {})).toEqual({ tagged: false })
+    expect(noTag.calls.map((c) => c.op)).toEqual(['DescribeSecret', 'PutSecretValue', 'TagResource', 'TagResource'])
+  })
+  it('sts:GetAccessKeyInfo: one signed Query POST; the account, or the STS code only', async () => {
+    const { stsAccessKeyAccount } = await import('./aws/sts.ts')
+    const signer = { sign: async () => ({ authorization: 'AWS4-HMAC-SHA256 fake', host: 'sts.ap-northeast-1.amazonaws.com' }) }
+    const sent: string[] = []
+    const reply = (status: number, text: string) => (async (_u: unknown, init?: RequestInit) => { sent.push(String(init?.body)); return new Response(text, { status }) }) as typeof fetch
+    const ok = stsAccessKeyAccount({ region: 'ap-northeast-1', signer, fetchImpl: reply(200, '<GetAccessKeyInfoResponse><GetAccessKeyInfoResult><Account>222222222222</Account></GetAccessKeyInfoResult></GetAccessKeyInfoResponse>') })
+    expect(await ok('ASIAFAKEFAKEFAKEFAKE')).toBe('222222222222')
+    expect(sent[0]).toContain('Action=GetAccessKeyInfo')
+    const denied = stsAccessKeyAccount({ region: 'ap-northeast-1', signer, fetchImpl: reply(403, '<ErrorResponse><Error><Code>AccessDenied</Code><Message>User arn:aws:iam::111111111111:x</Message></Error></ErrorResponse>') })
+    await expect(denied('ASIAFAKEFAKEFAKEFAKE')).rejects.toMatchObject({ name: 'AccessDenied', message: 'sts: AccessDenied' })
+  })
+})
