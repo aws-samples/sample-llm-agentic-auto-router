@@ -31,7 +31,7 @@ export {
 export { createStreamUsageAccumulator, normalizeUsage, OPENAI_DEFAULT_WRITE_TTL, type UsageOptions } from './usage.ts'
 
 export {
-  ACCOUNT_AUTHS, ACCOUNT_CODE_PATTERN, ACCOUNT_ID_PATTERN, ACCOUNT_LIMITS, accountServes, API_KEY_DIALECTS, apiKeyServable, isApiKeyAccount, accountsIssues, accountsOf, allowsOtherAccounts, DEFAULT_ACCOUNT_WEIGHT, EXTERNAL_ID_PATTERN,
+  ACCOUNT_AUTHS, ACCOUNT_CODE_PATTERN, ACCOUNT_ID_REQUIRED, apiKeyAccountRefusal, apiKeyRegionAllowed, apiKeyRegionRefusal, ACCOUNT_ID_PATTERN, ACCOUNT_LIMITS, accountServes, API_KEY_DIALECTS, apiKeyServable, isApiKeyAccount, accountsIssues, accountsOf, allowsOtherAccounts, DEFAULT_ACCOUNT_WEIGHT, EXTERNAL_ID_PATTERN,
   HOME_ACCOUNT_CODE, homeWeightOf, modelRegions, NO_ACCOUNT_BOUNDARY, ORG_ID_PATTERN, REGION_PATTERN, roleNameOf, validateAccountBoundary,
   type AccountAuth, type AccountBoundary, type AccountsContext, type AccountsSection, type BedrockAccount,
 } from './accounts.ts'
@@ -39,6 +39,7 @@ export {
   ACCOUNT_KEY_KINDS, ACCOUNT_KEY_MAX_CHARS, accountKeySecretName, KEY_EXPIRY_ALERT_MS, LONG_TERM_KEY_PREFIX, longTermKeyAccount, parseAccountKey, parseAccountKeySecret,
   SHORT_TERM_KEY_PREFIX, SHORT_TERM_MAX_SECONDS, type AccountKeyKind, type AccountKeySecret, type ParsedAccountKey,
 } from './account-keys.ts'
+export { ACCOUNT_KEY_TEXT_REQUIRED, accountKeyTextOk } from './account-keys.ts'
 
 // Dynamic catalog building blocks (docs/tasks/11-16-dynamic-catalog). Pure: no AWS SDK, no I/O.
 export { TIER_MULTIPLIERS, usageKey } from './build.ts'

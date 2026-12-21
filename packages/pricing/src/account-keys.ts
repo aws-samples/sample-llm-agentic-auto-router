@@ -15,6 +15,10 @@ export const LONG_TERM_KEY_PREFIX = 'ABSK'
 export const SHORT_TERM_KEY_PREFIX = 'bedrock-api-key-'
 /** The longest key accepted (a short-term key with a session token is ~1.5-2.5 KB). */
 export const ACCOUNT_KEY_MAX_CHARS = 8192
+/** The save-time text check of a key, before its form is parsed; the refusal message never quotes the key. */
+export const accountKeyTextOk = (key: unknown): key is string =>
+  typeof key === 'string' && key.length > 0 && key.length <= ACCOUNT_KEY_MAX_CHARS && /^[\x21-\x7E]+$/.test(key)
+export const ACCOUNT_KEY_TEXT_REQUIRED = `key: 1-${ACCOUNT_KEY_MAX_CHARS} printable ASCII characters without spaces required`
 /** A short-term key lives at most 12 hours (AWS); a longer X-Amz-Expires is not a Bedrock key. */
 export const SHORT_TERM_MAX_SECONDS = 12 * 3600
 /** Alerts before a key expires (design): a short-term key 30 minutes before, a long-term key 7 days before. */

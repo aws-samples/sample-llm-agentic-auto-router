@@ -89,6 +89,24 @@ export function validateAccountBoundary(value: unknown): AccountBoundary {
 /** Whether the boundary admits Accounts in other AWS accounts (a role prefix and an account or Org list). */
 export const allowsOtherAccounts = (b: AccountBoundary): boolean => b.rolePrefix !== '' && (b.accountIds.length > 0 || b.orgIds.length > 0)
 
+/** The save-time refusal of a malformed account id (bad-request). */
+export const ACCOUNT_ID_REQUIRED = 'accountId: the Account\'s 12-digit AWS account id required'
+/**
+ * Save-time refusals for an API key Account (the console's key route, ADR 0008); the account's is undefined when allowed. The Home
+ * account never holds one; with an Organization boundary any other account may (the endpoint policy holds it to the
+ * Organization), else only a listed one. Unlike accountsIssues', these messages name the deploy setting to change.
+ */
+export function apiKeyAccountRefusal(b: AccountBoundary, homeAccountId: string, accountId: string): string | undefined {
+  if (accountId === homeAccountId) return 'accountId: the Home AWS account cannot be an API key Account (its Accounts are signed by the task role)'
+  if (b.orgIds.length > 0 || b.accountIds.includes(accountId)) return undefined
+  return 'accountId: outside the Account boundary (add the account to the deploy setting accountIds and redeploy; accountOrgIds admits a whole Organization)'
+}
+/** An API key Account's Region: the deploy Region or one of the boundary's. */
+export const apiKeyRegionAllowed = (b: AccountBoundary, deployRegion: string, region: unknown): region is string =>
+  typeof region === 'string' && (region === deployRegion || b.regions.includes(region))
+export const apiKeyRegionRefusal = (b: AccountBoundary, deployRegion: string): string =>
+  `region: one of ${[deployRegion, ...b.regions].join(', ')} (add the Region to the deploy setting accountRegions and deploy its stacks)`
+
 export interface AccountsContext {
   boundary: AccountBoundary
   /** The deploy account (the Home AWS account) and Region. */

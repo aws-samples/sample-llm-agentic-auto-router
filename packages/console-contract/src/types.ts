@@ -88,7 +88,7 @@ export type ErrorCode =
   // ---- console-managed providers (ADR 0002): admin.providers.key.*
   | 'provider-keys-unavailable' // 503: the deployment gives the console no provider secret prefix (PROVIDER_SECRET_PREFIX), so it cannot store keys
   | 'account-keys-unavailable' // 503: the deployment allows no API key Accounts (-c mantleApiKeys=on; ADR 0008), so it cannot store their keys
-  | 'account-outside-boundary' // 400: an API key Account's account or Region is outside the Account boundary (or is the Home AWS account)
+  | 'account-outside-boundary' // 400: an API key Account's Region or account is outside the Account boundary (the message names the deploy setting to change: accountIds / accountOrgIds, or accountRegions), or its account is the Home AWS account (the message says so)
   | 'bad-key' // 400: not a Bedrock API key (ABSK… or bedrock-api-key-…); the message never quotes it
   | 'key-region-mismatch' // 400: a short-term key made in another Region than the Account's
   | 'key-expired' // 400: a short-term key that has already expired

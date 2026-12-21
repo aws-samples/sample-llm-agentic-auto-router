@@ -7,6 +7,7 @@ import { ROUTES, pathOf, type ConfigState, type GatewayInfo, type HealthReport, 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { savingsReport } from './aggregate.ts'
 import { buildDb } from './data.ts'
+import { MOCK_ACCOUNT_BOUNDARY, MOCK_HOME_ACCOUNT } from './api.ts'
 import { MOCK_CLIENT_ID, startMock, type MockStack } from './server.ts'
 
 let stack: MockStack
@@ -799,6 +800,28 @@ describe('lanes (ADR 0004, MOCK_LANES=1): bindings, records, usage, savings, eff
       expect(tr.sealedLaneRule).toBe(true)
       expect(tr.rules[0]?.lane).toBe('hr')
       expect(tr.assessorRules[0]?.lane).toBe('hr')
+    } finally { await s.close() }
+  })
+})
+
+describe('API key Accounts (ADR 0008): the key route\'s refusals', () => {
+  it('says why an account is refused: the Home account, or outside the boundary with the deploy setting to change', async () => {
+    const s = await startMock({ apiPort: 0, idpPort: 0, appOrigins: [APP] })
+    try {
+      const put = async (accountId: string, key = `ABSK${Buffer.from('fake-user:not-a-real-secret').toString('base64')}`) => {
+        const r = await fetch(s.apiUrl + '/api/admin/accounts/bkey/key', { method: 'PUT', headers: { authorization: `Bearer ${s.mint({})}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ key, accountId, region: 'us-east-1' }) })
+        return { status: r.status, body: (await r.json()) as { error?: { code?: string; message?: string } } }
+      }
+      const home = await put(MOCK_HOME_ACCOUNT)
+      expect([home.status, home.body.error?.code]).toEqual([400, 'account-outside-boundary'])
+      expect(home.body.error?.message).toBe('accountId: the Home AWS account cannot be an API key Account (its Accounts are signed by the task role)')
+      const outside = await put('444444444444')
+      expect([outside.status, outside.body.error?.code]).toEqual([400, 'account-outside-boundary'])
+      expect(outside.body.error?.message).toBe('accountId: outside the Account boundary (add the account to the deploy setting accountIds and redeploy; accountOrgIds admits a whole Organization)')
+      expect((await put(MOCK_HOME_ACCOUNT, 'not-a-key')).body.error?.code).toBe('account-outside-boundary') // the account before the key, as the API
+      expect((await put('12345')).body.error?.code).toBe('bad-request') // a malformed id is not a boundary question
+      expect((await put(MOCK_ACCOUNT_BOUNDARY.accountIds[0] as string)).status).toBe(200)
     } finally { await s.close() }
   })
 })

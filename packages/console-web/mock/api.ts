@@ -8,7 +8,7 @@ import type {
   DeploymentInfo, Dialect, HealthRange, HealthReport, InviteRequest, LaneBinding, Member, MemberDetail, MemberPatch, PrincipalKey, Profile, RecordQuery, Role,
   SaveDraftRequest, SavingsQuery, Series, SettingsPatch, SetupInfo, StatusClass, Tier, UsageDimension, UsageQuery, ValidateRequest, TranslateRulesRequest, TranslateRulesResponse,
 } from '@auto-router/console-contract'
-import { parseAccountKey } from '@auto-router/pricing'
+import { ACCOUNT_ID_PATTERN, ACCOUNT_ID_REQUIRED, ACCOUNT_KEY_TEXT_REQUIRED, accountKeyTextOk, apiKeyAccountRefusal, apiKeyRegionAllowed, apiKeyRegionRefusal, parseAccountKey } from '@auto-router/pricing'
 import { allowed, isDay, maskExternalIds, unmaskExternalIds, matchRoute, qBool, qList, qStr } from '@auto-router/console-contract'
 import { guardedModelIds, isLaneName } from '@auto-router/core'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -767,10 +767,15 @@ export function createApi(o: ApiOptions) {
         if (id === 'admin.accounts.key.put') {
           const b = asBody<{ key?: unknown; accountId?: unknown; region?: unknown; expiresAt?: unknown }>(await readJson(req))
           const key = typeof b.key === 'string' ? b.key : ''
+          // In the API's order, with its shared checks: key text, account id format, Region, the account (Home, boundary), the key's
+          // form. Not mirrored: unknown body fields, expiresAt on a short-term key, a long-term alias naming another account.
+          if (!accountKeyTextOk(key)) throw new HttpError(400, 'bad-request', ACCOUNT_KEY_TEXT_REQUIRED)
+          if (typeof b.accountId !== 'string' || !ACCOUNT_ID_PATTERN.test(b.accountId)) throw new HttpError(400, 'bad-request', ACCOUNT_ID_REQUIRED)
+          if (!apiKeyRegionAllowed(MOCK_ACCOUNT_BOUNDARY, REGION, b.region)) throw new HttpError(400, 'account-outside-boundary', apiKeyRegionRefusal(MOCK_ACCOUNT_BOUNDARY, REGION))
+          const refusal = apiKeyAccountRefusal(MOCK_ACCOUNT_BOUNDARY, MOCK_HOME_ACCOUNT, b.accountId)
+          if (refusal) throw new HttpError(400, 'account-outside-boundary', refusal)
           const parsed = parseAccountKey(key)
           if (!parsed.ok) throw new HttpError(400, 'bad-key', `key: ${parsed.reason}`)
-          if (typeof b.accountId !== 'string' || !MOCK_ACCOUNT_BOUNDARY.accountIds.includes(b.accountId)) throw new HttpError(400, 'account-outside-boundary', 'accountId: outside the Account boundary')
-          if (typeof b.region !== 'string' || ![REGION, ...MOCK_ACCOUNT_BOUNDARY.regions].includes(b.region)) throw new HttpError(400, 'account-outside-boundary', 'region: outside the Account boundary')
           let expiresAt: string | undefined
           if (parsed.kind === 'short-term') {
             if (parsed.region !== b.region) throw new HttpError(400, 'key-region-mismatch', `key: a short-term key for ${parsed.region}`)

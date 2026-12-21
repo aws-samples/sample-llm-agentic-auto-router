@@ -85,6 +85,24 @@ describe('account key route (write-only)', () => {
     expect(s.keys.values.size).toBe(0)
     expect((await put(s, 'home', { key: LONG, accountId: B, region: 'us-east-1' })).status).toBe(400)
   })
+  it('says why an account is refused: the Home account, or outside the boundary with the deploy setting to change', async () => {
+    const s = deployed()
+    const msg = async (accountId: string) => (await put(s, 'bkey', { key: LONG, accountId, region: 'us-east-1' })).body.error?.message
+    expect(await msg(HOME)).toBe('accountId: the Home AWS account cannot be an API key Account (its Accounts are signed by the task role)')
+    const outside = await msg('444444444444')
+    expect(outside).toBe('accountId: outside the Account boundary (add the account to the deploy setting accountIds and redeploy; accountOrgIds admits a whole Organization)')
+    expect(outside).not.toContain('Home')
+    expect((await put(s, 'bkey', { key: LONG, accountId: B, region: 'eu-west-1' })).body.error?.message)
+      .toBe(`region: one of ${s.deps.env.region}, us-east-1 (add the Region to the deploy setting accountRegions and deploy its stacks)`)
+    // An Organization boundary admits any account at save time, but never the Home account.
+    const org = deployed()
+    org.deps.env.accounts = { boundary: { ...boundary, accountIds: [], orgIds: ['o-abcdefghij'] }, homeAccountId: HOME, apiKeys: true }
+    const h = await put(org, 'bkey', { key: LONG, accountId: HOME, region: 'us-east-1' })
+    expect([h.status, h.body.error?.code]).toEqual([400, 'account-outside-boundary'])
+    expect(h.body.error?.message).toContain('the Home AWS account cannot be an API key Account')
+    const other = await put(org, 'bkey', { key: `ABSK${btoa('fake-key-user-at-444444444444:not-a-real-secret')}`, accountId: '444444444444', region: 'us-east-1' })
+    expect(other.status, JSON.stringify(other.body)).toBe(200)
+  })
   it('DELETE schedules deletion with a 7-day window; without the deploy flag every key route answers 503', async () => {
     const s = deployed()
     await put(s, 'bkey', { key: LONG, accountId: B, region: 'us-east-1' })
