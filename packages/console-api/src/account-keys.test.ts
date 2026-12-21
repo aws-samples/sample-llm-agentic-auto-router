@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ModelPrice, PriceCatalog } from '@auto-router/pricing'
 import { MemoryAccountKeys } from './memory.ts'
+import { ACCOUNT_IN_FORCE } from './routes/accounts.ts'
 import { BAKED, baseDocument, call, ev, setup, type Setup } from './test-fixtures.ts'
 
 const HOME = '111111111111'
@@ -325,5 +326,43 @@ describe('the account comes from the key (ADR 0009)', () => {
     expect(region).toContainEqual(expect.objectContaining({ path: '/accounts/accounts/0/region', rule: 'account-outside-boundary', message: expect.stringContaining('add the Region to the deploy setting accountRegions') }))
     const role = await issues([{ code: 'rout', accountId: OUT, region: 'us-east-1', roleArn: `arn:aws:iam::${OUT}:role/llmar-bedrock-invoke`, externalId: 'ext-1234', enabled: true, weight: 1, models: ['openai.gpt-6-astra'] }])
     expect(role).toContainEqual(expect.objectContaining({ path: '/accounts/accounts/0/accountId', rule: 'account-outside-boundary', message: 'outside the Account boundary' }))
+  })
+  it('a key for an API key Account in force keeps its account and Region: 409 account-in-force before anything is stored (review S2)', async () => {
+    const s = deployed({ any: true, owner: B })
+    expect((await put(s, 'bkey', { key: LONG, region: 'us-east-1' })).status).toBe(200)
+    const act = await call(s.handler, ev('POST', '/api/admin/config/activate', { body: { document: docWith({ accounts: [keyAccount] }), comment: 'live', baseVersion: BAKED } }))
+    expect(act.status, JSON.stringify(act.body)).toBe(201)
+    const stored = () => s.keys.values.get('llmar/accounts/bkey')!.value
+    const before = stored()
+    // Another account (from the key's alias, no accountId in the body, as a stale page or a direct call would send it).
+    const acct = await put(s, 'bkey', { key: longAt(OUT), region: 'us-east-1' })
+    expect([acct.status, acct.body.error?.code]).toEqual([409, 'account-in-force'])
+    expect(acct.body.error?.message).toBe(ACCOUNT_IN_FORCE)
+    // Another Region (a short-term key made there, owned by the same account).
+    const region = await put(s, 'bkey', { key: short({ region: s.deps.env.region }), region: s.deps.env.region })
+    expect([region.status, region.body.error?.code]).toEqual([409, 'account-in-force'])
+    expect(stored()).toBe(before)
+    expect(s.console.audit.filter((e) => e.action === 'account.key.set' && e.summary.includes('stored'))).toHaveLength(1)
+    // Rotation inside the same account and Region still works; another code is free.
+    expect((await put(s, 'bkey', { key: short(), region: 'us-east-1' })).status).toBe(200)
+    expect((await put(s, 'other', { key: longAt(OUT), region: 'us-east-1' })).status).toBe(200)
+  })
+  it('logs never carry the key or its signature: key-info and PUT, on success and on an STS failure (review N5)', async () => {
+    const st = short()
+    const secretBits = [st.slice(16, 60), LONG.slice(4, 30), 'not-a-real-secret', 'X-Amz-Signature', 'Signature=fake']
+    for (const owner of [B, Object.assign(new Error('x'), { name: 'AccessDenied' })]) {
+      const s = deployed({ owner })
+      const lines: unknown[] = []
+      s.deps.log = (l) => { lines.push(l) }
+      await info(s, { key: st })
+      await info(s, { key: LONG })
+      await put(s, 'bkey', { key: st, region: 'us-east-1' })
+      await put(s, 'bkey', { key: LONG, region: 'us-east-1' })
+      const text = JSON.stringify(lines)
+      expect(lines.length, 'something was logged').toBeGreaterThan(0)
+      for (const bit of secretBits) expect(text, bit).not.toContain(bit)
+      if (owner instanceof Error) expect(text).toContain('get-access-key-info')
+      else expect(text).toContain('console-api-account-key-set')
+    }
   })
 })

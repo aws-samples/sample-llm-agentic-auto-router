@@ -92,7 +92,8 @@ export type ErrorCode =
   | 'bad-key' // 400: not a Bedrock API key (ABSK… or bedrock-api-key-…); the message never quotes it
   | 'key-region-mismatch' // 400: a short-term key made in another Region than the Account's
   | 'key-expired' // 400: a short-term key that has already expired
-  | 'key-account-mismatch' // 400: a short-term key whose access key (sts:GetAccessKeyInfo) belongs to another account
+  | 'key-account-mismatch' // 400: a key whose account (sts:GetAccessKeyInfo, or a long-term key's alias) is not the one given
+  | 'account-in-force' // 409: a key for an API key Account in force whose account or Region differs from that Account's (ADR 0009)
   | 'sts-unavailable' // 502: sts:GetAccessKeyInfo failed (its error code only)
   | 'secrets-unavailable'     // 502: Secrets Manager refused or failed (message carries its error name, never a key)
 

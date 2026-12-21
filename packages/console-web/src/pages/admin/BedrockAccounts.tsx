@@ -50,6 +50,13 @@ const roleName = (arn: string | undefined): string => (arn ? arn.slice(arn.lastI
 const API_KEY_DIALECTS = new Set(['openai-chat', 'openai-responses'])
 export const apiKeyModel = (m: { provider?: string; service?: string; dialects: readonly string[] }): boolean =>
   !m.provider && m.service === 'mantle' && m.dialects.length > 0 && m.dialects.every((d) => API_KEY_DIALECTS.has(d))
+/**
+ * An API key Account that only `-c mantleApiKeyAccounts=any` allows (ADR 0009): its account is in neither the
+ * boundary's accounts nor an Organization. Narrowing the deployment to `boundary` would make the router refuse the
+ * whole document that holds it (review S3), so the table marks it.
+ */
+export const anyOnly = (b: AccountBoundaryView, a: BedrockAccountDoc): boolean =>
+  b.apiKeyAccounts === 'any' && a.auth === 'apiKey' && b.orgIds.length === 0 && !b.accountIds.includes(a.accountId)
 const underAccount = (issues: readonly ValidationIssue[], i: number) => issues.filter((x) => x.path === `/accounts/accounts/${i}` || x.path.startsWith(`/accounts/accounts/${i}/`))
 
 export default function BedrockAccounts() {
@@ -118,7 +125,9 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
           empty={<Box textAlign="center" color="inherit">{t('accounts.none')}</Box>}
           columnDefinitions={[
             { id: 'code', header: t('accounts.col.code'), isRowHeader: true, cell: (a) => <Mono>{a.code}</Mono> },
-            { id: 'account', header: t('accounts.col.account'), cell: (a) => <Mono>{a.accountId}</Mono> },
+            { id: 'account', header: t('accounts.col.account'), cell: (a) => (anyOnly(view.boundary, a)
+              ? <SpaceBetween size="xxs"><Mono>{a.accountId}</Mono><Box variant="small" color="text-status-info" data-testid="account-any-only">{t('accounts.anyOnly')}</Box></SpaceBetween>
+              : <Mono>{a.accountId}</Mono>) },
             { id: 'region', header: t('accounts.col.region'), cell: (a) => a.region },
             { id: 'auth', header: t('accounts.col.auth'), cell: (a) => (a.auth === 'apiKey' ? <KeyCell code={a.code} apiKeys={view.apiKeys} /> : t('accounts.auth.role')) },
             { id: 'role', header: t('accounts.col.role'), cell: (a) => (a.auth === 'apiKey' ? '—' : a.roleArn ? <Mono>{roleName(a.roleArn)}</Mono> : t('accounts.role.taskRole')) },
@@ -184,7 +193,9 @@ function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models
         set((d) => {
           if (r.accountId !== undefined && !(before && before !== r.accountId)) d.accountId = r.accountId
           else if (r.accountId === undefined && !before) d.accountId = ''
-          if (r.region && regions.includes(r.region)) d.region = r.region
+          // A new Account takes a short-term key's Region; an existing one keeps its own (review S1: a key for another
+          // Region would rebind its secret there, and the live Account would stop serving).
+          if (r.region && regions.includes(r.region) && !before) d.region = r.region
         })
       },
       onError: (e) => { if (live) setInfoError(e instanceof ApiError ? e.message : '') },
@@ -203,12 +214,15 @@ function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models
   const outside = keyAuth && ACCOUNT_RE.test(a.accountId) && a.accountId !== homeAccountId && boundary.apiKeyAccounts !== 'any'
     && boundary.orgIds.length === 0 && !boundary.accountIds.includes(a.accountId)
   const regionOutside = keyAuth && info?.region !== undefined && !regions.includes(info.region)
+  const otherRegion = keyAuth && before !== '' && info?.region !== undefined && info.region !== initial.region
   const expired = keyAuth && info?.expiresAt !== undefined && Date.parse(info.expiresAt) <= Date.now()
   const keyProblem = otherAccount ? t('accounts.form.apiKey.otherAccount', { accountId: keyAccount ?? '', current: before })
     : home ? t('accounts.form.apiKey.home') : outside ? t('accounts.form.apiKey.outside', { accountId: a.accountId })
-    : regionOutside ? t('accounts.form.apiKey.regionOutside', { region: info?.region ?? '' }) : expired ? t('accounts.form.apiKey.expired', { at: time(info?.expiresAt ?? '') }) : undefined
-  // A new API key Account needs its key (it names the account); an existing one may keep the stored key.
-  const keyReady = key === '' ? !isNew : info !== undefined && !readKey.isPending
+    : regionOutside ? t('accounts.form.apiKey.regionOutside', { region: info?.region ?? '' })
+    : otherRegion ? t('accounts.form.apiKey.otherRegion', { region: info?.region ?? '', current: initial.region }) : expired ? t('accounts.form.apiKey.expired', { at: time(info?.expiresAt ?? '') }) : undefined
+  // A new API key Account needs its key (it names the account), and so does a role Account switched to a key (review
+  // N1); an existing API key Account may keep the stored key.
+  const keyReady = key === '' ? !isNew && initial.auth === 'apiKey' : info !== undefined && !readKey.isPending
   const ok = !codeError && ACCOUNT_RE.test(a.accountId) && (keyAuth ? keyReady && !keyProblem : home || (!!a.roleArn && !!a.externalId))
   // An Account in the Home AWS account is signed by the task role, an API key Account by its key: no role, no ExternalId.
   const tidy = (x: BedrockAccountDoc): BedrockAccountDoc => {
@@ -230,9 +244,10 @@ function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models
   const choices = keyAuth ? keyModels : models
   const accountHelp = !keyAuth || (unnamed && before) ? undefined : manual ? t('accounts.form.account.typeIt') : a.accountId ? t('accounts.form.account.fromKey') : t('accounts.form.account.waiting')
   return (
-    <Modal visible size="large" onDismiss={onClose} header={isNew ? t('accounts.form.title.new') : t('accounts.form.title.edit', { code: initial.code })}
+    // While the key is being stored the form stays open (review N2): closing it would drop the draft change.
+    <Modal visible size="large" onDismiss={() => { if (!putKey.isPending) onClose() }} header={isNew ? t('accounts.form.title.new') : t('accounts.form.title.edit', { code: initial.code })}
       footer={<Box float="right"><SpaceBetween direction="horizontal" size="xs">
-        <Button variant="link" onClick={onClose}>{t('common.cancel')}</Button>
+        <Button variant="link" disabled={putKey.isPending} onClick={onClose}>{t('common.cancel')}</Button>
         <Button variant="primary" disabled={!ok} loading={putKey.isPending} onClick={save}>{t('accounts.form.save')}</Button>
       </SpaceBetween></Box>}>
       <ColumnLayout columns={2}>
@@ -264,7 +279,7 @@ function AccountModal({ initial, isNew, homeAccountId, boundary, regions, models
         {keyAuth && (
           <FormField data-testid="account-form-key" label={t('accounts.form.apiKey.key')} description={isNew ? t('accounts.form.apiKey.key.help') : t('accounts.form.apiKey.key.keep')}
             errorText={infoError !== undefined ? t('accounts.form.apiKey.readFailed', { message: infoError }) : key !== '' && !KEY_PREFIX_RE.test(key) ? t('accounts.form.apiKey.format')
-              : keyProblem ?? (isNew && key === '' && ACCOUNT_RE.test(a.accountId) ? t('accounts.form.apiKey.needKey') : undefined)}
+              : keyProblem ?? ((isNew || initial.auth !== 'apiKey') && key === '' && ACCOUNT_RE.test(a.accountId) ? t('accounts.form.apiKey.needKey') : undefined)}
             constraintText={readKey.isPending ? t('accounts.form.apiKey.reading') : undefined}>
             <Input type="password" value={key} autoComplete={false} spellcheck={false} ariaLabel={t('accounts.form.apiKey.key')} onChange={(e) => setKey(e.detail.value.trim())} />
           </FormField>

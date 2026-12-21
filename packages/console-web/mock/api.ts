@@ -819,6 +819,9 @@ export function createApi(o: ApiOptions) {
             if (!Number.isFinite(t) || t <= Date.now()) throw new HttpError(400, 'bad-request', 'expiresAt: a future ISO 8601 date')
             expiresAt = new Date(t).toISOString()
           }
+          // As the API: a live API key Account's key keeps its account and Region (409 account-in-force).
+          const live = (inForce() as { accounts?: AccountsSectionDoc } | undefined)?.accounts?.accounts.find((a) => a.code === code && a.auth === 'apiKey')
+          if (live && (live.accountId !== accountId || live.region !== b.region)) throw new HttpError(409, 'account-in-force', "an API key Account in force uses this code with another account or Region than this key's: its key must be for the same account and Region (to move it, remove the Account and activate that first, or use another code)")
           const k: MockAccountKey = { value: key, kind: parsed.kind, accountId, region: b.region, updatedAt: new Date().toISOString(), ...(expiresAt ? { expiresAt } : {}) }
           db.accountKeys.set(code, k)
           audit(c, 'account.key.set', `account:${code}`, `Set the ${parsed.kind} key of account ${code}`, { after: { action: 'set', account: code } })

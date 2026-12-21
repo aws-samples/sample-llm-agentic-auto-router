@@ -66,6 +66,7 @@ describe('Bedrock accounts page', () => {
     await waitFor(() => expect(saveButton(dlg).disabled).toBe(false), { timeout: T })
     fireEvent.click(saveButton(dlg))
     await screen.findByTestId('accounts-unsaved', {}, { timeout: T })
+    expect(screen.queryByTestId('account-any-only')).toBeNull() // boundary mode: nothing depends on `any`
     const put = sent.find((r) => r.path === '/api/admin/accounts/bkey/key' && r.method === 'PUT')
     expect(put?.body).toEqual({ key, region: 'ap-southeast-1' })
     expect(sent.filter((r) => r.path === '/api/admin/accounts/key-info').map((r) => r.body)).toEqual([{ key }])
@@ -99,6 +100,17 @@ describe('Bedrock accounts page', () => {
     fireEvent.click(saveButton(ed))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: T })
     expect(sent.filter((r) => r.path === '/api/admin/accounts/bkey/key' && r.method === 'PUT').at(-1)?.body).toEqual({ key: plain, region: 'ap-southeast-1', accountId: '222222222222' })
+    // Review S1: a short-term key made in another Region is a key problem for an existing Account; its Region stays.
+    fireEvent.click(within(screen.getByTestId('accounts-table')).getByRole('button', { name: t('common.edit') }))
+    const ed2 = await screen.findByRole('dialog', {}, { timeout: T })
+    const puts = sent.filter((r) => r.method === 'PUT').length
+    fireEvent.change(keyInput(ed2), { target: { value: shortKey('us-east-1', 'ASIAMOCK222222222222') } })
+    await waitFor(() => expect(ed2.textContent).toContain(t('accounts.form.apiKey.otherRegion', { region: 'us-east-1', current: 'ap-southeast-1' })), { timeout: T })
+    expect(saveButton(ed2).disabled).toBe(true)
+    expect(ed2.textContent).toContain('ap-southeast-1')
+    fireEvent.click(within(ed2).getByRole('button', { name: t('common.cancel') }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: T })
+    expect(sent.filter((r) => r.method === 'PUT')).toHaveLength(puts)
   })
 
   it('the rest first, then a short-term key: its account and Region fill in; a key without an account opens the id for typing', async () => {
@@ -125,6 +137,27 @@ describe('Bedrock accounts page', () => {
     await screen.findByTestId('accounts-unsaved', {}, { timeout: T })
     const put = sent.filter((r) => r.path === '/api/admin/accounts/skey/key' && r.method === 'PUT').at(-1)
     expect(put?.body).toEqual({ key: plain, region: 'us-east-1', accountId: '222222222222' })
+  })
+
+  it('a role Account switched to API key auth needs a key before it can be saved (review N1)', async () => {
+    const t = await open()
+    fireEvent.click(screen.getByRole('button', { name: t('accounts.add') }))
+    let dlg = await screen.findByRole('dialog', {}, { timeout: T })
+    const field = (label: string) => within(dlg).getByLabelText(label) as HTMLInputElement
+    fireEvent.change(field(t('accounts.col.code')), { target: { value: 'rk' } })
+    fireEvent.change(accountInput(dlg), { target: { value: '222222222222' } })
+    fireEvent.change(field(t('accounts.form.roleArn')), { target: { value: 'arn:aws:iam::222222222222:role/llmar-bedrock-invoke' } })
+    fireEvent.change(field(t('accounts.form.externalId')), { target: { value: 'ext-0001' } })
+    fireEvent.click(saveButton(dlg))
+    await screen.findByTestId('accounts-unsaved', {}, { timeout: T })
+    fireEvent.click(within(screen.getByTestId('accounts-table')).getByRole('button', { name: t('common.edit') }))
+    dlg = await screen.findByRole('dialog', {}, { timeout: T })
+    expect(saveButton(dlg).disabled).toBe(false)
+    await chooseKeyAuth(dlg)
+    await waitFor(() => expect(dlg.textContent).toContain(t('accounts.form.apiKey.needKey')), { timeout: T })
+    expect(saveButton(dlg).disabled).toBe(true)
+    fireEvent.change(keyInput(dlg), { target: { value: longKey('222222222222', 'FAKE-UI-SWITCH') } })
+    await waitFor(() => expect(saveButton(dlg).disabled).toBe(false), { timeout: T })
   })
 
   it('boundary mode: a key of the Home account or of an account outside the boundary is refused in the form', async () => {
@@ -211,8 +244,32 @@ describe('Bedrock accounts page, API key Accounts in any account (MOCK_API_KEY_A
     fireEvent.click(screen.getByRole('button', { name: t('config.validate') }))
     await waitFor(() => expect(sent.some((r) => r.path === '/api/admin/config/validate')).toBe(true), { timeout: T })
     await waitFor(() => expect(screen.getByTestId('accounts-table').textContent).toContain('999999999999'), { timeout: T })
+    // Review S3: the table marks an API key Account that only mantleApiKeyAccounts=any allows.
+    expect(screen.getByTestId('account-any-only').textContent).toBe(t('accounts.anyOnly'))
     expect(screen.getByTestId('accounts-table').textContent).not.toContain(t('accounts.issues', { count: 1 }))
   })
+})
+
+describe('Bedrock accounts page, a slow key save (MOCK_LATENCY_MS, review N2)', () => {
+  let slow: Mock
+  beforeAll(async () => { slow = await startMock({ MOCK_LATENCY_MS: '1500' }) }, 60_000)
+  afterAll(() => { slow.child?.kill('SIGTERM') })
+  it('Cancel is disabled while the key is being stored, and the Account joins the draft when it is', async () => {
+    const t = createTranslator('en', await loadMessages('en'))
+    await renderWithMock(BedrockAccounts, { mock: slow })
+    await screen.findByTestId('accounts-boundary', {}, { timeout: T })
+    fireEvent.click(screen.getByRole('button', { name: t('accounts.add') }))
+    const dlg = await screen.findByRole('dialog', {}, { timeout: T })
+    fireEvent.change(within(dlg).getByLabelText(t('accounts.col.code')), { target: { value: 'slow' } })
+    await chooseKeyAuth(dlg)
+    fireEvent.change(keyInput(dlg), { target: { value: longKey('222222222222', 'FAKE-UI-SLOW') } })
+    await waitFor(() => expect(saveButton(dlg).disabled).toBe(false), { timeout: T })
+    fireEvent.click(saveButton(dlg))
+    const cancel = within(dlg).getByRole('button', { name: t('common.cancel') }) as HTMLButtonElement
+    await waitFor(() => expect(cancel.disabled).toBe(true), { timeout: T })
+    await screen.findByTestId('accounts-unsaved', {}, { timeout: T })
+    expect(screen.getByTestId('accounts-table').textContent).toContain('slow')
+  }, 30_000)
 })
 
 /** Account auth: API key. */

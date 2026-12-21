@@ -116,7 +116,10 @@ async function boot(): Promise<void> {
     ? createPoller(fetcher ?? s3Fetcher({ bucket: config.configSource.bucket, region: config.region, signer: createSigV4Signer(config.region, undefined, 's3') }),
       watches, config.configSource.pollMs)
     : undefined
-  // Boot reads the source once before listening: the document wins over env; absent or invalid → the baked policy.
+  // Boot reads the source once before listening: the document wins over env; absent or invalid → the baked document.
+  // Invalid means the whole document: one refused section (say an API key Account outside the boundary after a deploy
+  // narrowed -c mantleApiKeyAccounts from any to boundary, ADR 0009) makes this task serve the baked document, so every
+  // console-made setting (Accounts, pools, rules, providers, identity mode, lanes and bindings) is lost here.
   if (poller) await poller.pollOnce()
   // The secrets of the generation that serves first (baked, or the active document's providers section), bounded.
   const first = runtime.current().providers

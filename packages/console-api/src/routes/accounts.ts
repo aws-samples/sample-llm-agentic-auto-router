@@ -8,12 +8,15 @@
 // account and Region), GET answers DescribeSecret's set / last change and the tags written with it (last 4
 // characters, kind, expiry; never the value), DELETE schedules deletion with a 7-day recovery window. A short-term key
 // is decoded (Region, expiry, access key id) and its account found with sts:GetAccessKeyInfo before it is stored; a
-// long-term key is checked for its format only (the Mantle endpoint policy enforces its account). No response, log or
+// long-term key is checked for its format only (with apiKeyAccounts `boundary` the Mantle endpoint policy enforces its
+// account at run time; with `any` nothing does, ADR 0009). No response, log or
 // audit entry carries a key: audit entries carry its fingerprint (first 8 hex digits of its sha256) at most.
 // ADR 0009: the account comes from the key (a short-term key's sts:GetAccessKeyInfo, a long-term key's alias suffix
 // `-at-<account id>`). POST /api/admin/accounts/key-info answers it without storing anything, so the page can fill the
 // account id read-only; PUT takes the account id from the key and needs one in the body only when the key names none
-// (both given and different: refused). With the boundary's apiKeyAccounts `any`, any account but the Home one.
+// (both given and different: refused). With the boundary's apiKeyAccounts `any`, any account but the Home one. A key
+// for a code that is an API key Account in force must keep that Account's account and Region (409 account-in-force):
+// the router would drop a key bound to another one, and the live Account would stop serving.
 import { createHash } from 'node:crypto'
 import { maskExternalIds, type AccountKeyInfo, type AccountKeyStatus, type AccountsView } from '@auto-router/console-contract'
 import {
@@ -35,6 +38,8 @@ export const KEY_TAGS = {
   /** Who scheduled the secret's deletion: `activation` (restored on a roll back or re-add), `delete` (never), `none`. */
   retiredBy: 'llmar:retired-by',
 } as const
+/** 409 account-in-force (ADR 0009): a key PUT for a live API key Account must keep its account and Region. */
+export const ACCOUNT_IN_FORCE = "an API key Account in force uses this code with another account or Region than this key's: its key must be for the same account and Region (to move it, remove the Account and activate that first, or use another code)"
 /** A long-term key's expiry date may be at most this far ahead (IAM: 36600 days). */
 const MAX_LONG_TERM_DAYS = 36600
 
@@ -218,6 +223,11 @@ export const accountHandlers = {
     const code = accountCode(ctx)
     const { store, prefix, accounts } = keyStore(ctx.deps)
     const doc = await checkedKey(ctx, requireObject(jsonBody(ctx.event)), accounts)
+    // The Account in force under this code (if any) keeps its account and Region: its key may be rotated, never moved.
+    const live = (await activeDocument(ctx.deps))?.accounts?.accounts.find((a) => a.code === code && isApiKeyAccount(a))
+    if (live && (live.accountId !== doc.accountId || live.region !== doc.region)) {
+      throw new HttpError(409, 'account-in-force', ACCOUNT_IN_FORCE)
+    }
     const fp = keyFingerprint(doc.key)
     const tags = {
       [TAG_PREFIX]: ctx.deps.env.prefix, [KEY_TAGS.account]: code, [KEY_TAGS.kind]: doc.kind, [KEY_TAGS.last4]: doc.key.slice(-4),
