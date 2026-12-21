@@ -152,6 +152,7 @@ function AccountModal({ initial, isNew, homeAccountId, regions, models, keyModel
   const set = (fn: (d: BedrockAccountDoc) => void) => setA((cur) => { const d = structuredClone(cur); fn(d); return d })
   const home = a.accountId === homeAccountId
   const keyAuth = a.auth === 'apiKey'
+  const [dropped, setDropped] = useState(0)
   const fieldError = (f: string) => { const hits = issues.filter((x) => x.path.split('/')[4] === f); return hits.length ? hits.map((x) => x.message).join('; ') : undefined }
   const codeError = !CODE_RE.test(a.code) || a.code === 'home' ? t('accounts.form.code.invalid') : taken.includes(a.code) ? t('accounts.form.code.taken') : undefined
   const ok = !codeError && ACCOUNT_RE.test(a.accountId) && (keyAuth ? !home : home || (!!a.roleArn && !!a.externalId))
@@ -186,10 +187,15 @@ function AccountModal({ initial, isNew, homeAccountId, regions, models, keyModel
           <FormField data-testid="account-auth" label={t('accounts.form.auth')} description={t('accounts.form.auth.help')} errorText={fieldError('auth') ?? (keyAuth && home ? t('accounts.form.apiKey.home') : undefined)}>
             <Select selectedOption={opt(keyAuth ? 'apiKey' : 'role', t(keyAuth ? 'accounts.auth.apiKey' : 'accounts.auth.role'))}
               options={[opt('role', t('accounts.auth.role')), opt('apiKey', t('accounts.auth.apiKey'))]}
-              onChange={(e) => set((d) => { if (e.detail.selectedOption.value === 'apiKey') { d.auth = 'apiKey'; d.models = d.models.filter((m) => keyModels.includes(m)) } else delete d.auth })} />
+              onChange={(e) => {
+                const toKey = e.detail.selectedOption.value === 'apiKey'
+                setDropped(toKey ? a.models.filter((m) => !keyModels.includes(m)).length : 0)
+                set((d) => { if (toKey) { d.auth = 'apiKey'; d.models = d.models.filter((m) => keyModels.includes(m)) } else delete d.auth })
+              }} />
           </FormField>
         )}
         {keyAuth && <Box color="text-body-secondary">{t('accounts.form.apiKey.note')}</Box>}
+        {keyAuth && dropped > 0 && <Alert type="warning" data-testid="account-models-dropped">{t('accounts.form.apiKey.dropped', { count: dropped })}</Alert>}
         {!home && !keyAuth && (
           <FormField label={t('accounts.form.roleArn')} description={t('accounts.form.roleArn.help')} errorText={fieldError('roleArn')}>
             <Input value={a.roleArn ?? ''} onChange={(e) => set((d) => { d.roleArn = e.detail.value.trim() })} />

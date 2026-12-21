@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto'
 import { maskExternalIds, type AccountKeyStatus, type AccountsView } from '@auto-router/console-contract'
 import {
   ACCOUNT_CODE_PATTERN, ACCOUNT_ID_PATTERN, ACCOUNT_KEY_MAX_CHARS, accountKeySecretName, HOME_ACCOUNT_CODE, homeWeightOf, isApiKeyAccount,
-  NO_ACCOUNT_BOUNDARY, parseAccountKey, type AccountKeySecret, type AccountsSection,
+  longTermKeyAccount, NO_ACCOUNT_BOUNDARY, parseAccountKey, type AccountKeySecret, type AccountsSection,
 } from '@auto-router/pricing'
 import type { Ctx, Handler } from '../app.ts'
 import { HttpError, jsonBody, requireObject } from '../http.ts'
@@ -27,6 +27,8 @@ import { KEY_RECOVERY_DAYS, TAG_PREFIX } from './providers.ts'
 export const KEY_TAGS = {
   account: 'llmar:account', kind: 'llmar:key-kind', last4: 'llmar:key-last4', expires: 'llmar:key-expires',
   accountId: 'llmar:key-account-id', region: 'llmar:key-region',
+  /** Who scheduled the secret's deletion: `activation` (restored on a roll back or re-add), `delete` (never), `none`. */
+  retiredBy: 'llmar:retired-by',
 } as const
 /** A long-term key's expiry date may be at most this far ahead (IAM: 36600 days). */
 const MAX_LONG_TERM_DAYS = 36600
@@ -109,6 +111,9 @@ async function checkedKey(ctx: Ctx, b: Record<string, unknown>): Promise<Account
     if (owner !== accountId) throw new HttpError(400, 'key-account-mismatch', 'key: made by another AWS account than this Account\'s')
     return { v: 1, key, kind: 'short-term', accountId, region, expiresAt: parsed.expiresAt, savedAt: iso(now) }
   }
+  // The key's alias may name its account (`…-at-<account id>`): a mismatch is refused; without one, format only (ADR 0008).
+  const named = longTermKeyAccount(key)
+  if (named !== undefined && named !== accountId) throw new HttpError(400, 'key-account-mismatch', 'key: made by another AWS account than this Account\'s')
   let exp: string | undefined
   if (expiresAt !== undefined) {
     const t = typeof expiresAt === 'string' ? Date.parse(expiresAt) : Number.NaN
@@ -134,17 +139,22 @@ export async function syncAccountKeys(ctx: Ctx, prev: AccountsSection | undefine
   const step = async (code: string, op: 'retire' | 'restore') => {
     const target = `account:${code}`
     const name = accountKeySecretName(prefix, code)
+    let done: boolean
     try {
-      if (op === 'retire') {
-        await deps.accountKeys!.delete(name, KEY_RECOVERY_DAYS)
-        await audit(ctx, { action: 'account.key.delete', target, summary: `account ${code}: removed from the configuration; key scheduled for deletion (recoverable for ${KEY_RECOVERY_DAYS} days)` })
-      } else if (await deps.accountKeys!.restore(name)) {
-        await audit(ctx, { action: 'account.key.set', target, summary: `account ${code}: back in the configuration; its key was restored from scheduled deletion` })
-      }
+      // Only keys this path retired come back (PR #14 review N9): a key removed with DELETE (say, a leaked one) stays removed.
+      done = op === 'retire' ? (await deps.accountKeys!.delete(name, KEY_RECOVERY_DAYS, 'activation'), true) : await deps.accountKeys!.restore(name, 'activation')
     } catch (e) {
       deps.log({ kind: 'console-api-account-key-failed', op, account: code, error: errName(e) })
       await audit(ctx, { action: op === 'retire' ? 'account.key.delete' : 'account.key.set', target, summary: `account ${code}: key not ${op === 'retire' ? 'scheduled for deletion' : 'restored'}`, result: 'failed', errorCode: 'secrets-unavailable' }).catch(() => undefined)
+      return
     }
+    // Audited outside the try (review N8): a failed audit write never reads as a failed retire or restore.
+    if (!done) return
+    await audit(ctx, op === 'retire'
+      ? { action: 'account.key.delete', target, summary: `account ${code}: removed from the configuration; key scheduled for deletion (recoverable for ${KEY_RECOVERY_DAYS} days)` }
+      : { action: 'account.key.set', target, summary: `account ${code}: back in the configuration; its key was restored from scheduled deletion` }).catch((e: unknown) => {
+      deps.log({ kind: 'console-api-account-key-failed', op: `${op}-audit`, account: code, error: errName(e) })
+    })
   }
   for (const code of before) if (!after.has(code)) await step(code, 'retire')
   for (const code of after) if (!before.has(code)) await step(code, 'restore')
@@ -175,7 +185,7 @@ export const accountHandlers = {
     const fp = keyFingerprint(doc.key)
     const tags = {
       [TAG_PREFIX]: ctx.deps.env.prefix, [KEY_TAGS.account]: code, [KEY_TAGS.kind]: doc.kind, [KEY_TAGS.last4]: doc.key.slice(-4),
-      [KEY_TAGS.expires]: doc.expiresAt ?? 'none', [KEY_TAGS.accountId]: doc.accountId, [KEY_TAGS.region]: doc.region,
+      [KEY_TAGS.expires]: doc.expiresAt ?? 'none', [KEY_TAGS.accountId]: doc.accountId, [KEY_TAGS.region]: doc.region, [KEY_TAGS.retiredBy]: 'none',
     }
     const target = `account:${code}`
     let tagged: boolean
@@ -197,7 +207,7 @@ export const accountHandlers = {
     const { store, prefix } = keyStore(ctx.deps)
     const target = `account:${code}`
     try {
-      await secrets(ctx, 'delete', code, () => store.delete(accountKeySecretName(prefix, code), KEY_RECOVERY_DAYS))
+      await secrets(ctx, 'delete', code, () => store.delete(accountKeySecretName(prefix, code), KEY_RECOVERY_DAYS, 'delete'))
     } catch (e) {
       await audit(ctx, { action: 'account.key.delete', target, summary: `account ${code}: key not removed`, result: 'failed', errorCode: 'secrets-unavailable' })
       throw e

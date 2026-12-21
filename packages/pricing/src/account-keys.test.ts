@@ -1,6 +1,6 @@
 // Bedrock API keys (ADR 0008): parsing without the network, and the secret document. Keys here are obvious fakes.
 import { describe, expect, it } from 'vitest'
-import { accountKeySecretName, parseAccountKey, parseAccountKeySecret } from './account-keys.ts'
+import { accountKeySecretName, longTermKeyAccount, parseAccountKey, parseAccountKeySecret } from './account-keys.ts'
 
 const LONG = `ABSK${btoa('fake-key-user-at-000000000000:not-a-real-secret')}`
 const short = (o: { region?: string; date?: string; expires?: number; action?: string; akid?: string; service?: string } = {}) => {
@@ -54,3 +54,15 @@ describe('account key secret', () => {
     }
   })
 })
+
+describe('longTermKeyAccount', () => {
+  it('reads the account from an alias ending in -at-<12 digits>; anything else is unknown', () => {
+    expect(longTermKeyAccount(LONG)).toBe('000000000000')
+    expect(longTermKeyAccount(`ABSK${btoa('some-user-at-222222222222:secret')}`)).toBe('222222222222')
+    expect(longTermKeyAccount(`ABSK${btoa('no-account-here:secret')}`)).toBeUndefined()
+    expect(longTermKeyAccount(`ABSK${btoa('user-at-2222:secret')}`)).toBeUndefined()
+    expect(longTermKeyAccount('ABSKnot-base64!!')).toBeUndefined()
+    expect(longTermKeyAccount(short())).toBeUndefined()
+  })
+})
+

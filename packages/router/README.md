@@ -146,7 +146,8 @@ Accounts.
   `accountError: "account-key"` when its key disappeared between the draw and the call.
 - **Failures**: for API key Accounts only, a 401 and the body types `invalid_api_key`, `authentication_error` and
   `permission_denied_error` are access failures (10-minute cooldown, `account-access` alert, a move to another Account
-  when one serves the model). Mantle answers a malformed, deactivated or expired key with 401
+  when one serves the model). When none can, the client gets 502 `account-key-refused` with a fixed body, never the 401
+  or its text; the line keeps `accountKeyRefused` (status and code) and the call is not recorded as a model failure. Mantle answers a malformed, deactivated or expired key with 401
   `permission_denied_error` / `invalid_api_key` and no `x-amzn-errortype` (live, 2026-12-21). Home and role Accounts
   classify as before.
 

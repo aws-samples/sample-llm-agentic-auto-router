@@ -64,8 +64,9 @@ interface Entry {
   failing: boolean
   lastTry: number
   inflight?: Promise<void>
-  /** Expiry alerts already written for this fingerprint ('soon', 'expired'). */
+  /** Expiry alerts already written for this key and expiry ('soon', 'expired'). */
   alerted: Set<string>
+  /** `<fingerprint>|<expiresAtMs>`: the same key saved again with another date re-arms its alerts. */
   alertedFor?: string
 }
 
@@ -84,7 +85,8 @@ export function createAccountKeys(o: AccountKeysOptions): AccountKeys {
   const checkExpiry = (e: Entry) => {
     const v = e.value
     if (!v || v.expiresAtMs === undefined) return
-    if (e.alertedFor !== v.fingerprint) { e.alertedFor = v.fingerprint; e.alerted = new Set() }
+    const id = `${v.fingerprint}|${v.expiresAtMs}`
+    if (e.alertedFor !== id) { e.alertedFor = id; e.alerted = new Set() }
     const t = now()
     const state = v.expiresAtMs <= t ? 'expired' : v.expiresAtMs - t <= KEY_EXPIRY_ALERT_MS[v.kind] ? 'soon' : undefined
     if (!state || e.alerted.has(state)) return
@@ -102,14 +104,18 @@ export function createAccountKeys(o: AccountKeysOptions): AccountKeys {
         const next = { key: doc.key, fingerprint: keyFingerprint(doc.key), kind: doc.kind, accountId: doc.accountId, region: doc.region,
           ...(expiresAtMs !== undefined ? { expiresAtMs, expiresAt: doc.expiresAt } : {}) }
         const changed = e.value?.fingerprint !== next.fingerprint
+        // recovered: a held key's refresh works again; loaded: a key (first, or new) is now in use.
+        const outcome = e.value !== undefined && e.failing && !changed ? 'recovered' : 'loaded'
+        if (e.failing || changed) line({ kind: 'account-key', account: e.code, outcome, keyKind: next.kind, keyFingerprint: next.fingerprint })
         e.value = next
-        if (e.failing || changed) line({ kind: 'account-key', account: e.code, outcome: e.failing ? 'recovered' : 'loaded', keyKind: next.kind, keyFingerprint: next.fingerprint })
         e.failing = false
       } catch (err) {
         const code = err instanceof SecretError ? err.code : 'error'
         // A deleted secret (absent, or scheduled for deletion: the console removed the key) drops the key at once.
         if (REMOVED.has(code)) {
-          if (e.value !== undefined || !e.failing) line({ kind: 'account-key', account: e.code, outcome: 'removed', code })
+          // removed: a held key's secret is gone; unavailable: there was never one (not saved yet).
+          if (e.value !== undefined) line({ kind: 'account-key', account: e.code, outcome: 'removed', code })
+          else if (!e.failing) line({ kind: 'account-key', account: e.code, outcome: 'unavailable', code })
           e.value = undefined
           e.failing = true
           return

@@ -319,9 +319,13 @@ export interface AccountKeyStore {
    * value is stored when this resolves; `tagged` false: TagResource failed (twice), so the tags may describe the old key.
    */
   put(name: string, value: string, tags: Readonly<Record<string, string>>): Promise<{ tagged: boolean }>
-  delete(name: string, recoveryDays: number): Promise<void>
-  /** RestoreSecret when the secret is scheduled for deletion; true when it restored one. */
-  restore(name: string): Promise<boolean>
+  /**
+   * Tags `llmar:retired-by=<by>` (TagResource), then DeleteSecret with a recovery window; a no-op when absent or already
+   * scheduled. `by`: `activation` (a configuration dropped the Account) or `delete` (the key route).
+   */
+  delete(name: string, recoveryDays: number, by: 'activation' | 'delete'): Promise<void>
+  /** RestoreSecret when the secret is scheduled for deletion by `by` (then `llmar:retired-by=none`); true when it restored one. */
+  restore(name: string, by: 'activation'): Promise<boolean>
 }
 
 /** sts:GetAccessKeyInfo: the account an access key id belongs to (rejects with an Error named by the STS code). */

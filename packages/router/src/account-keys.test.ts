@@ -81,6 +81,32 @@ describe('the key cache', () => {
     expect(c.lines.filter((l) => l.kind === 'account-key-expiry').map((l) => [l.account, l.state, l.expiresAt])).toEqual([['l', 'soon', '2026-12-25T00:00:00.000Z'], ['s', 'soon', '2026-12-21T06:50:00.000Z']])
     expect(JSON.stringify(c.lines)).not.toMatch(/FAKESIG|FAKE-KEY|bedrock-api-key-/)
   })
+  it('the same key saved again with a new expiry date re-arms its alerts (PR #14 review S3)', async () => {
+    const c = cache({ 'llmar/accounts/bkey': secret({ expiresAt: '2026-12-25T00:00:00.000Z' }) })
+    await c.keys.use([keyAcct()])
+    const expiry = () => c.lines.filter((l) => l.kind === 'account-key-expiry').map((l) => [l.state, l.expiresAt])
+    expect(expiry()).toEqual([['soon', '2026-12-25T00:00:00.000Z']])
+    c.advance(5 * 86_400_000) // past the date: expired
+    c.keys.get(keyAcct())
+    expect(expiry().at(-1)).toEqual(['expired', '2026-12-25T00:00:00.000Z'])
+    // IAM extended it: the admin saves the same key with 2027-03-01.
+    c.values['llmar/accounts/bkey'] = secret({ expiresAt: '2027-03-01T00:00:00.000Z' })
+    await refreshOnce(c.keys)
+    expect(c.keys.get(keyAcct())?.key).toBe(LONG)
+    c.advance(Date.parse('2027-02-23T00:00:00.000Z') - Date.parse('2026-12-26T06:00:00.000Z'))
+    c.keys.get(keyAcct())
+    c.advance(7 * 86_400_000)
+    c.keys.get(keyAcct())
+    expect(expiry().slice(2)).toEqual([['soon', '2027-03-01T00:00:00.000Z'], ['expired', '2027-03-01T00:00:00.000Z']])
+  })
+  it('outcome labels: unavailable before a key was ever saved, then loaded (PR #14 review N6)', async () => {
+    const c = cache({})
+    await c.keys.use([keyAcct()])
+    expect(c.lines.map((l) => l.outcome)).toEqual(['unavailable'])
+    c.values['llmar/accounts/bkey'] = secret()
+    await refreshOnce(c.keys)
+    expect(c.lines.map((l) => l.outcome)).toEqual(['unavailable', 'loaded'])
+  })
   it('a deleted key (scheduled for deletion) stops at once; Accounts no longer in force are dropped', async () => {
     const c = cache({ 'llmar/accounts/bkey': secret() })
     await c.keys.use([keyAcct()])
@@ -190,7 +216,7 @@ describe('the bearer path (fake Mantle)', () => {
     const [log] = await waitForRequests(router, 1)
     expect(east.requests.map(who)).toEqual(['bearer-long', 'crole'])
     expect(log).toMatchObject({ account: 'crole', accountRetries: [{ from: 'bkey', to: 'crole', status: 401 }] })
-    expect(log.accountKey).toBeUndefined() // the key did not serve the call
+    expect(log?.accountKey).toBeUndefined() // the key did not serve the call
     expect(router.logs.find((l) => l.kind === 'account-access')).toMatchObject({ account: 'bkey', model: ASTRA3, cooldownMs: 600_000 })
     // Cooling: the next lineage goes straight to the role Account.
     expect((await chat(router.url, 'k-6')).status).toBe(200)
@@ -222,6 +248,21 @@ describe('the bearer path (fake Mantle)', () => {
     const [, log] = await waitForRequests(router, 2)
     expect(log).toMatchObject({ account: 'bkey', accountError: 'account-key' })
     expect(east.requests.map(who)).toEqual(['bearer-long'])
+  })
+  it('a refused key with no other Account: the client gets 502 account-key-refused, never the 401 or its text (PR #14 review S2)', async () => {
+    const refused = (): Reply => ({ status: 401, chunks: ['{"error":{"message":"Invalid API key FAKE-KEY-SECRET","type":"permission_denied_error","code":"invalid_api_key"}}'] })
+    const { east, router } = await setup({ accounts: { homeWeight: 0, accounts: [keyAcct()] }, secrets: { 'llmar/accounts/bkey': secret() }, mantleReply: () => refused() })
+    for (const send of [() => chat(router.url, 'k-11'), () => resp(router.url, 'k-12')]) {
+      const r = await send()
+      const text = await r.text()
+      expect(r.status).toBe(502)
+      expect(JSON.parse(text)).toEqual({ error: 'upstream unavailable', code: 'account-key-refused' })
+      expect(text).not.toMatch(/FAKE-KEY|invalid_api_key|permission_denied/)
+    }
+    const logs = await waitForRequests(router, 2)
+    expect(east.requests.map(who)).toEqual(['bearer-long', 'bearer-long'])
+    for (const l of logs) expect(l).toMatchObject({ status: 502, account: 'bkey', reason: 'account-key-refused', upstreamError: 'invalid_api_key', accountKeyRefused: { status: 401, code: 'invalid_api_key' } })
+    expect(router.lines.join('\n')).not.toContain('FAKE-KEY')
   })
   it('the same 401 from a role Account classifies as before: relayed, nothing cooled', async () => {
     const { east, router } = await setup({ accounts: { homeWeight: 0, accounts: [roleC, { ...roleC, code: 'brole', accountId: B, roleArn: `arn:aws:iam::${B}:role/llmar-bedrock-invoke` }] }, secrets: {},

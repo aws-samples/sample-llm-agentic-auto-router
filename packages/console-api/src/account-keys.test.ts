@@ -9,7 +9,7 @@ import { BAKED, baseDocument, call, ev, setup, type Setup } from './test-fixture
 const HOME = '111111111111'
 const B = '222222222222'
 const boundary = { accountIds: [B], orgIds: [], rolePrefix: 'llmar-bedrock-', regions: ['us-east-1'] }
-const LONG = `ABSK${btoa('fake-key-user-at-000000000000:not-a-real-secret')}`
+const LONG = `ABSK${btoa('fake-key-user-at-222222222222:not-a-real-secret')}`
 const NOW = Date.parse('2026-12-21T06:00:00.000Z')
 const short = (o: { region?: string; date?: string; expires?: number } = {}) => {
   const cred = encodeURIComponent(`ASIAFAKEFAKEFAKEFAKE/20261221/${o.region ?? 'us-east-1'}/bedrock/aws4_request`)
@@ -145,11 +145,31 @@ describe('API key Accounts in the configuration', () => {
     expect(r.body.error?.code).toBe('delivery-failed')
     expect(s.keys.values.get('llmar/accounts/bkey')?.deleted).toEqual({ recoveryDays: 7 })
   })
+  it('a key removed with DELETE is never restored by a roll back or a re-add (review N9)', async () => {
+    const s = deployed()
+    await put(s, 'bkey', { key: LONG, accountId: B, region: 'us-east-1' })
+    const act = (document: unknown, baseVersion: string, rollbackOf?: string) => call(s.handler, ev('POST', '/api/admin/config/activate', { body: { document, comment: 'keys', baseVersion, ...(rollbackOf ? { rollbackOf } : {}) } }))
+    const v1 = (await act(docWith({ accounts: [keyAccount] }), BAKED)).body.version.version as string
+    await call(s.handler, ev('DELETE', '/api/admin/accounts/bkey/key'))
+    const v2 = (await act(docWith({ accounts: [] }), v1)).body.version.version as string
+    expect(s.keys.values.get('llmar/accounts/bkey')?.tags['llmar:retired-by']).toBe('delete')
+    expect((await act(docWith({ accounts: [keyAccount] }), v2, v1)).status).toBe(201)
+    expect(s.keys.values.get('llmar/accounts/bkey')?.deleted).toEqual({ recoveryDays: 7 })
+  })
+  it('a long-term key whose alias names another account is refused; an alias without one is checked by format only (review N2)', async () => {
+    const s = deployed()
+    const other = `ABSK${btoa('fake-key-user-at-333333333333:not-a-real-secret')}`
+    const r = await put(s, 'bkey', { key: other, accountId: B, region: 'us-east-1' })
+    expect([r.status, r.body.error?.code]).toEqual([400, 'key-account-mismatch'])
+    expect(JSON.stringify(r.body)).not.toContain('333333333333')
+    const plain = `ABSK${btoa('an-alias-without-account:not-a-real-secret')}`
+    expect((await put(s, 'bkey', { key: plain, accountId: B, region: 'us-east-1' })).status).toBe(200)
+  })
   it('a key stored whose status tags could not be updated is audited as stored, with a note', async () => {
     const s = deployed()
     await put(s, 'bkey', { key: LONG, accountId: B, region: 'us-east-1' })
     s.keys.failTags = true
-    const other = `ABSK${btoa('fake-key-user-at-000000000000:second-fake-secret')}`
+    const other = `ABSK${btoa('fake-key-user-at-222222222222:second-fake-secret')}`
     const r = await put(s, 'bkey', { key: other, accountId: B, region: 'us-east-1' })
     expect(r.status).toBe(200)
     expect(JSON.parse(s.keys.values.get('llmar/accounts/bkey')!.value).key).toBe(other)

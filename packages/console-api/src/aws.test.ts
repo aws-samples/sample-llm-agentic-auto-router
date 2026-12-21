@@ -454,11 +454,19 @@ describe('API key Accounts wiring and adapters (ADR 0008)', () => {
     await store.put('llmar/accounts/b', '{"v":1}', { 'llmar:key-last4': 'wxyz' })
     expect(sm.calls.map((c) => c.op)).toEqual(['DescribeSecret', 'CreateSecret', 'TagResource', 'DescribeSecret', 'DescribeSecret', 'PutSecretValue', 'TagResource'])
     expect(sm.calls.some((c) => c.op === 'GetSecretValue')).toBe(false)
-    // restore: only a secret scheduled for deletion.
-    expect(await store.restore('llmar/accounts/b')).toBe(false)
-    const del = fake((op) => (op === 'DescribeSecret' ? { DeletedDate: new Date(0) } : {}))
-    expect(await new SecretsManagerAccountKeyStore(del).restore('llmar/accounts/b')).toBe(true)
-    expect(del.calls.map((c) => c.op)).toEqual(['DescribeSecret', 'RestoreSecret'])
+    // restore: only a secret scheduled for deletion by an activation (review N9).
+    expect(await store.restore('llmar/accounts/b', 'activation')).toBe(false)
+    const del = fake((op) => (op === 'DescribeSecret' ? { DeletedDate: new Date(0), Tags: [{ Key: 'llmar:retired-by', Value: 'activation' }] } : {}))
+    expect(await new SecretsManagerAccountKeyStore(del).restore('llmar/accounts/b', 'activation')).toBe(true)
+    expect(del.calls.map((c) => c.op)).toEqual(['DescribeSecret', 'RestoreSecret', 'TagResource'])
+    const byDelete = fake((op) => (op === 'DescribeSecret' ? { DeletedDate: new Date(0), Tags: [{ Key: 'llmar:retired-by', Value: 'delete' }] } : {}))
+    expect(await new SecretsManagerAccountKeyStore(byDelete).restore('llmar/accounts/b', 'activation')).toBe(false)
+    expect(byDelete.calls.map((c) => c.op)).toEqual(['DescribeSecret'])
+    // delete: tagged with who retired it, before DeleteSecret.
+    const live = fake((op) => (op === 'DescribeSecret' ? { LastChangedDate: new Date(0) } : {}))
+    await new SecretsManagerAccountKeyStore(live).delete('llmar/accounts/b', 7, 'activation')
+    expect(live.calls.map((c) => [c.op, c.op === 'TagResource' ? c.input.Tags : c.input.RecoveryWindowInDays])).toEqual([
+      ['DescribeSecret', undefined], ['TagResource', [{ Key: 'llmar:retired-by', Value: 'activation' }]], ['DescribeSecret', undefined], ['DeleteSecret', 7]])
     // A failed TagResource (twice) after the value is stored is reported, not thrown.
     const noTag = fake((op) => (op === 'DescribeSecret' ? { LastChangedDate: new Date(0) } : op === 'TagResource' ? err('ThrottlingException') : {}))
     expect(await new SecretsManagerAccountKeyStore(noTag).put('llmar/accounts/b', '{}', {})).toEqual({ tagged: false })

@@ -75,6 +75,18 @@ export function parseAccountKey(key: string): ParsedAccountKey {
   return { ok: true, kind: 'short-term', region, accessKeyId, signedAt: new Date(signed).toISOString(), expiresAt: new Date(signed + life * 1000).toISOString() }
 }
 
+/**
+ * The account a long-term key names, when its text shows one: `ABSK` + base64 of `<alias>:<secret>`, where IAM's
+ * service credential alias ends in `-at-<account id>`. Undefined when the key does not decode to that shape: the shape
+ * is not documented, so callers use it only to refuse a mismatch, never to accept a key (ADR 0008).
+ */
+export function longTermKeyAccount(key: string): string | undefined {
+  if (!LONG_TERM.test(key)) return undefined
+  const text = base64Text(key.slice(LONG_TERM_KEY_PREFIX.length))
+  const m = text === undefined ? null : /^[^:]*-at-(\d{12}):/.exec(text)
+  return m ? m[1] : undefined
+}
+
 /** The secret of an API key Account: `<prefix>/accounts/<code>` (codes are ACCOUNT_CODE_PATTERN, so the name is safe). */
 export function accountKeySecretName(prefix: string, code: string): string {
   if (!/^[A-Za-z0-9/_+=.@-]{1,200}$/.test(prefix) || prefix.endsWith('/')) throw new Error('account key secret prefix: letters, digits, /_+=.@- and no trailing /')

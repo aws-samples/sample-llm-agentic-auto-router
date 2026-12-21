@@ -249,6 +249,8 @@ export function createRouter(deps: RouterDeps): Router {
   const privatePath = deps.privatePath ?? (deps.mantleUpstreamFor ? undefined
     : createPrivatePath({ cidrs: config.accountRegionCidrs ?? {}, now, alert: (line) => sink(JSON.stringify({ ts: new Date(now()).toISOString(), ...line })) }))
   let retainedAccounts: unknown
+  let keysSeq = -Infinity
+  let keysAccounts: unknown
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   // upstream-503-once[:<n>]: the n-th upstream attempt of this process (first tries and failovers alike) gets a 503.
   const faultAt = config.fault.startsWith('upstream-503-once') ? Number(config.fault.split(':')[1] ?? 1) : 0
@@ -612,8 +614,14 @@ export function createRouter(deps: RouterDeps): Router {
     if (gen.document.accounts !== retainedAccounts) {
       retainedAccounts = gen.document.accounts
       accountSigners?.retain?.(gen.document.accounts?.accounts ?? [])
-      // New API key Accounts' keys are read in the background: until then such an Account is left out of the draw.
-      void deps.accountKeys?.use(gen.document.accounts?.accounts ?? [])
+    }
+    // New API key Accounts' keys are read in the background: until then such an Account is left out of the draw. Only
+    // for the newest document seen: a request still on an older generation must not drop a newer one's Accounts
+    // (PR #14 review N5).
+    if (deps.accountKeys && gen.seq >= keysSeq && gen.document.accounts !== keysAccounts) {
+      keysSeq = gen.seq
+      keysAccounts = gen.document.accounts
+      void deps.accountKeys.use(gen.document.accounts?.accounts ?? [])
     }
     const chainLocked = summary.previousResponseId !== undefined || decision.point === 'hard-lock-response-chain'
     const section = gen.document.accounts
@@ -792,7 +800,7 @@ export function createRouter(deps: RouterDeps): Router {
     // byte. A non-2xx Bedrock answer's body is read here (it is small), redacted, and rebuilt for the relay.
     // A model's only serving Account is never cooled (nothing to move to; review S1), so a Home-only deployment keeps
     // today's behaviour; the classification still decides what is recorded.
-    type Judged = { r: Response | { network: string }; kind?: FailureKind; code?: string }
+    type Judged = { r: Response | { network: string }; kind?: FailureKind; code?: string; status?: number }
     const judge = async (r: Response | { network: string }, c: AccountChoice | undefined, model: string): Promise<Judged> => {
       if (!bedrock || c === undefined) return { r }
       const shared = usableCands(model).length > 1
@@ -822,6 +830,10 @@ export function createRouter(deps: RouterDeps): Router {
       const code = (header ? errorCode(header) : bodyCode) ?? `http-${r.status}`
       // Access cooldown only for Account-level refusals on inference, never inside a chain (review S5).
       if (shared && !(kind === 'access' && chainLocked)) cooldowns.cool(c.code, model, kind, code)
+      // A refused Bedrock API key (ADR 0008; PR #14 review S2) is the router's credential, not the client's: Mantle's 401
+      // never reaches the client (OpenAI clients would take it for their own key; its text is upstream's). It becomes
+      // the Account's failure, like a failed AssumeRole: a move when another Account can serve, else a fixed 502.
+      if (kind === 'access' && c.account && isApiKeyAccount(c.account)) return { r: { network: 'account-key-refused' }, kind, code, status: r.status }
       return { r: rebuilt, kind, code }
     }
     let a = await judge(await attempt(decision.model, first.body, choice), choice, decision.model)
@@ -838,7 +850,7 @@ export function createRouter(deps: RouterDeps): Router {
     let rotated = false
     let moved = false
     for (let retries = 0; bedrock && retries < MAX_RETRIES && !chainLocked && !abort.signal.aborted && !deadline.signal.aborted; retries++) {
-      const status = a.r instanceof Response ? a.r.status : a.r.network
+      const status = a.status ?? (a.r instanceof Response ? a.r.status : a.r.network)
       if (a.kind !== undefined && choice) {
         const tried = triedAccounts.get(served) ?? new Set<string>()
         const other = pick(served, { exclude: tried, sticky: false })
@@ -861,7 +873,7 @@ export function createRouter(deps: RouterDeps): Router {
       }
       // An Account that is unreachable (no private path) or whose credentials failed is no model failure: no
       // profile rotation and nothing recorded for it (review S7).
-      if (a.code === 'no-private-path' || a.code === 'assume-role' || a.code === 'account-key') break
+      if (a.code === 'no-private-path' || a.code === 'assume-role' || a.code === 'account-key' || (!(a.r instanceof Response) && a.r.network === 'account-key-refused')) break
       // Today's rule exactly: the status (a network error as 502) in profileRotateOn; once per request; then only when
       // the second retry is an Account move's.
       if (rotated || (retries >= 1 && !moved) || !(failedNow(a.r) && rotatable(a.r))) break
@@ -908,6 +920,15 @@ export function createRouter(deps: RouterDeps): Router {
         // Not a model failure: nothing is recorded (the Account's Region is unreachable until its private path is back).
         log.reason = 'no-private-path'
         respond(503, { error: 'no private path to this Account\'s Region', code: 'no-private-path' })
+        await settleLog(); emitLog()
+        return
+      }
+      if (up.network === 'account-key-refused') {
+        // The upstream status and code stay on the line; the client gets neither (PR #14 review S2).
+        log.reason = 'account-key-refused'
+        if (a.code) log.upstreamError = a.code
+        if (a.status !== undefined && a.code) log.accountKeyRefused = { status: a.status, code: a.code }
+        respond(502, { error: 'upstream unavailable', code: 'account-key-refused' })
         await settleLog(); emitLog()
         return
       }

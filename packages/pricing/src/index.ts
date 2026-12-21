@@ -36,7 +36,7 @@ export {
   type AccountAuth, type AccountBoundary, type AccountsContext, type AccountsSection, type BedrockAccount,
 } from './accounts.ts'
 export {
-  ACCOUNT_KEY_KINDS, ACCOUNT_KEY_MAX_CHARS, accountKeySecretName, KEY_EXPIRY_ALERT_MS, LONG_TERM_KEY_PREFIX, parseAccountKey, parseAccountKeySecret,
+  ACCOUNT_KEY_KINDS, ACCOUNT_KEY_MAX_CHARS, accountKeySecretName, KEY_EXPIRY_ALERT_MS, LONG_TERM_KEY_PREFIX, longTermKeyAccount, parseAccountKey, parseAccountKeySecret,
   SHORT_TERM_KEY_PREFIX, SHORT_TERM_MAX_SECONDS, type AccountKeyKind, type AccountKeySecret, type ParsedAccountKey,
 } from './account-keys.ts'
 

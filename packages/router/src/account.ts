@@ -53,6 +53,8 @@ export interface RequestLog {
   accountError?: string
   /** An API key Account served the call (ADR 0008): its key's fingerprint (first 8 hex of its sha256), never the key. */
   accountKey?: string
+  /** An API key Account's key was refused and no other Account could serve: Mantle's status and error code (the client got 502 account-key-refused). */
+  accountKeyRefused?: { status: number; code: string }
   /** Every Account that serves the model is cooling: the one whose cooldown ends first was used. */
   accountCooling?: true
   /** In-request retries on another Account before the first byte (codes and the classified error type only). */

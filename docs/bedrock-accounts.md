@@ -159,7 +159,9 @@ AWS recommends temporary credentials over API keys, and a long-term key is a lon
   12 hours and never past the session that made it, bound to one Region) for tests and temporary capacity. The console
   marks a short-term key temporary. An expired key takes the Account out of selection until a new key is saved (no
   failure, no cooldown); the router writes an `account-key-expiry` line 30 minutes before a short-term key expires and
-  7 days before a long-term key's date, and again when it expires.
+  7 days before a long-term key's date, and again when it expires. A short-term key also ends with the session that
+  made it: if that session ends first, Mantle refuses the key early (a 401), which the router treats as a refused key
+  (access failure, cooldown, alert), and the 30-minute warning may never come.
 - **Write-only storage.** The key goes to the Secrets Manager secret `<prefix>/accounts/<code>`, never into the
   configuration document. The console shows only "set", the last 4 characters, the save time, the kind and the expiry;
   no API returns the key, and the console's role cannot read it (no `GetSecretValue`). The router reads it through the
@@ -170,8 +172,15 @@ AWS recommends temporary credentials over API keys, and a long-term key is a lon
   sha256), never the key.
 - **Save-time checks.** A short-term key is decoded (Region, expiry, access key id) and its account found with
   `sts:GetAccessKeyInfo`: it must be the Account's account, inside the boundary, in the Account's Region and unexpired.
-  A long-term key is checked for its format only; the endpoint policy enforces its account at run time. The key is
-  stored bound to the account id and Region it was checked against: edit either, and the key must be saved again.
+  A long-term key is checked for its format; when its alias names an account (`…-at-<account id>`), another account
+  than the Account's is refused (the shape is undocumented, so a key without it is still accepted); the endpoint policy
+  enforces its account at run time. With an Organization boundary, any account id is accepted at save time (as in
+  validation); the endpoint policy holds it to the Organization. The key is stored bound to the account id and Region
+  it was checked against: edit either, and the key must be saved again.
+- **Refused keys never reach clients.** When no other Account can take the request, the client gets 502
+  `{"error":"upstream unavailable","code":"account-key-refused"}`, never Mantle's 401 (OpenAI clients would take it
+  for their own key) or its text; the request line keeps Mantle's status and code (`accountKeyRefused`), and the call
+  is not recorded as a model failure.
 - **Failures.** For an API key Account, a 401 and the error types `invalid_api_key`, `authentication_error` and
   `permission_denied_error` are access failures (10-minute cooldown, `account-access` alert, a move to another Account
   when one serves the model). Mantle answers a malformed, deactivated or expired key with 401, no `x-amzn-errortype`,

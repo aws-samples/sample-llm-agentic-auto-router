@@ -56,6 +56,9 @@ export class SecretsManagerKeyStore implements ProviderKeyStore {
  * API key Accounts' keys (ADR 0008): `<prefix>/accounts/*` with the same write-only rights (plus TagResource on an
  * existing secret, so its tags describe the current key). Never GetSecretValue.
  */
+/** Who scheduled an account key secret's deletion (routes/accounts.ts KEY_TAGS.retiredBy). */
+const RETIRED_BY = 'llmar:retired-by'
+
 export class SecretsManagerAccountKeyStore implements AccountKeyStore {
   private readonly sm: Sender
   private readonly base: SecretsManagerKeyStore
@@ -89,12 +92,19 @@ export class SecretsManagerAccountKeyStore implements AccountKeyStore {
     return { tagged: true }
   }
 
-  delete(name: string, recoveryDays: number): Promise<void> { return this.base.delete(name, recoveryDays) }
-
-  async restore(name: string): Promise<boolean> {
+  async delete(name: string, recoveryDays: number, by: 'activation' | 'delete'): Promise<void> {
     const d = await this.describe(name)
-    if (!d?.DeletedDate) return false
+    if (!d || d.DeletedDate) return
+    // Tagged first: a secret scheduled for deletion cannot be tagged.
+    await this.sm.send(new TagResourceCommand({ SecretId: name, Tags: [{ Key: RETIRED_BY, Value: by }] }))
+    await this.base.delete(name, recoveryDays)
+  }
+
+  async restore(name: string, by: 'activation'): Promise<boolean> {
+    const d = await this.describe(name)
+    if (!d?.DeletedDate || !d.Tags?.some((t) => t.Key === RETIRED_BY && t.Value === by)) return false
     await this.sm.send(new RestoreSecretCommand({ SecretId: name }))
+    await this.sm.send(new TagResourceCommand({ SecretId: name, Tags: [{ Key: RETIRED_BY, Value: 'none' }] }))
     return true
   }
 }
