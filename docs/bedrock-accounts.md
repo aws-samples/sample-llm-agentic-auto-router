@@ -165,7 +165,8 @@ AWS recommends temporary credentials over API keys, and a long-term key is a lon
   no API returns the key, and the console's role cannot read it (no `GetSecretValue`). The router reads it through the
   secretsmanager VPC endpoint every minute and keeps the last good value when a read fails, unless it has expired.
   Removing the key, or activating a configuration without the Account, schedules the secret's deletion with a 7-day
-  recovery window; the router stops using it within a minute. Logs carry a key fingerprint (first 8 hex digits of its
+  recovery window; the router stops using it within a minute. Activating a version that has the Account again (a roll
+  back) within the window restores it. Logs carry a key fingerprint (first 8 hex digits of its
   sha256), never the key.
 - **Save-time checks.** A short-term key is decoded (Region, expiry, access key id) and its account found with
   `sts:GetAccessKeyInfo`: it must be the Account's account, inside the boundary, in the Account's Region and unexpired.
@@ -211,7 +212,8 @@ Model access and quotas are as in section 2 (Mantle has input and output tokens 
 
 On **Bedrock accounts**, add the Account with **Account auth** `API key` (shown only with `-c mantleApiKeys=on`): code,
 account id, Region, enabled, weight and its Mantle OpenAI-dialect models. There is no role ARN and no ExternalId. Then
-**Key** in the table: paste the key (and, for a long-term key, its expiry date) and save. A short-term key from another
+**Key** in the table: paste the key (and, for a long-term key, its expiry date: the router stops using the key at
+00:00 UTC on that date) and save. A short-term key from another
 account or Region, or an expired one, is refused before it is stored. Validate and activate the configuration as for
 any Account; until a key is saved, the Account is left out of selection.
 
