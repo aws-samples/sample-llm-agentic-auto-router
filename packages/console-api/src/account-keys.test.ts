@@ -1,0 +1,126 @@
+// API key Accounts in the console (ADR 0008): the write-only key route (`<prefix>/accounts/<code>`), save-time checks
+// (short-term keys decoded and their account looked up; long-term keys by format), validation of `auth: apiKey`, and
+// the keys of removed Accounts scheduled for deletion at activation. Keys here are obvious fakes.
+import { describe, expect, it } from 'vitest'
+import type { ModelPrice, PriceCatalog } from '@auto-router/pricing'
+import { MemoryAccountKeys } from './memory.ts'
+import { BAKED, baseDocument, call, ev, setup, type Setup } from './test-fixtures.ts'
+
+const HOME = '111111111111'
+const B = '222222222222'
+const boundary = { accountIds: [B], orgIds: [], rolePrefix: 'llmar-bedrock-', regions: ['us-east-1'] }
+const LONG = `ABSK${btoa('fake-key-user-at-000000000000:not-a-real-secret')}`
+const NOW = Date.parse('2026-12-21T06:00:00.000Z')
+const short = (o: { region?: string; date?: string; expires?: number } = {}) => {
+  const cred = encodeURIComponent(`ASIAFAKEFAKEFAKEFAKE/20261221/${o.region ?? 'us-east-1'}/bedrock/aws4_request`)
+  return `bedrock-api-key-${btoa(`bedrock.amazonaws.com/?Action=CallWithBearerToken&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${cred}&X-Amz-Date=${o.date ?? '20261221T055000Z'}&X-Amz-Expires=${o.expires ?? 3600}&X-Amz-SignedHeaders=host&X-Amz-Signature=fake&Version=1`)}`
+}
+
+function deployed(o: { apiKeys?: boolean; owner?: string | Error } = {}): Setup & { keys: MemoryAccountKeys; lookups: string[] } {
+  const s = setup()
+  const keys = new MemoryAccountKeys()
+  keys.now = () => NOW
+  const lookups: string[] = []
+  s.deps.now = () => NOW
+  s.deps.env.accounts = { boundary, homeAccountId: HOME, ...(o.apiKeys !== false ? { apiKeys: true } : {}) }
+  if (o.apiKeys !== false) {
+    s.deps.env.accountKeyPrefix = 'llmar'
+    s.deps.accountKeys = keys
+    s.deps.accessKeyAccount = async (id) => { lookups.push(id); if (o.owner instanceof Error) throw o.owner; return o.owner ?? B }
+  }
+  // A Mantle OpenAI-dialect model in us-east-1 that an API key Account may list.
+  const c = structuredClone(s.deps.catalog) as PriceCatalog
+  const base = c.models.find((m) => m.dialects.includes('openai-chat') && !m.provider) as ModelPrice
+  c.models.push({ ...structuredClone(base), modelId: 'openai.gpt-6-astra', endpointScope: 'in-region', service: 'mantle', pathPrefix: '/openai/v1', regions: ['us-east-1'], dialects: ['openai-chat', 'openai-responses'] })
+  s.deps.catalog = c
+  return Object.assign(s, { keys, lookups })
+}
+const put = (s: Setup, code: string, body: unknown) => call(s.handler, ev('PUT', `/api/admin/accounts/${code}/key`, { body }))
+const docWith = (accounts: unknown) => ({ ...(baseDocument() as unknown as Record<string, unknown>), accounts })
+const keyAccount = { code: 'bkey', accountId: B, region: 'us-east-1', auth: 'apiKey', enabled: true, weight: 50, models: ['openai.gpt-6-astra'] }
+
+describe('account key route (write-only)', () => {
+  it('stores a long-term key with an optional expiry; GET answers set, last 4, kind and dates, never the key', async () => {
+    const s = deployed()
+    const r = await put(s, 'bkey', { key: LONG, accountId: B, region: 'us-east-1', expiresAt: '2027-03-01T00:00:00Z' })
+    expect(r.status, JSON.stringify(r.body)).toBe(200)
+    expect(r.body).toEqual({ set: true, updatedAt: '2026-12-21T06:00:00.000Z', last4: LONG.slice(-4), kind: 'long-term', expiresAt: '2027-03-01T00:00:00.000Z', accountId: B, region: 'us-east-1' })
+    const stored = s.keys.values.get('llmar/accounts/bkey')
+    expect(JSON.parse(stored!.value)).toEqual({ v: 1, key: LONG, kind: 'long-term', accountId: B, region: 'us-east-1', expiresAt: '2027-03-01T00:00:00.000Z', savedAt: '2026-12-21T06:00:00.000Z' })
+    const g = await call(s.handler, ev('GET', '/api/admin/accounts/bkey/key'))
+    expect(g.body).toEqual(r.body)
+    for (const x of [r, g]) expect(JSON.stringify(x.body)).not.toContain(LONG.slice(4, 20))
+    expect(s.lookups).toEqual([]) // a long-term key's account is never looked up
+    const audits = JSON.stringify(s.console.audit)
+    expect(audits).not.toContain(LONG.slice(4, 20))
+  })
+  it('checks a short-term key: decoded Region and expiry, then its account with sts:GetAccessKeyInfo', async () => {
+    const s = deployed()
+    const r = await put(s, 'bkey', { key: short(), accountId: B, region: 'us-east-1' })
+    expect(r.status, JSON.stringify(r.body)).toBe(200)
+    expect(r.body).toMatchObject({ kind: 'short-term', expiresAt: '2026-12-21T06:50:00.000Z' })
+    expect(s.lookups).toEqual(['ASIAFAKEFAKEFAKEFAKE'])
+    const codes = async (body: unknown, setupOver?: Parameters<typeof deployed>[0]) => { const x = await put(deployed(setupOver), 'bkey', body); return [x.status, x.body.error?.code] }
+    expect(await codes({ key: short({ region: 'us-west-2' }), accountId: B, region: 'us-east-1' })).toEqual([400, 'key-region-mismatch'])
+    expect(await codes({ key: short({ date: '20261221T040000Z' }), accountId: B, region: 'us-east-1' })).toEqual([400, 'key-expired'])
+    expect(await codes({ key: short(), accountId: B, region: 'us-east-1' }, { owner: '444444444444' })).toEqual([400, 'key-account-mismatch'])
+    expect(await codes({ key: short(), accountId: B, region: 'us-east-1' }, { owner: Object.assign(new Error('x'), { name: 'InvalidClientTokenId' }) })).toEqual([502, 'sts-unavailable'])
+    expect(await codes({ key: short(), accountId: B, region: 'us-east-1', expiresAt: '2027-01-01T00:00:00Z' })).toEqual([400, 'bad-request'])
+  })
+  it('refuses keys outside the boundary, the Home account, bad keys and bad dates; messages never quote the key', async () => {
+    const s = deployed()
+    for (const [body, code] of [
+      [{ key: LONG, accountId: '444444444444', region: 'us-east-1' }, 'account-outside-boundary'],
+      [{ key: LONG, accountId: HOME, region: 'us-east-1' }, 'account-outside-boundary'],
+      [{ key: LONG, accountId: B, region: 'eu-west-1' }, 'account-outside-boundary'],
+      [{ key: 'sk-not-bedrock-0000', accountId: B, region: 'us-east-1' }, 'bad-key'],
+      [{ key: LONG, accountId: B, region: 'us-east-1', expiresAt: '2020-01-01T00:00:00Z' }, 'bad-request'],
+      [{ key: LONG, accountId: B, region: 'us-east-1', extra: 1 }, 'bad-request'],
+      [{ key: `${LONG} x`, accountId: B, region: 'us-east-1' }, 'bad-request'],
+    ] as const) {
+      const r = await put(s, 'bkey', body)
+      expect([r.status, r.body.error?.code], JSON.stringify(body).slice(0, 60)).toEqual([400, code])
+      expect(JSON.stringify(r.body)).not.toContain(LONG.slice(4, 20))
+    }
+    expect(s.keys.values.size).toBe(0)
+    expect((await put(s, 'home', { key: LONG, accountId: B, region: 'us-east-1' })).status).toBe(400)
+  })
+  it('DELETE schedules deletion with a 7-day window; without the deploy flag every key route answers 503', async () => {
+    const s = deployed()
+    await put(s, 'bkey', { key: LONG, accountId: B, region: 'us-east-1' })
+    const d = await call(s.handler, ev('DELETE', '/api/admin/accounts/bkey/key'))
+    expect(d.body).toEqual({ set: false })
+    expect(s.keys.values.get('llmar/accounts/bkey')?.deleted).toEqual({ recoveryDays: 7 })
+    expect((await call(s.handler, ev('GET', '/api/admin/accounts/bkey/key'))).body).toEqual({ set: false })
+    const off = deployed({ apiKeys: false })
+    for (const [m, body] of [['GET', undefined], ['PUT', { key: LONG, accountId: B, region: 'us-east-1' }], ['DELETE', undefined]] as const) {
+      const r = await call(off.handler, ev(m, '/api/admin/accounts/bkey/key', body ? { body } : {}))
+      expect([r.status, r.body.error?.code]).toEqual([503, 'account-keys-unavailable'])
+    }
+    expect((await call(off.handler, ev('GET', '/api/admin/accounts'))).body.apiKeys).toBe(false)
+    expect((await call(s.handler, ev('GET', '/api/admin/accounts'))).body.apiKeys).toBe(true)
+  })
+})
+
+describe('API key Accounts in the configuration', () => {
+  const validate = (s: Setup, document: unknown) => call(s.handler, ev('POST', '/api/admin/config/validate', { body: { document } }))
+  it('validates with the deploy flag, refused without it', async () => {
+    expect((await validate(deployed(), docWith({ accounts: [keyAccount] }))).body).toMatchObject({ ok: true })
+    const r = await validate(deployed({ apiKeys: false }), docWith({ accounts: [keyAccount] }))
+    expect(r.body.ok).toBe(false)
+    expect(JSON.stringify(r.body.issues)).toContain('mantleApiKeys=on')
+  })
+  it('an activation that removes an API key Account schedules its key for deletion; others keep theirs', async () => {
+    const s = deployed()
+    await put(s, 'bkey', { key: LONG, accountId: B, region: 'us-east-1' })
+    const act = (document: unknown, baseVersion: string) => call(s.handler, ev('POST', '/api/admin/config/activate', { body: { document, comment: 'keys', baseVersion } }))
+    const first = await act(docWith({ accounts: [keyAccount] }), BAKED)
+    expect(first.status, JSON.stringify(first.body)).toBe(201)
+    expect(s.keys.values.get('llmar/accounts/bkey')?.deleted).toBeUndefined()
+    // The config document never holds the key.
+    expect(JSON.stringify([...s.objects.objects.values()])).not.toContain(LONG.slice(4, 20))
+    const second = await act(docWith({ accounts: [] }), first.body.version.version)
+    expect(second.status, JSON.stringify(second.body)).toBe(201)
+    expect(s.keys.values.get('llmar/accounts/bkey')?.deleted).toEqual({ recoveryDays: 7 })
+  })
+})

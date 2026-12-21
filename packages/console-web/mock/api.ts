@@ -4,17 +4,18 @@
 // token's sub (another principal's ids → 404). Bound to 127.0.0.1 by server.ts.
 
 import type {
-  AccountsSectionDoc, AccountsView, ActivateRequest, ApiErrorBody, AuditQuery, Baseline, BudgetsPatch, BudgetStatus, Cap, ClientPatch, ConfigDocument, ConfigSectionName, ConfigState, CreateClientRequest, DeploymentSettings, ReportedConfig, RouterMode, SettingSource,
+  AccountKeyStatus, AccountsSectionDoc, AccountsView, ActivateRequest, ApiErrorBody, AuditQuery, Baseline, BudgetsPatch, BudgetStatus, Cap, ClientPatch, ConfigDocument, ConfigSectionName, ConfigState, CreateClientRequest, DeploymentSettings, ReportedConfig, RouterMode, SettingSource,
   DeploymentInfo, Dialect, HealthRange, HealthReport, InviteRequest, LaneBinding, Member, MemberDetail, MemberPatch, PrincipalKey, Profile, RecordQuery, Role,
   SaveDraftRequest, SavingsQuery, Series, SettingsPatch, SetupInfo, StatusClass, Tier, UsageDimension, UsageQuery, ValidateRequest, TranslateRulesRequest, TranslateRulesResponse,
 } from '@auto-router/console-contract'
+import { parseAccountKey } from '@auto-router/pricing'
 import { allowed, isDay, maskExternalIds, unmaskExternalIds, matchRoute, qBool, qList, qStr } from '@auto-router/console-contract'
 import { guardedModelIds, isLaneName } from '@auto-router/core'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { filterRecords, savingsReport, scope, session, summaryOf, usageReport } from './aggregate.ts'
 import { CatalogHttpError, createCatalogRoutes, currentCatalog, effectiveUniverse } from './catalog.ts'
-import { configVersion, PREFIX, REGION, rng, type MockDb } from './data.ts'
+import { configVersion, PREFIX, REGION, rng, type MockAccountKey, type MockDb } from './data.ts'
 
 /** The mock deployment's Account boundary (ADR 0007): one other AWS account and us-east-1. Fake ids. */
 export const MOCK_HOME_ACCOUNT = '000000000000'
@@ -122,7 +123,7 @@ export function createApi(o: ApiOptions) {
   const validatorFor = (doc: unknown, c = cat()) => {
     const d = (typeof doc === 'object' && doc !== null ? doc : undefined) as ConfigDocument | undefined
     return interimValidator({ catalog: routed(c, d), universe: routable(d), packs: db.packs.packs, providers: providerCtx(),
-      accounts: { boundary: MOCK_ACCOUNT_BOUNDARY, homeAccountId: MOCK_HOME_ACCOUNT, deployRegion: REGION } })
+      accounts: { boundary: MOCK_ACCOUNT_BOUNDARY, homeAccountId: MOCK_HOME_ACCOUNT, deployRegion: REGION, apiKeys: true } })
   }
   const validator = { validate: (doc: unknown) => validatorFor(doc).validate(doc),
     effects: (prev: ConfigDocument, next: ConfigDocument) => validatorFor(next).effects(prev, next) }
@@ -753,7 +754,41 @@ export function createApi(o: ApiOptions) {
       case 'admin.accounts.get': {
         const section = (inForce() as { accounts?: AccountsSectionDoc }).accounts
         return [200, { boundary: MOCK_ACCOUNT_BOUNDARY, home: { code: 'home', accountId: MOCK_HOME_ACCOUNT, region: REGION, weight: section?.homeWeight ?? 100 },
-          accounts: maskExternalIds({ accounts: section ?? { accounts: [] } }).accounts.accounts, source: section ? 'document' : 'none' } satisfies AccountsView]
+          accounts: maskExternalIds({ accounts: section ?? { accounts: [] } }).accounts.accounts, source: section ? 'document' : 'none', apiKeys: true } satisfies AccountsView]
+      }
+      // ADR 0008: write-only keys of API key Accounts (Secrets Manager <prefix>/accounts/<code>); the value is never
+      // returned. The mock decodes short-term keys like the API, and takes the body's account as the key's owner (no STS).
+      case 'admin.accounts.key.get': case 'admin.accounts.key.put': case 'admin.accounts.key.delete': {
+        const code = params.code ?? ''
+        if (!/^[a-z][a-z0-9-]{0,31}$/.test(code) || code === 'home') throw new HttpError(400, 'bad-request', 'code: an Account code')
+        const statusOf = (k: MockAccountKey | undefined): AccountKeyStatus => (k ? { set: true, updatedAt: k.updatedAt, last4: k.value.slice(-4), kind: k.kind,
+          ...(k.expiresAt ? { expiresAt: k.expiresAt } : {}), accountId: k.accountId, region: k.region } : { set: false })
+        if (id === 'admin.accounts.key.get') return [200, statusOf(db.accountKeys.get(code))]
+        if (id === 'admin.accounts.key.put') {
+          const b = asBody<{ key?: unknown; accountId?: unknown; region?: unknown; expiresAt?: unknown }>(await readJson(req))
+          const key = typeof b.key === 'string' ? b.key : ''
+          const parsed = parseAccountKey(key)
+          if (!parsed.ok) throw new HttpError(400, 'bad-key', `key: ${parsed.reason}`)
+          if (typeof b.accountId !== 'string' || !MOCK_ACCOUNT_BOUNDARY.accountIds.includes(b.accountId)) throw new HttpError(400, 'account-outside-boundary', 'accountId: outside the Account boundary')
+          if (typeof b.region !== 'string' || ![REGION, ...MOCK_ACCOUNT_BOUNDARY.regions].includes(b.region)) throw new HttpError(400, 'account-outside-boundary', 'region: outside the Account boundary')
+          let expiresAt: string | undefined
+          if (parsed.kind === 'short-term') {
+            if (parsed.region !== b.region) throw new HttpError(400, 'key-region-mismatch', `key: a short-term key for ${parsed.region}`)
+            if (Date.parse(parsed.expiresAt) <= Date.now()) throw new HttpError(400, 'key-expired', `key: expired at ${parsed.expiresAt}`)
+            expiresAt = parsed.expiresAt
+          } else if (b.expiresAt !== undefined) {
+            const t = typeof b.expiresAt === 'string' ? Date.parse(b.expiresAt) : Number.NaN
+            if (!Number.isFinite(t) || t <= Date.now()) throw new HttpError(400, 'bad-request', 'expiresAt: a future ISO 8601 date')
+            expiresAt = new Date(t).toISOString()
+          }
+          const k: MockAccountKey = { value: key, kind: parsed.kind, accountId: b.accountId, region: b.region, updatedAt: new Date().toISOString(), ...(expiresAt ? { expiresAt } : {}) }
+          db.accountKeys.set(code, k)
+          audit(c, 'account.key.set', `account:${code}`, `Set the ${parsed.kind} key of account ${code}`, { after: { action: 'set', account: code } })
+          return [200, statusOf(k)]
+        }
+        db.accountKeys.delete(code)
+        audit(c, 'account.key.delete', `account:${code}`, `Scheduled deletion of the key of account ${code}`, { after: { action: 'delete', account: code } })
+        return [200, { set: false }]
       }
       case 'admin.providers.get': {
         const s = sectionFor(inForce(), db.baked)

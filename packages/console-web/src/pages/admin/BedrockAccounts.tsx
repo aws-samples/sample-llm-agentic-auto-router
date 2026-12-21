@@ -3,7 +3,12 @@
 // deploy Region) is always there and serves every catalog model of its Region; only its weight can change (down to 0).
 // The deployment's Account boundary is shown read-only: it is a deploy decision the IAM policies and VPC endpoints
 // enforce, and the router's validator refuses an Account outside it.
+// API key Accounts (ADR 0008; the deployment's -c mantleApiKeys=on): Account auth `apiKey` instead of a role. Their key
+// is not part of the configuration: the Key action writes it to Secrets Manager (write-only; the page shows only set,
+// its last 4 characters, the save time, its kind and expiry), checked against the account id and Region in the table.
 import Alert from '@cloudscape-design/components/alert'
+import DatePicker from '@cloudscape-design/components/date-picker'
+import StatusIndicator from '@cloudscape-design/components/status-indicator'
 import Box from '@cloudscape-design/components/box'
 import Button from '@cloudscape-design/components/button'
 import ColumnLayout from '@cloudscape-design/components/column-layout'
@@ -21,10 +26,12 @@ import Table from '@cloudscape-design/components/table'
 import Toggle from '@cloudscape-design/components/toggle'
 import type { AccountsSectionDoc, AccountsView, BedrockAccountDoc, ConfigDocument, ConfigState, ValidationIssue } from '@auto-router/console-contract'
 import { useEffect, useState } from 'react'
-import { useAccounts, useConfig, useValidateConfig } from '../../api/hooks.ts'
+import { ApiError } from '../../api/client.ts'
+import { useAccountKey, useAccounts, useConfig, useDeleteAccountKey, usePutAccountKey, useValidateConfig } from '../../api/hooks.ts'
+import { useFlash } from '../../app/flash.tsx'
 import { DeliveryBanner } from '../../components/delivery.tsx'
 import { QueryView } from '../../components/states.tsx'
-import { Mono } from '../../components/values.tsx'
+import { Mono, useTime } from '../../components/values.tsx'
 import { useI18n } from '../../i18n/I18n.tsx'
 import { ActivateModal } from './Policy.tsx'
 
@@ -33,6 +40,10 @@ const ACCOUNT_RE = /^\d{12}$/
 const opt = (v: string, label?: string) => ({ value: v, label: label ?? v })
 export const newAccount = (region: string): BedrockAccountDoc => ({ code: '', accountId: '', region, enabled: true, weight: 100, models: [] })
 const roleName = (arn: string | undefined): string => (arn ? arn.slice(arn.lastIndexOf('/') + 1) : '')
+/** The models an API key Account may list (ADR 0008): Mantle models whose every dialect is an OpenAI one. */
+const API_KEY_DIALECTS = new Set(['openai-chat', 'openai-responses'])
+export const apiKeyModel = (m: { provider?: string; service?: string; dialects: readonly string[] }): boolean =>
+  !m.provider && m.service === 'mantle' && m.dialects.length > 0 && m.dialects.every((d) => API_KEY_DIALECTS.has(d))
 const underAccount = (issues: readonly ValidationIssue[], i: number) => issues.filter((x) => x.path === `/accounts/accounts/${i}` || x.path.startsWith(`/accounts/accounts/${i}/`))
 
 export default function BedrockAccounts() {
@@ -54,6 +65,7 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
   const [homeWeight, setHomeWeight] = useState<number>(start.homeWeight ?? view.home.weight)
   const [list, setList] = useState<BedrockAccountDoc[]>(() => structuredClone(start.accounts))
   const [editing, setEditing] = useState<{ index: number | undefined; draft: BedrockAccountDoc } | undefined>()
+  const [keyFor, setKeyFor] = useState<BedrockAccountDoc | undefined>()
   const [activating, setActivating] = useState(false)
   const validate = useValidateConfig()
   useEffect(() => { setList(structuredClone(start.accounts)); setHomeWeight(start.homeWeight ?? view.home.weight) }, [cfg.active.version])
@@ -65,6 +77,7 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
   const sectionIssues = issues.filter((x) => x.path.startsWith('/accounts') && !/^\/accounts\/accounts\/\d+(\/|$)/.test(x.path))
   const regions = [view.home.region, ...view.boundary.regions]
   const models = cfg.catalog.models.filter((m) => !m.provider).map((m) => m.modelId)
+  const keyModels = cfg.catalog.models.filter(apiKeyModel).map((m) => m.modelId)
   return (
     <ContentLayout header={<Header variant="h1" description={t('accounts.description')} actions={
       <SpaceBetween direction="horizontal" size="xs">
@@ -100,7 +113,8 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
             { id: 'code', header: t('accounts.col.code'), isRowHeader: true, cell: (a) => <Mono>{a.code}</Mono> },
             { id: 'account', header: t('accounts.col.account'), cell: (a) => <Mono>{a.accountId}</Mono> },
             { id: 'region', header: t('accounts.col.region'), cell: (a) => a.region },
-            { id: 'role', header: t('accounts.col.role'), cell: (a) => (a.roleArn ? <Mono>{roleName(a.roleArn)}</Mono> : t('accounts.role.taskRole')) },
+            { id: 'auth', header: t('accounts.col.auth'), cell: (a) => (a.auth === 'apiKey' ? <KeyCell code={a.code} apiKeys={view.apiKeys} /> : t('accounts.auth.role')) },
+            { id: 'role', header: t('accounts.col.role'), cell: (a) => (a.auth === 'apiKey' ? '—' : a.roleArn ? <Mono>{roleName(a.roleArn)}</Mono> : t('accounts.role.taskRole')) },
             { id: 'enabled', header: t('accounts.col.enabled'), cell: (a) => (a.enabled ? t('common.yes') : t('common.no')) },
             { id: 'weight', header: t('accounts.col.weight'), cell: (a) => a.weight },
             { id: 'models', header: t('accounts.col.models'), cell: (a) => a.models.length },
@@ -108,17 +122,19 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
             { id: 'actions', header: t('models.col.actions'), cell: (a) => (
               <SpaceBetween direction="horizontal" size="xs">
                 <Button variant="inline-link" onClick={() => setEditing({ index: list.indexOf(a), draft: structuredClone(a) })}>{t('common.edit')}</Button>
+                {a.auth === 'apiKey' && <Button variant="inline-link" onClick={() => setKeyFor(a)}>{t('accounts.key')}</Button>}
                 <Button variant="inline-link" onClick={() => setList((cur) => cur.filter((x) => x !== a))}>{t('accounts.remove')}</Button>
               </SpaceBetween>
             ) },
           ]} />
       </SpaceBetween>
       {editing && (
-        <AccountModal initial={editing.draft} isNew={editing.index === undefined} homeAccountId={view.home.accountId} regions={regions} models={models}
+        <AccountModal initial={editing.draft} isNew={editing.index === undefined} homeAccountId={view.home.accountId} regions={regions} models={models} keyModels={keyModels} apiKeys={view.apiKeys}
           taken={list.filter((_, k) => k !== editing.index).map((x) => x.code)} issues={editing.index === undefined ? [] : underAccount(issues, editing.index)}
           onClose={() => setEditing(undefined)}
           onSave={(a) => { setList((cur) => (editing.index === undefined ? [...cur, a] : cur.map((x, k) => (k === editing.index ? a : x)))); setEditing(undefined) }} />
       )}
+      {keyFor && <KeyModal account={keyFor} apiKeys={view.apiKeys} onClose={() => setKeyFor(undefined)} />}
       {activating && (
         <ActivateModal prev={cfg.active.document} next={next} result={validate.data} validating={validate.isPending} validateError={validate.error} baseVersion={cfg.active.version}
           onClose={() => setActivating(false)} onConflict={() => setActivating(false)} />
@@ -127,19 +143,26 @@ function Editor({ cfg, view }: { cfg: ConfigState; view: AccountsView }) {
   )
 }
 
-function AccountModal({ initial, isNew, homeAccountId, regions, models, taken, issues, onSave, onClose }: {
-  initial: BedrockAccountDoc; isNew: boolean; homeAccountId: string; regions: string[]; models: string[]; taken: string[]; issues: ValidationIssue[]
+function AccountModal({ initial, isNew, homeAccountId, regions, models, keyModels, apiKeys, taken, issues, onSave, onClose }: {
+  initial: BedrockAccountDoc; isNew: boolean; homeAccountId: string; regions: string[]; models: string[]; keyModels: string[]; apiKeys: boolean; taken: string[]; issues: ValidationIssue[]
   onSave: (a: BedrockAccountDoc) => void; onClose: () => void
 }) {
   const { t } = useI18n()
   const [a, setA] = useState<BedrockAccountDoc>(initial)
   const set = (fn: (d: BedrockAccountDoc) => void) => setA((cur) => { const d = structuredClone(cur); fn(d); return d })
   const home = a.accountId === homeAccountId
+  const keyAuth = a.auth === 'apiKey'
   const fieldError = (f: string) => { const hits = issues.filter((x) => x.path.split('/')[4] === f); return hits.length ? hits.map((x) => x.message).join('; ') : undefined }
   const codeError = !CODE_RE.test(a.code) || a.code === 'home' ? t('accounts.form.code.invalid') : taken.includes(a.code) ? t('accounts.form.code.taken') : undefined
-  const ok = !codeError && ACCOUNT_RE.test(a.accountId) && (home || (!!a.roleArn && !!a.externalId))
-  // An Account in the Home AWS account is signed by the task role: no role, no ExternalId.
-  const tidy = (x: BedrockAccountDoc): BedrockAccountDoc => { const out = structuredClone(x); if (out.accountId === homeAccountId) { delete out.roleArn; delete out.externalId } return out }
+  const ok = !codeError && ACCOUNT_RE.test(a.accountId) && (keyAuth ? !home : home || (!!a.roleArn && !!a.externalId))
+  // An Account in the Home AWS account is signed by the task role, an API key Account by its key: no role, no ExternalId.
+  const tidy = (x: BedrockAccountDoc): BedrockAccountDoc => {
+    const out = structuredClone(x)
+    if (out.accountId === homeAccountId || out.auth === 'apiKey') { delete out.roleArn; delete out.externalId }
+    if (out.auth !== 'apiKey') delete out.auth // absent = role: documents stay as they were
+    return out
+  }
+  const choices = keyAuth ? keyModels : models
   return (
     <Modal visible size="large" onDismiss={onClose} header={isNew ? t('accounts.form.title.new') : t('accounts.form.title.edit', { code: initial.code })}
       footer={<Box float="right"><SpaceBetween direction="horizontal" size="xs">
@@ -159,25 +182,111 @@ function AccountModal({ initial, isNew, homeAccountId, regions, models, taken, i
         <FormField label={t('accounts.col.weight')} errorText={fieldError('weight')}>
           <Input type="number" value={String(a.weight)} onChange={(e) => { const n = Number(e.detail.value); if (Number.isInteger(n) && n >= 0 && n <= 1000) set((d) => { d.weight = n }) }} />
         </FormField>
-        {!home && (
+        {(apiKeys || keyAuth) && (
+          <FormField data-testid="account-auth" label={t('accounts.form.auth')} description={t('accounts.form.auth.help')} errorText={fieldError('auth') ?? (keyAuth && home ? t('accounts.form.apiKey.home') : undefined)}>
+            <Select selectedOption={opt(keyAuth ? 'apiKey' : 'role', t(keyAuth ? 'accounts.auth.apiKey' : 'accounts.auth.role'))}
+              options={[opt('role', t('accounts.auth.role')), opt('apiKey', t('accounts.auth.apiKey'))]}
+              onChange={(e) => set((d) => { if (e.detail.selectedOption.value === 'apiKey') { d.auth = 'apiKey'; d.models = d.models.filter((m) => keyModels.includes(m)) } else delete d.auth })} />
+          </FormField>
+        )}
+        {keyAuth && <Box color="text-body-secondary">{t('accounts.form.apiKey.note')}</Box>}
+        {!home && !keyAuth && (
           <FormField label={t('accounts.form.roleArn')} description={t('accounts.form.roleArn.help')} errorText={fieldError('roleArn')}>
             <Input value={a.roleArn ?? ''} onChange={(e) => set((d) => { d.roleArn = e.detail.value.trim() })} />
           </FormField>
         )}
-        {!home && (
+        {!home && !keyAuth && (
           <FormField label={t('accounts.form.externalId')} description={t('accounts.form.externalId.help')} errorText={fieldError('externalId')}>
             <Input value={a.externalId ?? ''} autoComplete={false} spellcheck={false} onChange={(e) => set((d) => { d.externalId = e.detail.value.trim() })} />
           </FormField>
         )}
-        {home && <Box color="text-body-secondary">{t('accounts.form.home')}</Box>}
+        {home && !keyAuth && <Box color="text-body-secondary">{t('accounts.form.home')}</Box>}
         <FormField label={t('accounts.col.enabled')}>
           <Toggle checked={a.enabled} onChange={(e) => set((d) => { d.enabled = e.detail.checked })}>{a.enabled ? t('common.yes') : t('common.no')}</Toggle>
         </FormField>
       </ColumnLayout>
       <FormField label={t('accounts.col.models')} description={t('accounts.form.models.help')} errorText={fieldError('models')}>
-        <Multiselect selectedOptions={a.models.map((m) => opt(m))} options={models.map((m) => opt(m))} filteringType="auto"
+        <Multiselect selectedOptions={a.models.map((m) => opt(m))} options={choices.map((m) => opt(m))} filteringType="auto"
           onChange={(e) => set((d) => { d.models = e.detail.selectedOptions.map((o) => o.value as string) })} />
       </FormField>
+    </Modal>
+  )
+}
+
+/** The auth cell of an API key Account: "API key", marked temporary for a short-term key, with its last 4 characters. */
+function KeyCell({ code, apiKeys }: { code: string; apiKeys: boolean }) {
+  const { t } = useI18n()
+  const s = useAccountKey(code, apiKeys).data
+  const label = s?.kind === 'short-term' ? t('accounts.auth.temporary') : t('accounts.auth.apiKey')
+  if (!s) return <>{label}</>
+  return s.set
+    ? <StatusIndicator type={s.kind === 'short-term' ? 'pending' : 'success'}>{label} <Mono>{`…${s.last4 ?? ''}`}</Mono></StatusIndicator>
+    : <StatusIndicator type="warning">{label}</StatusIndicator>
+}
+
+/**
+ * An API key Account's key (ADR 0008), write-only: a password input never prefilled, an optional expiry date for a
+ * long-term key, the stored status (set, last 4, save time, kind, expiry) and removal. The key is checked against the
+ * account id and Region of `account` as the table shows them (they may not be activated yet).
+ */
+function KeyModal({ account, apiKeys, onClose }: { account: BedrockAccountDoc; apiKeys: boolean; onClose: () => void }) {
+  const { t } = useI18n()
+  const time = useTime()
+  const flash = useFlash()
+  const status = useAccountKey(account.code, apiKeys)
+  const put = usePutAccountKey()
+  const del = useDeleteAccountKey()
+  const [value, setValue] = useState('')
+  const [expires, setExpires] = useState('')
+  const [confirm, setConfirm] = useState(false)
+  const failed = (e: unknown) => flash.push({ type: 'error', content: e instanceof ApiError && e.code === 'account-keys-unavailable' ? t('accounts.key.unavailable')
+    : t('accounts.key.failed', { message: e instanceof ApiError ? e.message : '' }) })
+  const longTerm = value.startsWith('ABSK')
+  const s = status.data
+  const save = () => put.mutate({ code: account.code, key: value, accountId: account.accountId, region: account.region,
+    ...(longTerm && expires ? { expiresAt: `${expires}T00:00:00.000Z` } : {}) }, {
+    onSuccess: () => { setValue(''); setExpires(''); flash.push({ type: 'success', content: t('accounts.key.saved', { code: account.code }) }) },
+    onError: failed,
+  })
+  return (
+    <Modal visible size="medium" onDismiss={onClose} header={t('accounts.key.title', { code: account.code })} data-testid="account-key-modal"
+      footer={<Box float="right"><Button variant="link" onClick={onClose}>{t('common.close')}</Button></Box>}>
+      {!apiKeys ? <Alert type="info">{t('accounts.key.unavailable')}</Alert> : (
+        <SpaceBetween size="m">
+          {s && (s.set
+            ? <SpaceBetween size="xxs">
+                <StatusIndicator type="success">{t('accounts.key.set', { last4: s.last4 ?? '????', at: s.updatedAt ? time(s.updatedAt) : '—' })}</StatusIndicator>
+                {s.kind && <Box>{t(`accounts.key.kind.${s.kind}`)}{' · '}{s.expiresAt ? t('accounts.key.expiresAt', { at: time(s.expiresAt) }) : t('accounts.key.noExpiry')}</Box>}
+                {(s.accountId !== undefined && s.accountId !== account.accountId) || (s.region !== undefined && s.region !== account.region)
+                  ? <Alert type="warning">{t('accounts.key.mismatch', { accountId: s.accountId ?? '—', region: s.region ?? '—' })}</Alert> : null}
+              </SpaceBetween>
+            : <StatusIndicator type="warning">{t('accounts.key.notSet')}</StatusIndicator>)}
+          <FormField label={t('accounts.key.input')} description={t('accounts.key.help')}>
+            <Input type="password" value={value} autoComplete={false} spellcheck={false} ariaLabel={t('accounts.key.input')} onChange={(e) => setValue(e.detail.value.trim())} />
+          </FormField>
+          {longTerm && (
+            <FormField label={t('accounts.key.expires')} description={t('accounts.key.expires.help')}>
+              <DatePicker value={expires} placeholder="YYYY/MM/DD" onChange={(e) => setExpires(e.detail.value)} />
+            </FormField>
+          )}
+          <SpaceBetween direction="horizontal" size="xs">
+            <Button variant="primary" disabled={value.length === 0} loading={put.isPending} onClick={save}>{t('accounts.key.save')}</Button>
+            {s?.set && <Button onClick={() => setConfirm(true)}>{t('accounts.key.remove')}</Button>}
+          </SpaceBetween>
+        </SpaceBetween>
+      )}
+      {confirm && (
+        <Modal visible onDismiss={() => setConfirm(false)} header={t('accounts.key.confirm.title', { code: account.code })}
+          footer={<Box float="right"><SpaceBetween direction="horizontal" size="xs">
+            <Button variant="link" onClick={() => setConfirm(false)}>{t('common.cancel')}</Button>
+            <Button variant="primary" loading={del.isPending} onClick={() => del.mutate({ code: account.code }, {
+              onSuccess: () => { setConfirm(false); flash.push({ type: 'success', content: t('accounts.key.removed', { code: account.code }) }) },
+              onError: (e) => { setConfirm(false); failed(e) },
+            })}>{t('accounts.key.remove')}</Button>
+          </SpaceBetween></Box>}>
+          {t('accounts.key.confirm.body')}
+        </Modal>
+      )}
     </Modal>
   )
 }

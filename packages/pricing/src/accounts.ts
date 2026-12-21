@@ -6,10 +6,12 @@
 // The Home account (the deploy account in the deploy Region) is implicit: always present, code `home`, every model of
 // the catalog that the deploy Region offers; the section may only set its weight (`homeWeight`, down to 0).
 // An Account in the Home AWS account but another Region is signed by the task role itself (no role, no ExternalId).
-// Any other Account names a role inside the boundary and an ExternalId; the router assumes it through STS.
+// Any other Account names a role inside the boundary and an ExternalId; the router assumes it through STS. Or, with
+// Account auth `apiKey` (ADR 0008; the deployment's -c mantleApiKeys=on), it has no role: the router calls Mantle's
+// OpenAI dialects with a Bedrock API key the console stored write-only in Secrets Manager (account-keys.ts).
 import { isObject, serviceOf } from './catalog.ts'
 import { CatalogError } from './errors.ts'
-import type { ModelPrice, PriceCatalog } from './types.ts'
+import type { Dialect, ModelPrice, PriceCatalog } from './types.ts'
 
 /** The deployment's Account boundary (-c accountIds / accountOrgIds / accountRolePrefix / accountRegions). */
 export interface AccountBoundary {
@@ -23,11 +25,20 @@ export interface AccountBoundary {
   regions: string[]
 }
 
+/** How the router authenticates to an Account (ADR 0008). Absent = `role`. */
+export type AccountAuth = 'role' | 'apiKey'
+export const ACCOUNT_AUTHS: readonly AccountAuth[] = ['role', 'apiKey']
+
 export interface BedrockAccount {
   /** Short name used in logs and metrics (never the account id). */
   code: string
   accountId: string
   region: string
+  /**
+   * `role` (absent): the task role, or AssumeRole into `roleArn`. `apiKey`: a Bedrock API key in the secret
+   * `<prefix>/accounts/<code>` (no roleArn, no ExternalId), Mantle OpenAI-dialect models only.
+   */
+  auth?: AccountAuth
   /** The role the router assumes; absent for an Account in the Home AWS account (the task role signs). */
   roleArn?: string
   /** STS ExternalId of `roleArn` (confused-deputy guard); required with a role, never logged. */
@@ -85,6 +96,8 @@ export interface AccountsContext {
   deployRegion: string
   /** The effective catalog; absent = model lists are checked for shape only. */
   catalog?: PriceCatalog
+  /** The deployment allows API key Accounts (-c mantleApiKeys=on: the Mantle endpoints admit bearer calls; ADR 0008). */
+  apiKeys?: boolean
   /**
    * Where a model the catalog no longer serves for an Account goes (not in it, not a Bedrock model, not offered in the
    * Account's Region). Absent: an issue (the console refuses the document). The router passes a warning sink, so a
@@ -98,12 +111,23 @@ export interface AccountsContext {
  * offers it there (a Bedrock model; outside the deploy Region a Mantle model of that Region; ADR 0007). The check
  * accountsIssues makes, for documents whose model lists the catalog has since moved past.
  */
-export function accountServes(account: Pick<BedrockAccount, 'region' | 'models'>, model: string, m: ModelPrice | undefined, deployRegion: string): boolean {
+export function accountServes(account: Pick<BedrockAccount, 'region' | 'models' | 'auth'>, model: string, m: ModelPrice | undefined, deployRegion: string): boolean {
   if (!account.models.includes(model) || m === undefined) return false
   if ((m.provider ?? 'bedrock') !== 'bedrock' || model.includes('/')) return false
   if (account.region !== deployRegion && serviceOf(m) !== 'mantle') return false
+  if (isApiKeyAccount(account) && !apiKeyServable(m)) return false
   return modelRegions(m, deployRegion).includes(account.region)
 }
+
+/** An Account whose auth is a Bedrock API key (ADR 0008). */
+export const isApiKeyAccount = (a: Pick<BedrockAccount, 'auth'>): boolean => a.auth === 'apiKey'
+
+/** The dialects an API key Account serves: Mantle's OpenAI ones (`Authorization: Bearer`; ADR 0008). */
+export const API_KEY_DIALECTS: readonly Dialect[] = ['openai-chat', 'openai-responses']
+
+/** Whether an API key Account can serve a catalog entry: a Mantle model whose every dialect is an OpenAI one. */
+export const apiKeyServable = (m: Pick<ModelPrice, 'service' | 'dialects'>): boolean =>
+  serviceOf(m) === 'mantle' && m.dialects.length > 0 && m.dialects.every((d) => API_KEY_DIALECTS.includes(d))
 
 /** The Regions where a catalog entry can be served: Mantle `regions`, else the catalog's (deploy) Region. */
 export function modelRegions(m: Pick<ModelPrice, 'service' | 'regions'>, deployRegion: string): string[] {
@@ -137,7 +161,9 @@ export function accountsIssues(section: unknown, ctx: AccountsContext): string[]
     const a = raw as Record<string, unknown>
     const name = typeof a.code === 'string' && ACCOUNT_CODE_PATTERN.test(a.code) ? a.code : undefined
     const at = `accounts.accounts[${i}]${name ? ` (${name})` : ''}`
-    for (const k of Object.keys(a)) if (!['code', 'accountId', 'region', 'roleArn', 'externalId', 'enabled', 'weight', 'models'].includes(k)) issues.push(`${at}.${k.slice(0, 40)}: unknown field`)
+    for (const k of Object.keys(a)) if (!['code', 'accountId', 'region', 'auth', 'roleArn', 'externalId', 'enabled', 'weight', 'models'].includes(k)) issues.push(`${at}.${k.slice(0, 40)}: unknown field`)
+    if (a.auth !== undefined && !ACCOUNT_AUTHS.includes(a.auth as AccountAuth)) issues.push(`${at}.auth: ${ACCOUNT_AUTHS.join(' | ')} (absent = role)`)
+    const apiKey = a.auth === 'apiKey'
     if (!name) issues.push(`${at}.code: ${ACCOUNT_CODE_PATTERN.source} required`)
     else if (name === HOME_ACCOUNT_CODE) issues.push(`${at}.code: '${HOME_ACCOUNT_CODE}' is the Home account (set its weight with homeWeight)`)
     else if (codes.has(name)) issues.push(`${at}.code: duplicate`)
@@ -154,11 +180,19 @@ export function accountsIssues(section: unknown, ctx: AccountsContext): string[]
       places.add(place)
     }
     if (region && region !== ctx.deployRegion && !b.regions.includes(region)) issues.push(`${at}.region: outside the Account boundary (allowed: ${[ctx.deployRegion, ...b.regions].join(', ')})`)
-    if (acct && !home) {
+    if (apiKey) {
+      // ADR 0008: the Mantle endpoints admit bearer calls by account (aws:PrincipalAccount / aws:PrincipalOrgID), never
+      // the Home AWS account's, and only with -c mantleApiKeys=on.
+      if (!ctx.apiKeys) issues.push(`${at}.auth: this deployment allows no API key Accounts (-c mantleApiKeys=on)`)
+      if (home) issues.push(`${at}.auth: the Home AWS account cannot be an API key Account (its Accounts are signed by the task role)`)
+      else if (acct && b.accountIds.length === 0 && b.orgIds.length === 0) issues.push(`${at}.accountId: this deployment allows no Accounts in other AWS accounts (Account boundary)`)
+      else if (acct && b.orgIds.length === 0 && !b.accountIds.includes(acct)) issues.push(`${at}.accountId: outside the Account boundary`)
+      if (a.roleArn !== undefined || a.externalId !== undefined) issues.push(`${at}: an API key Account has no roleArn and no externalId (its key is stored apart, write-only)`)
+    } else if (acct && !home) {
       if (!allowsOtherAccounts(b)) issues.push(`${at}.accountId: this deployment allows no Accounts in other AWS accounts (Account boundary)`)
       else if (b.orgIds.length === 0 && !b.accountIds.includes(acct)) issues.push(`${at}.accountId: outside the Account boundary`)
     }
-    if (home) {
+    if (apiKey) { /* no role: checked above */ } else if (home) {
       if (a.roleArn !== undefined || a.externalId !== undefined) issues.push(`${at}: an Account in the Home AWS account is signed by the task role (no roleArn, no externalId)`)
     } else if (acct) {
       const role = typeof a.roleArn === 'string' ? roleNameOf(a.roleArn, acct) : undefined
@@ -183,6 +217,7 @@ export function accountsIssues(section: unknown, ctx: AccountsContext): string[]
       // Outside the deploy Region the private path reaches bedrock-mantle only (ADR 0007): runtime models stay Home-Region.
       if (region !== ctx.deployRegion && serviceOf(m) !== 'mantle') stale(`${at}.models: '${shown}' is a bedrock-runtime model; an Account outside ${ctx.deployRegion} serves Mantle models only`)
       else if (!modelRegions(m, ctx.deployRegion).includes(region)) stale(`${at}.models: '${shown}' is not offered in ${region}`)
+      else if (apiKey && !apiKeyServable(m)) stale(`${at}.models: '${shown}' is not a Mantle model of the OpenAI dialects only (an API key Account serves Chat Completions and Responses on Mantle)`)
     }
   })
   return issues

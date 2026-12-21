@@ -194,3 +194,72 @@ describe('the Account role template (account side)', () => {
     expect(text).toContain("StringNotEquals: { 'aws:SourceVpce': !Ref RouterVpcEndpointIds }")
   })
 })
+
+describe('the API key user template (account side, ADR 0008)', () => {
+  const text = readFileSync(new URL('../templates/bedrock-account-key-user.yaml', import.meta.url), 'utf8')
+  it('one IAM user: CallWithBearerToken on *, CreateInference on the Region\'s default project; nothing else', () => {
+    expect(text.match(/Type: AWS::IAM::\w+/g)).toEqual(['Type: AWS::IAM::User'])
+    expect(text.match(/Action: [^\n]+/g)).toEqual(['Action: bedrock-mantle:CallWithBearerToken', 'Action: bedrock-mantle:CreateInference'])
+    expect(text).toContain("Resource: !Sub 'arn:${AWS::Partition}:bedrock-mantle:${MantleRegion}:${AWS::AccountId}:project/default'")
+    expect(text).not.toMatch(/LoginProfile|AccessKey|ManagedPolicyArns|AmazonBedrock/)
+  })
+})
+
+describe('API key Accounts (-c mantleApiKeys=on, ADR 0008)', () => {
+  const KEYS = { ...ACCTS, mantleApiKeys: 'on', providerEgressMode: 'nat-dns', providerEgressAzs: '1', providerHosts: '*' }
+  const bearer = { Principal: '*', Action: ['bedrock-mantle:CallWithBearerToken', 'bedrock-mantle:CreateInference'], Resource: '*', Condition: { StringEquals: { 'aws:PrincipalAccount': [B, C] } } }
+  const endpoint = (res: Res, svc: string) => ofType(res, 'AWS::EC2::VPCEndpoint').find(([, x]) => JSON.stringify(x.Properties?.ServiceName).includes(svc))?.[1]
+  const envOf = (res: Res) => Object.fromEntries(ofType(res, 'AWS::ECS::TaskDefinition')[0]![1].Properties!.ContainerDefinitions[0].Environment.map((x: any) => [x.Name, x.Value]))
+  it('settings: off by default; on needs other accounts and a Mantle endpoint', () => {
+    expect(settings(ACCTS).mantleApiKeys).toBe(false)
+    expect(settings({ ...ACCTS, mantleApiKeys: 'on' }).mantleApiKeys).toBe(true)
+    expect(() => settings({ mantle: 'on', mantleApiKeys: 'on' })).toThrow(/accountIds or accountOrgIds/)
+    expect(() => settings({ accountIds: B, mantleApiKeys: 'on' })).toThrow(/bedrock-mantle endpoint/)
+    expect(() => settings({ ...ACCTS, mantleApiKeys: 'yes' })).toThrow(/mantleApiKeys/)
+  })
+  const on = router(settings(KEYS), true)
+  const off = router(settings({ ...KEYS, mantleApiKeys: 'off' }))
+  it('synthesizes with cdk-nag', () => { expect(() => on.app.synth()).not.toThrow() })
+  it('the deploy Region\'s bedrock-mantle endpoint admits bearer calls of the boundary\'s accounts only with the flag; bedrock-runtime never', () => {
+    expect(endpoint(on.res, 'bedrock-mantle')?.Properties?.PolicyDocument.Statement).toContainEqual(expect.objectContaining({ Sid: 'ApiKeyAccounts', ...bearer }))
+    expect(JSON.stringify(endpoint(off.res, 'bedrock-mantle'))).not.toContain('CallWithBearerToken')
+    expect(JSON.stringify(endpoint(on.res, 'bedrock-runtime'))).not.toContain('CallWithBearerToken')
+    // The existing statements are unchanged: the flag only adds one.
+    const without = (st: any[]) => st.filter((x) => x.Sid !== 'ApiKeyAccounts')
+    expect(without(endpoint(on.res, 'bedrock-mantle')?.Properties?.PolicyDocument.Statement)).toEqual(endpoint(off.res, 'bedrock-mantle')?.Properties?.PolicyDocument.Statement)
+  })
+  it('an Organization boundary: the statement conditions on aws:PrincipalOrgID', () => {
+    const org = router(settings({ accountOrgIds: 'o-abcdefghij', mantle: 'on', mantleApiKeys: 'on' })).res
+    expect(endpoint(org, 'bedrock-mantle')?.Properties?.PolicyDocument.Statement).toContainEqual(expect.objectContaining({ Sid: 'ApiKeyAccountsOrg', Condition: { StringEquals: { 'aws:PrincipalOrgID': ['o-abcdefghij'] } } }))
+  })
+  it('the task role reads <prefix>/accounts/* only through the secretsmanager endpoint, which admits only the task role', () => {
+    const pol = ofType(on.res, 'AWS::IAM::Policy').find(([id]) => id.startsWith('TaskRoleAccountKeys'))?.[1]
+    expect(pol?.Properties?.PolicyDocument.Statement).toEqual([expect.objectContaining({ Sid: 'AccountKeys', Action: 'secretsmanager:GetSecretValue',
+      Resource: { 'Fn::Join': ['', ['arn:', { Ref: 'AWS::Partition' }, ':secretsmanager:ap-southeast-1:', { Ref: 'AWS::AccountId' }, ':secret:llmar/accounts/*']] },
+      Condition: { StringEquals: { 'aws:SourceVpce': expect.anything() } } })])
+    const boundary = JSON.stringify(ofType(on.res, 'AWS::IAM::ManagedPolicy').find(([, x]) => x.Properties?.ManagedPolicyName === 'llmar-router-boundary')?.[1].Properties?.PolicyDocument)
+    expect(boundary).toContain('"Sid":"AccountKeys"')
+    const sm = endpoint(on.res, 'secretsmanager')?.Properties?.PolicyDocument.Statement as any[]
+    expect(sm.some((x) => JSON.stringify(x.Resource).includes('llmar/accounts/*') && x.Condition.ArnEquals['aws:PrincipalArn'])).toBe(true)
+    expect(envOf(on.res).ROUTER_ACCOUNT_KEY_PREFIX).toBe('llmar')
+    expect(envOf(off.res).ROUTER_ACCOUNT_KEY_PREFIX).toBeUndefined()
+    expect(ofType(off.res, 'AWS::IAM::Policy').some(([id]) => id.startsWith('TaskRoleAccountKeys'))).toBe(false)
+    expect(JSON.stringify(off.res)).not.toContain('llmar/accounts/')
+  })
+  it('without an egress mode the flag still gets a secretsmanager endpoint (keys only)', () => {
+    const bare = router(settings({ ...ACCTS, mantleApiKeys: 'on' })).res
+    expect(endpoint(bare, 'secretsmanager')).toBeDefined()
+    expect(JSON.stringify(endpoint(bare, 'secretsmanager'))).not.toContain('llmar/providers/')
+  })
+  it('the console reads the key prefix from the router\'s parameter (none = off)', () => {
+    const params = (res: Res) => Object.fromEntries(ofType(res, 'AWS::SSM::Parameter').map(([, x]) => [x.Properties?.Name, x.Properties?.Value]))
+    expect(params(on.res)['/llmar/router/account-key-prefix']).toBe('llmar')
+    expect(params(off.res)['/llmar/router/account-key-prefix']).toBe('none')
+  })
+  it('the remote bedrock-mantle endpoint gets the same statement with the flag', () => {
+    const mk = (id: string, apiKeys: boolean) => Template.fromStack(new MantleRegionStack(new App({ outdir: testTempDir(`infra-mantle-region-${id}`) }), id, { env: { account: ACCOUNT, region: 'us-east-1' }, prefix: 'llmar', homeRegion: REGION, region: 'us-east-1',
+      cidr: '10.91.0.0/24', boundary: settings(KEYS).accounts.boundary, apiKeys, tags: {} })).toJSON().Resources as Res
+    expect(endpoint(mk('keys-on', true), 'bedrock-mantle')?.Properties?.PolicyDocument.Statement).toContainEqual(expect.objectContaining({ Sid: 'ApiKeyAccounts', ...bearer }))
+    expect(JSON.stringify(endpoint(mk('keys-off', false), 'bedrock-mantle'))).not.toContain('CallWithBearerToken')
+  })
+})

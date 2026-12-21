@@ -38,7 +38,7 @@ export const ROUTER_PARAMS = {
   callbackPorts: 'cli-callback-ports', codexOauthPort: 'codex-oauth-port', modelUniverse: 'model-universe', identityHeader: 'identity-header',
   catalogRefreshFunction: 'catalog-refresh-function', catalogGrantFunction: 'catalog-grant-function',
   providerBoundary: 'provider-boundary', providerSecretPrefix: 'provider-secret-prefix',
-  providerDnsSyncFunction: 'provider-dns-sync-function', accountBoundary: 'account-boundary',
+  providerDnsSyncFunction: 'provider-dns-sync-function', accountBoundary: 'account-boundary', accountKeyPrefix: 'account-key-prefix',
 } as const
 export type RouterParam = keyof typeof ROUTER_PARAMS
 export const routerParamName = (prefix: string, p: RouterParam): string => `/${prefix}/router/${ROUTER_PARAMS[p]}`
@@ -290,6 +290,8 @@ export class ConsoleStack extends Stack {
       PROVIDER_BOUNDARY: param('providerBoundary'), PROVIDER_SECRET_PREFIX: param('providerSecretPrefix'),
       // The Account boundary (ADR 0007): the console checks an accounts section against it, as the router does.
       ACCOUNT_BOUNDARY: param('accountBoundary'), HOME_ACCOUNT: Aws.ACCOUNT_ID,
+      // API key Accounts (ADR 0008): their keys' secret prefix ('none' = off), the same -c mantleApiKeys as the router's.
+      ACCOUNT_KEY_PREFIX: param('accountKeyPrefix'),
       // nat-dns (ADR 0003): invoked synchronously at activation, before config/active.json is written ('none' = off).
       PROVIDER_DNS_SYNC_FUNCTION: param('providerDnsSyncFunction'),
     } })
@@ -309,6 +311,18 @@ export class ConsoleStack extends Stack {
     apiRole.addToPolicy(new iam.PolicyStatement({ sid: 'ProviderKeys',
       actions: ['secretsmanager:CreateSecret', 'secretsmanager:PutSecretValue', 'secretsmanager:DescribeSecret', 'secretsmanager:DeleteSecret', 'secretsmanager:RestoreSecret', 'secretsmanager:TagResource'],
       resources: [`arn:${Aws.PARTITION}:secretsmanager:${Aws.REGION}:${Aws.ACCOUNT_ID}:secret:${cfg.prefix}/providers/*`] }))
+    // API key Accounts' keys (ADR 0008, -c mantleApiKeys=on): the same write-only rights under <prefix>/accounts/, never
+    // read, and sts:GetAccessKeyInfo to find a short-term key's account before it is stored (no resource-level scope).
+    // Only when the router deploy has them (its accountKeyPrefix parameter is not 'none'): a condition decides, as for
+    // the DNS sync function above.
+    const hasAccountKeys = new CfnCondition(this, 'AccountKeysEnabled', { expression: Fn.conditionNot(Fn.conditionEquals(param('accountKeyPrefix'), 'none')) })
+    const accountKeysPolicy = new iam.Policy(this, 'AccountKeys', { roles: [apiRole], statements: [
+      new iam.PolicyStatement({ sid: 'AccountKeys',
+        actions: ['secretsmanager:CreateSecret', 'secretsmanager:PutSecretValue', 'secretsmanager:DescribeSecret', 'secretsmanager:DeleteSecret', 'secretsmanager:RestoreSecret', 'secretsmanager:TagResource'],
+        resources: [`arn:${Aws.PARTITION}:secretsmanager:${Aws.REGION}:${Aws.ACCOUNT_ID}:secret:${cfg.prefix}/accounts/*`] }),
+      new iam.PolicyStatement({ sid: 'KeyAccountLookup', actions: ['sts:GetAccessKeyInfo'], resources: ['*'] }),
+    ] })
+    ;(accountKeysPolicy.node.defaultChild as iam.CfnPolicy).cfnOptions.condition = hasAccountKeys
 
     // usage-ingest (packages/usage-ingest): asynchronous invokes from the subscription; failures go to the DLQ.
     const ingestLogs = fnLogs('usage-ingest')
@@ -472,6 +486,11 @@ export class ConsoleStack extends Stack {
       'The immutable registry versions the console writes at activation (one object per document version) under one prefix.')
     ack(apiRole, `AwsSolutions-IAM5[Resource::arn:<AWS::Partition>:secretsmanager:<AWS::Region>:<AWS::AccountId>:secret:${cfg.prefix}/providers/*]`,
       'Provider API keys the admin enters (ADR 0002): create, update, describe and delete under this deployment\'s provider prefix only; never read.')
+    {
+      ack(accountKeysPolicy, `AwsSolutions-IAM5[Resource::arn:<AWS::Partition>:secretsmanager:<AWS::Region>:<AWS::AccountId>:secret:${cfg.prefix}/accounts/*]`,
+        'API key Accounts\' keys the admin enters (ADR 0008): create, update, describe and delete under this deployment\'s accounts prefix only; never read.')
+      ack(accountKeysPolicy, 'AwsSolutions-IAM5[Resource::*]', 'sts:GetAccessKeyInfo has no resource-level permissions; it only names the account of an access key id (a short-term key\'s).')
+    }
     ack(apiRole, `AwsSolutions-IAM5[Resource::<${lid(usageTable)}.Arn>/index/*]`, 'Reads on the usage table\'s two GSIs (by day, by principal and session).')
     ack(apiRole, `AwsSolutions-IAM5[Resource::arn:aws:bedrock-agentcore:<AWS::Region>:<AWS::AccountId>:gateway/<${ssmRef('gatewayId')}>/*]`,
       'Get/List on the targets and rules of this one gateway.')

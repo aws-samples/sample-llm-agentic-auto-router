@@ -267,7 +267,12 @@ export interface DeploymentEnv {
    * ADR 0007: the Account boundary (ACCOUNT_BOUNDARY) and the deploy account (HOME_ACCOUNT). Absent: a document may
    * have no accounts section (as for a router without ROUTER_ACCOUNT_BOUNDARY).
    */
-  accounts?: { boundary: AccountBoundary; homeAccountId: string }
+  accounts?: { boundary: AccountBoundary; homeAccountId: string; apiKeys?: boolean }
+  /**
+   * API key Accounts (ADR 0008; ACCOUNT_KEY_PREFIX, 'none' = absent): keys are `<prefix>/accounts/<code>`. Set only
+   * with -c mantleApiKeys=on, and then `accounts.apiKeys` is true.
+   */
+  accountKeyPrefix?: string
   /** The provider secret prefix (PROVIDER_SECRET_PREFIX): managed keys are `<prefix>/providers/<id>`. Absent: keys cannot be stored. */
   providerSecretPrefix?: string
   /**
@@ -302,6 +307,22 @@ export interface ProviderKeyStore {
   delete(name: string, recoveryDays: number): Promise<void>
 }
 
+/**
+ * API key Accounts' keys (ADR 0008): the provider store's write-only rights on `<prefix>/accounts/*`, plus the secret's
+ * tags (what the console shows instead of the key). Never GetSecretValue.
+ */
+export interface AccountKeyStore {
+  /** DescribeSecret: last change and tags; undefined when the secret is absent or scheduled for deletion. */
+  status(name: string): Promise<{ updatedAt?: string; tags: Record<string, string> } | undefined>
+  /** CreateSecret with `tags`, else (restored first when scheduled for deletion) PutSecretValue and TagResource. */
+  put(name: string, value: string, tags: Readonly<Record<string, string>>): Promise<void>
+  delete(name: string, recoveryDays: number): Promise<void>
+}
+
+/** sts:GetAccessKeyInfo: the account an access key id belongs to (rejects with an Error named by the STS code). */
+export type AccessKeyAccount = (accessKeyId: string) => Promise<string>
+
+
 /** Overrides core policySwapEffects (tests); absent = core's. */
 export type SwapEffects = (prev: ConfigDocument | undefined, next: ConfigDocument, catalog: Catalog) => SwapEffect[]
 
@@ -330,6 +351,10 @@ export interface Deps {
   invoker?: FunctionInvoker
   /** Provider keys (ADR 0002); absent (no PROVIDER_SECRET_PREFIX): the key routes answer 503 provider-keys-unavailable. */
   providerKeys?: ProviderKeyStore
+  /** API key Accounts' keys (ADR 0008); absent (no ACCOUNT_KEY_PREFIX): the key routes answer 503 account-keys-unavailable. */
+  accountKeys?: AccountKeyStore
+  /** sts:GetAccessKeyInfo for short-term keys; required with accountKeys. */
+  accessKeyAccount?: AccessKeyAccount
   /**
    * Universe in `env.modelUniverse` is effective per request: the deploy's grant plus granted models (catalogInfo.base
    * is the deploy's alone).

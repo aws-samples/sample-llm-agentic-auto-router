@@ -31,7 +31,7 @@ new RouterStack(app, `${settings.prefix}-router`, {
 settings.accounts.boundary.regions.forEach((region, i) => {
   const cidr = settings.accounts.regionCidrs[region] as string
   const remote = new MantleRegionStack(app, mantleRegionStackName(settings.prefix, region), {
-    env: { account: settings.account, region }, prefix: settings.prefix, homeRegion: settings.region, region, cidr, boundary: settings.accounts.boundary, tags: settings.tags,
+    env: { account: settings.account, region }, prefix: settings.prefix, homeRegion: settings.region, region, cidr, boundary: settings.accounts.boundary, apiKeys: settings.mantleApiKeys, tags: settings.tags,
     description: `llm-auto-router: bedrock-mantle in ${region} over VPC peering. Delete before the router stack.`,
   })
   new MantleLinkStack(app, mantleLinkStackName(settings.prefix, region), {

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Cap, CardContext, Decision, DecisionPatch, DeferredField, Engine, RecordOutcome, RequestSummary, StateStore } from '@auto-router/core'
 import { AccessCapError, LaneError, PinNotPortableError, pinAllowedByCap, RETRYABLE_STATUS, tierOfPoolModel, tierWithinCap } from '@auto-router/core'
-import { accountServes, BEDROCK_PROVIDER, providerOf, serviceOf, splitModelId, type ModelPrice, type PriceCatalog } from '@auto-router/pricing'
+import { accountServes, API_KEY_DIALECTS, BEDROCK_PROVIDER, isApiKeyAccount, providerOf, serviceOf, splitModelId, type BedrockAccount, type ModelPrice, type PriceCatalog } from '@auto-router/pricing'
 import { ASSESSOR_GRACE_MS, type AssessorTrace, type RouterAssessor } from './assessor.ts'
 import { costBound, costFor, emit, hitRate, hopTokenOf, lineageLabel, loggedHeaders, stdoutSink, type LogSink, type RequestLog } from './account.ts'
 import { betaVeto, parseBetas, type BetaTable } from './beta.ts'
@@ -16,6 +16,7 @@ import { mantleUrl, type RouterConfig } from './config.ts'
 import { createPrivatePath, type PrivatePath } from './private-path.ts'
 import { failoverTargets, jitterMs, rotationTarget } from './failover.ts'
 import { AccountCredentialsError, createAccountSigners, type AccountChoice, type AccountSigners } from './accounts.ts'
+import type { AccountKeys } from './account-keys.ts'
 import { candidatesFor, chooseAccount, classifyFailure, Cooldowns, isOutputCutoff, QUOTA_TYPE, redactIds, servingSetKey, type FailureKind } from './selection.ts'
 
 /** In-request retries before the first byte (another Account, then another profile): at most this many (design Q12). */
@@ -60,6 +61,11 @@ export interface RouterDeps {
    * and config.stsUrl (task-role credentials; AssumeRole for other AWS accounts). Tests inject fakes.
    */
   accountSigners?: AccountSigners
+  /**
+   * Bedrock API keys of API key Accounts (ADR 0008; account-keys.ts). Absent: such an Account is never usable (it
+   * leaves selection; the configuration refuses them without ROUTER_ACCOUNT_KEY_PREFIX anyway).
+   */
+  accountKeys?: AccountKeys
   /** bedrock-mantle of another Region (tests: a fake). Default https://bedrock-mantle.<region>.api.aws. */
   mantleUpstreamFor?: (region: string) => URL
   /** Per-process (Account, model) cooldowns (tests share one between routers to stand for one task). Default: new. */
@@ -603,7 +609,12 @@ export function createRouter(deps: RouterDeps): Router {
     }
     // The Account that serves a Bedrock request (ADR 0006): the lineage's sticky assignment (lineage state, every task
     // sees it), drawn by weight at lineage start, after a cooldown or at a cold break point; a response chain keeps it.
-    if (gen.document.accounts !== retainedAccounts) { retainedAccounts = gen.document.accounts; accountSigners?.retain?.(gen.document.accounts?.accounts ?? []) }
+    if (gen.document.accounts !== retainedAccounts) {
+      retainedAccounts = gen.document.accounts
+      accountSigners?.retain?.(gen.document.accounts?.accounts ?? [])
+      // New API key Accounts' keys are read in the background: until then such an Account is left out of the draw.
+      void deps.accountKeys?.use(gen.document.accounts?.accounts ?? [])
+    }
     const chainLocked = summary.previousResponseId !== undefined || decision.point === 'hard-lock-response-chain'
     const section = gen.document.accounts
     // The assignment of the model's serving set, as decide() read it from the lineage (or a chain's resp: alias): no
@@ -612,10 +623,14 @@ export function createRouter(deps: RouterDeps): Router {
     const assignedFor = (model: string): string | undefined => decision.accounts?.[setOf(model).key]
     // A compaction request keeps its warm model and history: only the turn after a compaction re-draws (review S9).
     const point = decision.point === 'compaction' && summary.hints.compactionRequest ? undefined : decision.point
+    // An API key Account serves only with a usable key (saved, bound to its account and Region, unexpired) and only the
+    // OpenAI dialects (ADR 0008): otherwise it is left out of the draw, which is no failure (no cooldown). The serving
+    // set (setOf) keeps it, so an expiring key does not change any lineage's assignment key.
+    const keyUsable = (a: BedrockAccount) => !isApiKeyAccount(a) || (API_KEY_DIALECTS.includes(route.dialect) && deps.accountKeys?.get(a) !== undefined)
     const pick = (model: string, o: { exclude?: ReadonlySet<string>; sticky?: boolean } = {}) => {
       const assigned = o.sticky !== false ? assignedFor(model) : undefined
       return chooseAccount({
-        model, entry: entryOf(catalog, model), section, deployRegion: config.region, cooldowns, random, chainLocked: o.sticky !== false && chainLocked,
+        model, entry: entryOf(catalog, model), section, deployRegion: config.region, cooldowns, random, chainLocked: o.sticky !== false && chainLocked, usable: keyUsable,
         ...(assigned !== undefined ? { assigned } : {}), ...(o.sticky !== false && point !== undefined ? { point } : {}), ...(o.exclude ? { exclude: o.exclude } : {}),
       })
     }
@@ -745,8 +760,17 @@ export function createRouter(deps: RouterDeps): Router {
       // Another Region's bedrock-mantle only over the private path (ADR 0007, fail closed): its name must resolve inside
       // that Region's VPC CIDR, or the call would leave through an egress NAT.
       if (bedrock && privatePath && c && c.region !== config.region && !(await privatePath.ok(c.region))) return { network: 'no-private-path' }
+      // An API key Account (ADR 0008): its Bedrock API key as a bearer token on Mantle's OpenAI dialects, no SigV4. The
+      // key is fetched per attempt (it may have expired since the draw) and never logged: its fingerprint is.
+      let auth: { headers: Record<string, string> } | { signer: Signer } | undefined
+      if (bedrock && c?.account && isApiKeyAccount(c.account)) {
+        const k = API_KEY_DIALECTS.includes(route.dialect) && serviceOf(entryOf(catalog, model)) === 'mantle' ? deps.accountKeys?.get(c.account) : undefined
+        if (!k) return { network: 'account-key' }
+        log.accountKey = k.fingerprint
+        auth = { headers: { ...headers, authorization: `Bearer ${k.key}` } }
+      } else if (bedrock && c) auth = { signer: signerOf(model, c) }
       try {
-        return await forward({ url, body: b, headers, ...(bedrock && c ? { signer: signerOf(model, c) } : {}),
+        return await forward({ url, body: b, headers, ...auth,
           signal: AbortSignal.any([abort.signal, deadline.signal]), ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) })
       } catch (e) {
         if (abort.signal.aborted) return { network: 'aborted' }
@@ -769,6 +793,8 @@ export function createRouter(deps: RouterDeps): Router {
       if (!(r instanceof Response)) {
         // The Region's private path is down (private-path.ts wrote the alert): the Account is unavailable there.
         if (r.network === 'no-private-path') { if (shared) cooldowns.cool(c.code, model, 'capacity', 'no-private-path'); return { r, kind: 'capacity', code: 'no-private-path' } }
+        // An API key Account's key went missing or expired since the draw: no failure (no cooldown), but move on.
+        if (r.network === 'account-key') { log.accountError = 'account-key'; return { r, kind: 'access', code: 'account-key' } }
         if (r.network !== 'account-credentials') return { r }
         if (shared) cooldowns.cool(c.code, model, 'access', 'assume-role')
         return { r, kind: 'access', code: 'assume-role' }
@@ -780,7 +806,7 @@ export function createRouter(deps: RouterDeps): Router {
       let bodyCode: string | undefined
       try { const j = JSON.parse(raw) as unknown; if (j && typeof j === 'object') bodyCode = bodyErrorCode(j as Record<string, unknown>) } catch { /* not JSON */ }
       const header = r.headers.get('x-amzn-errortype')
-      const kind = classifyFailure(r.status, header, bodyCode, { namesResource: summary.previousResponseId !== undefined })
+      const kind = classifyFailure(r.status, header, bodyCode, { namesResource: summary.previousResponseId !== undefined, ...(c.account && isApiKeyAccount(c.account) ? { apiKey: true } : {}) })
       // Account ids and ARNs never reach the client (any Account, Home included; review S6): type and code stay.
       const text = redactIds(raw)
       const headers = new Headers(r.headers)
@@ -829,7 +855,7 @@ export function createRouter(deps: RouterDeps): Router {
       }
       // An Account that is unreachable (no private path) or whose credentials failed is no model failure: no
       // profile rotation and nothing recorded for it (review S7).
-      if (a.code === 'no-private-path' || a.code === 'assume-role') break
+      if (a.code === 'no-private-path' || a.code === 'assume-role' || a.code === 'account-key') break
       // Today's rule exactly: the status (a network error as 502) in profileRotateOn; once per request; then only when
       // the second retry is an Account move's.
       if (rotated || (retries >= 1 && !moved) || !(failedNow(a.r) && rotatable(a.r))) break
@@ -856,7 +882,7 @@ export function createRouter(deps: RouterDeps): Router {
     let up = a.r
     // The failure the client gets is handled by the next request's Account draw when another Account serves the model.
     const accountFailover = a.kind !== undefined && choice !== undefined
-      && setOf(served).cands.some((x) => x.choice.code !== choice!.code && !cooldowns.active(x.choice.code, served))
+      && setOf(served).cands.some((x) => x.choice.code !== choice!.code && !cooldowns.active(x.choice.code, served) && (x.choice.account === undefined || keyUsable(x.choice.account)))
     const assignedServed = assignedFor(served)
     if (choice && assignedServed !== undefined && assignedServed !== choice.code) {
       log.accountFrom = assignedServed
@@ -880,8 +906,8 @@ export function createRouter(deps: RouterDeps): Router {
         return
       }
       respond(502, { error: 'upstream unavailable' })
-      // A failed AssumeRole is the Account's, not the model's: nothing recorded (review S7).
-      if (up.network !== 'account-credentials') await record(engine, summary, decision, served, 502)
+      // A failed AssumeRole (or a missing API key) is the Account's, not the model's: nothing recorded (review S7).
+      if (up.network !== 'account-credentials' && up.network !== 'account-key') await record(engine, summary, decision, served, 502)
       await settleLog()
       emitLog()
       return

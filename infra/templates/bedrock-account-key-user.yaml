@@ -1,0 +1,49 @@
+# The IAM user an API key Account's owner deploys so the llm-auto-router can call Mantle with a long-term Bedrock API
+# key (ADR 0008; docs/bedrock-accounts.md section 5). Least privilege: bearer-token calls to bedrock-mantle and
+# inference on the default project of one Region; no console password, no access keys, no other permission.
+# After deploying, create the key on this user (it is shown once; enter it in the console's Bedrock accounts page, Key):
+#   aws iam create-service-specific-credential --user-name <UserName output> \
+#     --service-name bedrock.amazonaws.com --credential-age-days 90
+# Rotate by creating a second key (at most two per user), saving it in the console, then deleting the old one
+# (aws iam delete-service-specific-credential). Deactivate a leaked key with update-service-specific-credential
+# --status Inactive.
+AWSTemplateFormatVersion: '2010-09-09'
+Description: llm-auto-router API key Account user (Bedrock API key for bedrock-mantle inference only)
+
+Parameters:
+  UserName:
+    Type: String
+    Default: llmar-bedrock-key
+    AllowedPattern: '^[\w+=,.@-]{1,64}$'
+    Description: The IAM user that holds the Bedrock API key (service-specific credential).
+  MantleRegion:
+    Type: String
+    Default: us-east-1
+    AllowedPattern: '^[a-z]{2}(-[a-z]+)+-\d$'
+    Description: The Region of the Account in the router's console (its bedrock-mantle serves the calls).
+
+Resources:
+  User:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Ref UserName
+      Policies:
+        - PolicyName: bedrock-mantle-bearer
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # A Bedrock API key is a bearer token: Mantle checks this action first (no resource-level scope).
+              - Sid: CallWithBearerToken
+                Effect: Allow
+                Action: bedrock-mantle:CallWithBearerToken
+                Resource: '*'
+              # Chat Completions and Responses on Mantle: inference on the Region's default project.
+              - Sid: MantleInference
+                Effect: Allow
+                Action: bedrock-mantle:CreateInference
+                Resource: !Sub 'arn:${AWS::Partition}:bedrock-mantle:${MantleRegion}:${AWS::AccountId}:project/default'
+
+Outputs:
+  UserName:
+    Description: Create the Bedrock API key on this user (create-service-specific-credential, service bedrock.amazonaws.com).
+    Value: !Ref User

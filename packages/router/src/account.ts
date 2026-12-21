@@ -49,8 +49,10 @@ export interface RequestLog {
   /** The serving Account's Region when it is not the deploy Region (a Region code). */
   accountRegion?: string
   accountFallback?: true
-  /** AssumeRole into the Account failed: the STS error code (e.g. AccessDenied), never its message. */
+  /** AssumeRole into the Account failed: the STS error code (e.g. AccessDenied), never its message; `account-key`: an API key Account had no usable key. */
   accountError?: string
+  /** An API key Account served the call (ADR 0008): its key's fingerprint (first 8 hex of its sha256), never the key. */
+  accountKey?: string
   /** Every Account that serves the model is cooling: the one whose cooldown ends first was used. */
   accountCooling?: true
   /** In-request retries on another Account before the first byte (codes and the classified error type only). */

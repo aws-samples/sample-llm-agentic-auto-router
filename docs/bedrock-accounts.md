@@ -140,27 +140,82 @@ that model for the Account and logs a warning on the config line; edit the Accou
 ## 5. API key Accounts (ADR 0008)
 
 An Account's **Account auth** is `role` (sections 2 and 3: AssumeRole with an ExternalId; the default) or `apiKey`, for
-an account whose owner can hand over a Bedrock API key but not deploy the role. Design limits:
+an account whose owner can hand over a Bedrock API key but not deploy the role. Prefer the role where it is possible:
+AWS recommends temporary credentials over API keys, and a long-term key is a long-lived secret this deployment holds.
+
+### What an API key Account can do
 
 - **Mantle, OpenAI dialects only.** The router calls bedrock-mantle with `Authorization: Bearer <key>` for Chat
   Completions and Responses, without SigV4. The Account may list only Mantle models whose dialects are those two.
   bedrock-runtime and Mantle's Anthropic Messages dialect are not served with keys.
-- **Inside the boundary.** The account must be in `accountIds` (or `accountOrgIds`) and the deployment must run with
-  `-c mantleApiKeys=on`. The Home AWS account cannot be an API key Account. The endpoint policy statement checks the
-  account (`aws:PrincipalAccount` / `aws:PrincipalOrgID`), not a role name.
-- **Keys.** A long-term key (`ABSK…`, an IAM service-specific credential on an IAM user) for lasting onboarding, with an
-  optional expiry date entered in the console; a short-term key (`bedrock-api-key-…`, at most 12 hours, bound to one
-  Region) for tests and temporary capacity, marked temporary in the console. An expired key takes the Account out of
-  selection until a new key is saved; alerts fire 30 minutes before a short-term key expires and 7 days before a
-  long-term key's date.
+- **Inside the boundary.** The account must be in `accountIds` (or `accountOrgIds`), and the deployment must run with
+  `-c mantleApiKeys=on`. The Home AWS account cannot be an API key Account. Both kinds of bedrock-mantle endpoint (the
+  deploy Region's and each `<prefix>-mantle-<region>` stack's) then admit bearer calls from principals of those
+  accounts: the condition is the account (`aws:PrincipalAccount` / `aws:PrincipalOrgID`), not a role name, because a
+  long-term key resolves to an IAM user and a short-term key to the role that made it. The bedrock-runtime and STS
+  endpoint policies are unchanged. Traffic takes the same private path as role Accounts.
+- **Two kinds of key.** A long-term key (`ABSK…`, an IAM service-specific credential on an IAM user) for lasting
+  onboarding, with an optional expiry date entered in the console; a short-term key (`bedrock-api-key-…`, at most
+  12 hours and never past the session that made it, bound to one Region) for tests and temporary capacity. The console
+  marks a short-term key temporary. An expired key takes the Account out of selection until a new key is saved (no
+  failure, no cooldown); the router writes an `account-key-expiry` line 30 minutes before a short-term key expires and
+  7 days before a long-term key's date, and again when it expires.
 - **Write-only storage.** The key goes to the Secrets Manager secret `<prefix>/accounts/<code>`, never into the
-  configuration document. The console shows only "set", the last 4 characters and the save time; no API returns the key.
-  The router reads the secret through the secretsmanager VPC endpoint every minute and keeps the last good value when a
-  read fails, unless it has expired. Deleting the Account schedules the secret's deletion with a 7-day recovery window.
-  Logs carry a key fingerprint (first 8 hex digits of its sha256), never the key.
+  configuration document. The console shows only "set", the last 4 characters, the save time, the kind and the expiry;
+  no API returns the key, and the console's role cannot read it (no `GetSecretValue`). The router reads it through the
+  secretsmanager VPC endpoint every minute and keeps the last good value when a read fails, unless it has expired.
+  Removing the key, or activating a configuration without the Account, schedules the secret's deletion with a 7-day
+  recovery window; the router stops using it within a minute. Logs carry a key fingerprint (first 8 hex digits of its
+  sha256), never the key.
 - **Save-time checks.** A short-term key is decoded (Region, expiry, access key id) and its account found with
   `sts:GetAccessKeyInfo`: it must be the Account's account, inside the boundary, in the Account's Region and unexpired.
-  A long-term key is checked for its format only; the endpoint policy enforces its account at run time.
-- **Failures.** For an API key Account, a 401, `authentication_error` and `invalid_api_key` are access failures
-  (10-minute cooldown, `account-access` alert, move to another Account when one serves the model). Home and role
-  Accounts classify as before.
+  A long-term key is checked for its format only; the endpoint policy enforces its account at run time. The key is
+  stored bound to the account id and Region it was checked against: edit either, and the key must be saved again.
+- **Failures.** For an API key Account, a 401 and the error types `invalid_api_key`, `authentication_error` and
+  `permission_denied_error` are access failures (10-minute cooldown, `account-access` alert, a move to another Account
+  when one serves the model). Mantle answers a malformed, deactivated or expired key with 401, no `x-amzn-errortype`,
+  `error.type` `permission_denied_error` and `error.code` `invalid_api_key`. It accepts a short-term key for a few
+  minutes past its expiry; the router does not rely on that and stops at the decoded expiry. Home and role Accounts
+  classify as before.
+
+### Onboarding with a long-term key (the account owner)
+
+1. Deploy `infra/templates/bedrock-account-key-user.yaml` in the account (IAM is global; `MantleRegion` is the
+   Account's Region, default `us-east-1`). It creates one IAM user with an inline policy:
+   `bedrock-mantle:CallWithBearerToken` on `*` and `bedrock-mantle:CreateInference` on
+   `arn:aws:bedrock-mantle:<region>:<account>:project/default`. No console password, no access keys.
+2. Create the key (shown once; hand it to the console admin over a private channel):
+   `aws iam create-service-specific-credential --user-name <user> --service-name bedrock.amazonaws.com --credential-age-days 90`.
+   Note the expiry date it prints: the admin enters it in the console, so the router stops using the key then and
+   alerts a week before.
+3. To rotate: create a second key (at most two per user), have the admin save it, then delete the old one with
+   `aws iam delete-service-specific-credential`. To cut a leaked key off at once:
+   `aws iam update-service-specific-credential --status Inactive`.
+
+Do not use the key the Bedrock console creates for you: it makes a `BedrockAPIKey-xxx` user with
+`AmazonBedrockLimitedAccess`, which grants far more than inference on Mantle. If you must, replace that policy with the
+template's two statements.
+
+Model access and quotas are as in section 2 (Mantle has input and output tokens per minute and no RPM).
+
+### Onboarding with a short-term key (tests, temporary capacity)
+
+1. Sign in to the account, switch the Bedrock console to the Account's Region (for example us-east-1), and make sure
+   the signed-in role has the template's two permissions: `bedrock-mantle:CallWithBearerToken` and
+   `bedrock-mantle:CreateInference` on the Region's default project.
+2. Generate a short-term API key (Bedrock console, API keys; or `aws-bedrock-token-generator`). It lasts at most
+   12 hours and never longer than the signed-in session.
+3. Paste it into the console (below). It cannot be revoked; it simply expires.
+
+### The console admin adds the Account
+
+On **Bedrock accounts**, add the Account with **Account auth** `API key` (shown only with `-c mantleApiKeys=on`): code,
+account id, Region, enabled, weight and its Mantle OpenAI-dialect models. There is no role ARN and no ExternalId. Then
+**Key** in the table: paste the key (and, for a long-term key, its expiry date) and save. A short-term key from another
+account or Region, or an expired one, is refused before it is stored. Validate and activate the configuration as for
+any Account; until a key is saved, the Account is left out of selection.
+
+Check it: request lines served by the Account carry `account` (its code) and `accountKey` (the fingerprint); the
+router writes `kind: "account-key"` lines when it loads, loses or recovers a key. `packages/router/e2e/account_errors.py
+--keys <code>=<ENV_VAR>` (or `--mint <code>=<profile>` for a short-term key) makes two tiny direct calls per key and
+records the error shapes the classifier sees.

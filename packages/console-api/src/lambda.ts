@@ -9,13 +9,14 @@ import { ECSClient } from '@aws-sdk/client-ecs'
 import { LambdaClient } from '@aws-sdk/client-lambda'
 import { S3Client } from '@aws-sdk/client-s3'
 import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager'
-import { catalogRegions, findModel, loadCatalog, managedSecretName, validateAccountBoundary, validateBoundary, type AccountBoundary, type EgressBoundary } from '@auto-router/pricing'
+import { accountKeySecretName, catalogRegions, findModel, loadCatalog, managedSecretName, validateAccountBoundary, validateBoundary, type AccountBoundary, type EgressBoundary } from '@auto-router/pricing'
 import { bedrockTransport, createSigV4Signer } from '@auto-router/router'
 import { createHandler } from './app.ts'
 import { catalogView, withCatalog } from './catalog.ts'
 import { createRulesTranslator, type RulesTranslator } from './rules-translate.ts'
 import { DynamoConsoleStore, DynamoUsageStore, type Sender } from './aws/dynamo.ts'
-import { SecretsManagerKeyStore } from './aws/secrets.ts'
+import { SecretsManagerAccountKeyStore, SecretsManagerKeyStore } from './aws/secrets.ts'
+import { stsAccessKeyAccount } from './aws/sts.ts'
 import { AgentCoreGateway, CloudWatchHealth, CognitoClientDirectory, CognitoDirectory, EcsRouterTasks, LambdaInvoker, S3ObjectStore } from './aws/services.ts'
 import type { HttpApiEvent, HttpApiResult } from './http.ts'
 import type { BaseDeps } from './ports.ts'
@@ -45,7 +46,9 @@ function trimTrailingSlashes(v: string): string {
  * CONSOLE_RULES_MODEL (rule translation model; empty or none = off), CATALOG_REFRESH_FUNCTION and CATALOG_GRANT_FUNCTION
  * (dynamic catalog C2b; both or neither), PROVIDER_BOUNDARY (ADR 0002: the egress boundary as JSON; unset = mode none),
  * PROVIDER_SECRET_PREFIX (managed provider keys `<prefix>/providers/<id>`; unset or none = keys cannot be stored) and
- * PROVIDER_DNS_SYNC_FUNCTION (nat-dns, ADR 0003: invoked synchronously at activation; unset or none = no sync).
+ * PROVIDER_DNS_SYNC_FUNCTION (nat-dns, ADR 0003: invoked synchronously at activation; unset or none = no sync) and
+ * ACCOUNT_KEY_PREFIX (ADR 0008, -c mantleApiKeys=on: API key Accounts' keys `<prefix>/accounts/<code>`; unset or none
+ * = no API key Accounts).
  *
  * The bundled catalog of the Region is optional (dynamic catalog C3): each request reads the bucket's current one and
  * falls back to it; a Region without either answers 503 catalog-unavailable wherever a price is needed.
@@ -76,13 +79,21 @@ export function depsFromEnv(env: NodeJS.ProcessEnv, clients: AwsClients): BaseDe
     try { providerBoundary = validateBoundary(JSON.parse(env.PROVIDER_BOUNDARY)) } catch { missing.push('PROVIDER_BOUNDARY (a JSON egress boundary)') }
   }
   // ADR 0007: the Account boundary (SSM parameter via infra) and the deploy account; both or neither.
-  let accounts: { boundary: AccountBoundary; homeAccountId: string } | undefined
+  let accounts: { boundary: AccountBoundary; homeAccountId: string; apiKeys?: boolean } | undefined
   if (env.ACCOUNT_BOUNDARY || env.HOME_ACCOUNT) {
     try {
       const boundary = validateAccountBoundary(JSON.parse(env.ACCOUNT_BOUNDARY ?? 'null'))
       if (!/^\d{12}$/.test(env.HOME_ACCOUNT ?? '')) missing.push('HOME_ACCOUNT (the deploy account id, with ACCOUNT_BOUNDARY)')
       else accounts = { boundary, homeAccountId: env.HOME_ACCOUNT as string }
     } catch { missing.push('ACCOUNT_BOUNDARY (a JSON Account boundary)') }
+  }
+  // ADR 0008: API key Accounts need the Account boundary, the key prefix and the Secrets Manager client.
+  const accountKeyPrefix = env.ACCOUNT_KEY_PREFIX && env.ACCOUNT_KEY_PREFIX !== 'none' ? env.ACCOUNT_KEY_PREFIX : undefined
+  if (accountKeyPrefix) {
+    try { accountKeySecretName(accountKeyPrefix, 'x') } catch { missing.push('ACCOUNT_KEY_PREFIX (a secret name prefix)') }
+    if (!accounts && !missing.some((m) => m.startsWith('ACCOUNT_BOUNDARY') || m.startsWith('HOME_ACCOUNT'))) missing.push('ACCOUNT_BOUNDARY and HOME_ACCOUNT (with ACCOUNT_KEY_PREFIX)')
+    if (!clients.secretsmanager) missing.push('secretsmanager client')
+    if (accounts) accounts.apiKeys = true
   }
   // 'none' (a deploy without an egress mode, infra's SSM value) or unset: keys cannot be stored.
   const secretPrefix = env.PROVIDER_SECRET_PREFIX && env.PROVIDER_SECRET_PREFIX !== 'none' ? env.PROVIDER_SECRET_PREFIX : undefined
@@ -150,10 +161,15 @@ export function depsFromEnv(env: NodeJS.ProcessEnv, clients: AwsClients): BaseDe
       refreshDays, modelUniverse: list(env.MODEL_UNIVERSE), retentionDays,
       ...(refreshFn && grantFn ? { catalogRefreshFunction: refreshFn, catalogGrantFunction: grantFn } : {}),
       ...(providerBoundary ? { providerBoundary } : {}), ...(secretPrefix ? { providerSecretPrefix: secretPrefix } : {}), ...(accounts ? { accounts } : {}),
+      ...(accountKeyPrefix ? { accountKeyPrefix } : {}),
       ...(dnsSyncFn ? { providerDnsSyncFunction: dnsSyncFn } : {}),
     },
     ...((refreshFn || dnsSyncFn) && clients.lambda ? { invoker: new LambdaInvoker(clients.lambda) } : {}),
     ...(secretPrefix && clients.secretsmanager ? { providerKeys: new SecretsManagerKeyStore(clients.secretsmanager) } : {}),
+    ...(accountKeyPrefix && clients.secretsmanager ? {
+      accountKeys: new SecretsManagerAccountKeyStore(clients.secretsmanager),
+      accessKeyAccount: stsAccessKeyAccount({ region, signer: createSigV4Signer(region, undefined, 'sts') }),
+    } : {}),
     ...(rules ? { rules } : {}),
     now: () => Date.now(),
     uuid: () => randomUUID(),

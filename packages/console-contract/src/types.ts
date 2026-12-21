@@ -87,6 +87,13 @@ export type ErrorCode =
   | 'rollback-invalid'        // 409: admin.catalog.rollback: the configuration in force does not validate against the target version (issues[])
   // ---- console-managed providers (ADR 0002): admin.providers.key.*
   | 'provider-keys-unavailable' // 503: the deployment gives the console no provider secret prefix (PROVIDER_SECRET_PREFIX), so it cannot store keys
+  | 'account-keys-unavailable' // 503: the deployment allows no API key Accounts (-c mantleApiKeys=on; ADR 0008), so it cannot store their keys
+  | 'account-outside-boundary' // 400: an API key Account's account or Region is outside the Account boundary (or is the Home AWS account)
+  | 'bad-key' // 400: not a Bedrock API key (ABSK… or bedrock-api-key-…); the message never quotes it
+  | 'key-region-mismatch' // 400: a short-term key made in another Region than the Account's
+  | 'key-expired' // 400: a short-term key that has already expired
+  | 'key-account-mismatch' // 400: a short-term key whose access key (sts:GetAccessKeyInfo) belongs to another account
+  | 'sts-unavailable' // 502: sts:GetAccessKeyInfo failed (its error code only)
   | 'secrets-unavailable'     // 502: Secrets Manager refused or failed (message carries its error name, never a key)
 
 export interface ValidationIssue {
@@ -774,7 +781,9 @@ export interface BedrockAccountDoc {
   code: string
   accountId: string
   region: string
-  /** The role the router assumes; absent for an Account in the Home AWS account (the task role signs). */
+  /** Account auth (ADR 0008): `role` (absent) or `apiKey` (a Bedrock API key, stored apart; Mantle OpenAI dialects). */
+  auth?: 'role' | 'apiKey'
+  /** The role the router assumes; absent for an Account in the Home AWS account (the task role signs) and for `apiKey`. */
   roleArn?: string
   externalId?: string
   enabled: boolean
@@ -794,7 +803,30 @@ export interface AccountsView {
   accounts: BedrockAccountDoc[]
   /** Where the section came from: the active document, or none (Home only). */
   source: 'document' | 'none'
+  /** The deployment allows API key Accounts and their keys can be stored (-c mantleApiKeys=on; ADR 0008). */
+  apiKeys: boolean
 }
+
+/**
+ * GET/PUT /api/admin/accounts/:code/key: what the console knows about an API key Account's key, never the key. `last4`:
+ * its last 4 characters; `kind`: a short-term key is temporary; `expiresAt`: its decoded expiry, or the date the admin
+ * entered for a long-term key (absent = none); `accountId` / `region`: what the key was checked against (the router
+ * uses it only for an Account with the same ones).
+ */
+export interface AccountKeyStatus {
+  set: boolean
+  updatedAt?: string
+  last4?: string
+  kind?: 'long-term' | 'short-term'
+  expiresAt?: string
+  accountId?: string
+  region?: string
+}
+/**
+ * PUT /api/admin/accounts/:code/key body: the key (write-only), the account and Region of the Account it is for (the
+ * Account may be a draft), and for a long-term key an optional expiry date (ISO 8601, in the future).
+ */
+export interface AccountKeyRequest { key: string; accountId: string; region: string; expiresAt?: string }
 
 // ---------------------------------------------------------------------------------------------------- provider registry
 // Mirrors @auto-router/pricing ProviderDef (validateRegistry, providersIssues are the validators; this package has no
@@ -1178,6 +1210,8 @@ export type AuditAction =
   | 'settings.change' | 'gateway.edit'
   /** admin.providers.key.*: target `provider:<id>`; never the key. */
   | 'provider.key.set' | 'provider.key.delete'
+  /** admin.accounts.key.* and activation (a removed API key Account): target `account:<code>`; the key's fingerprint at most. */
+  | 'account.key.set' | 'account.key.delete'
   | CatalogAuditAction
 
 /**

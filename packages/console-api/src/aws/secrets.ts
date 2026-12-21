@@ -1,12 +1,12 @@
 // Secrets Manager adapter for console-managed provider keys (ADR 0002). IAM (infra WP-G) limits the console role to
 // `<prefix>/providers/*`: DescribeSecret, CreateSecret, PutSecretValue, RestoreSecret, DeleteSecret, TagResource. Never
 // GetSecretValue: the console cannot read a key back. Errors propagate with the SDK's error name; callers log that only.
-import { CreateSecretCommand, DeleteSecretCommand, DescribeSecretCommand, PutSecretValueCommand, RestoreSecretCommand } from '@aws-sdk/client-secrets-manager'
-import type { ProviderKeyStore } from '../ports.ts'
+import { CreateSecretCommand, DeleteSecretCommand, DescribeSecretCommand, PutSecretValueCommand, RestoreSecretCommand, TagResourceCommand } from '@aws-sdk/client-secrets-manager'
+import type { AccountKeyStore, ProviderKeyStore } from '../ports.ts'
 import type { Sender } from './dynamo.ts'
 
 const errName = (e: unknown) => (e instanceof Error ? e.name : '')
-interface Described { DeletedDate?: Date; LastChangedDate?: Date; CreatedDate?: Date }
+interface Described { DeletedDate?: Date; LastChangedDate?: Date; CreatedDate?: Date; Tags?: { Key?: string; Value?: string }[] }
 
 export class SecretsManagerKeyStore implements ProviderKeyStore {
   private readonly sm: Sender
@@ -50,4 +50,40 @@ export class SecretsManagerKeyStore implements ProviderKeyStore {
     if (!d || d.DeletedDate) return
     await this.sm.send(new DeleteSecretCommand({ SecretId: name, RecoveryWindowInDays: recoveryDays }))
   }
+}
+
+/**
+ * API key Accounts' keys (ADR 0008): `<prefix>/accounts/*` with the same write-only rights (plus TagResource on an
+ * existing secret, so its tags describe the current key). Never GetSecretValue.
+ */
+export class SecretsManagerAccountKeyStore implements AccountKeyStore {
+  private readonly sm: Sender
+  private readonly base: SecretsManagerKeyStore
+  constructor(sm: Sender) { this.sm = sm; this.base = new SecretsManagerKeyStore(sm) }
+
+  private async describe(name: string): Promise<Described | undefined> {
+    try {
+      return (await this.sm.send(new DescribeSecretCommand({ SecretId: name }))) as Described
+    } catch (e) {
+      if (errName(e) === 'ResourceNotFoundException') return undefined
+      throw e
+    }
+  }
+
+  async status(name: string): Promise<{ updatedAt?: string; tags: Record<string, string> } | undefined> {
+    const d = await this.describe(name)
+    if (!d || d.DeletedDate) return undefined
+    const at = d.LastChangedDate ?? d.CreatedDate
+    const tags = Object.fromEntries((d.Tags ?? []).flatMap((t) => (t.Key !== undefined && t.Value !== undefined ? [[t.Key, t.Value]] : [])))
+    return { ...(at ? { updatedAt: new Date(at).toISOString() } : {}), tags }
+  }
+
+  async put(name: string, value: string, tags: Readonly<Record<string, string>>): Promise<void> {
+    await this.base.put(name, value, tags)
+    // An existing secret (or one created concurrently) gets the new key's tags too: the same tag keys every time, so
+    // none goes stale.
+    await this.sm.send(new TagResourceCommand({ SecretId: name, Tags: Object.entries(tags).map(([Key, Value]) => ({ Key, Value })) }))
+  }
+
+  delete(name: string, recoveryDays: number): Promise<void> { return this.base.delete(name, recoveryDays) }
 }

@@ -92,6 +92,15 @@ export interface Settings {
    */
   accounts: { boundary: AccountBoundary; regionCidrs: Record<string, string> }
   /**
+   * -c mantleApiKeys=on|off (default off; ADR 0008): API key Accounts. on: both kinds of bedrock-mantle endpoint (the
+   * deploy Region's, and each <prefix>-mantle-<region> stack's) also admit bearer-token calls
+   * (bedrock-mantle:CallWithBearerToken, CreateInference) from any principal of an account (or Organization) in the
+   * Account boundary; the router reads keys from Secrets Manager `<prefix>/accounts/*` through the secretsmanager
+   * endpoint; the console may write (never read) them and call sts:GetAccessKeyInfo. Needs accountIds or accountOrgIds,
+   * and a Mantle endpoint (mantle=on or accountRegions).
+   */
+  mantleApiKeys: boolean
+  /**
    * Reserved concurrency of catalog-grant (C2d): 1 serialises grant syncs (async invokes queue and retry). undefined
    * (`-c catalogGrantConcurrency=none`) drops it, for accounts whose concurrency limit cannot reserve any.
    */
@@ -186,7 +195,7 @@ export function resolveCommon(str: (k: string) => string | undefined, env: NodeJ
  * Router stack context keys: the common ones (resolveCommon), azIds (comma list), policyFile, catalogFile, providersFile,
  * providerEgress (comma list of <cidr>[:<port>]), providerEgressMode, providerEgressAzs, providerEgressAck, providerHosts,
  * allowedModelUniverse (policy | catalog | comma list of model ids, default policy),
- * routerDesiredCount, routerAutoscale ('<min>,<max>'), routerScaleCpu (percent, default 60), stateStore (memory | dynamodb, default memory), mantle (on | off, default off), accountIds / accountOrgIds (comma lists), accountRolePrefix (default <prefix>-bedrock-), accountRegions (comma list), accountRegionCidrs (<region>:<cidr>,...), throttle ('<rate>,<burst>'), e2eFault, e2eIdleTimeoutMs, identity (identityMode, cliRedirectPorts,
+ * routerDesiredCount, routerAutoscale ('<min>,<max>'), routerScaleCpu (percent, default 60), stateStore (memory | dynamodb, default memory), mantle (on | off, default off), mantleApiKeys (on | off, default off), accountIds / accountOrgIds (comma lists), accountRolePrefix (default <prefix>-bedrock-), accountRegions (comma list), accountRegionCidrs (<region>:<cidr>,...), throttle ('<rate>,<burst>'), e2eFault, e2eIdleTimeoutMs, identity (identityMode, cliRedirectPorts,
  * codexOauthPort, cliRefreshDays), and the tier assessor: assessorMode
  * (off | observe | auto, default off), assessorModel, assessorThreshold, assessorPack, assessorTimeoutMs,
  * assessorAutoRules (pack | all), assessorHoldTiers (comma list of tiers, or none). policyFile falls back to ROUTER_POLICY_FILE.
@@ -224,6 +233,12 @@ export function resolveSettings(node: Ctx, env: NodeJS.ProcessEnv, defaultPolicy
   const accounts = accountsDeploy(str, prefix, region, issues)
   const mantle = str('mantle') ?? 'off'
   if (mantle !== 'on' && mantle !== 'off') issues.push(`mantle: 'on' | 'off', got '${mantle}'`)
+  const mantleApiKeys = str('mantleApiKeys') ?? 'off'
+  if (mantleApiKeys !== 'on' && mantleApiKeys !== 'off') issues.push(`mantleApiKeys: 'on' | 'off', got '${mantleApiKeys}'`)
+  if (mantleApiKeys === 'on') {
+    if (accounts.boundary.accountIds.length === 0 && accounts.boundary.orgIds.length === 0) issues.push('mantleApiKeys: on needs accountIds or accountOrgIds (API key Accounts are other AWS accounts inside the Account boundary)')
+    if (mantle !== 'on' && accounts.boundary.regions.length === 0) issues.push('mantleApiKeys: on needs a bedrock-mantle endpoint (mantle=on or accountRegions)')
+  }
   const stateStore = str('stateStore') ?? 'memory'
   if (stateStore !== 'memory' && stateStore !== 'dynamodb') issues.push(`stateStore: 'memory' | 'dynamodb', got '${stateStore}'`)
   // The NLB spreads a lineage's requests over the tasks, and in-memory state is per task.
@@ -277,6 +292,7 @@ export function resolveSettings(node: Ctx, env: NodeJS.ProcessEnv, defaultPolicy
     stateStore: stateStore as Settings['stateStore'],
     mantle: mantle === 'on',
     accounts,
+    mantleApiKeys: mantleApiKeys === 'on',
     ...(grantConcurrency === '1' ? { catalogGrantConcurrency: 1 as const } : {}),
     throttle: { rate: rate as number, burst: burst as number },
     ...(e2eFault || e2eIdle ? { e2e: { ...(e2eFault ? { fault: e2eFault } : {}), ...(e2eIdle ? { idleTimeoutMs: Number(e2eIdle) } : {}) } } : {}),

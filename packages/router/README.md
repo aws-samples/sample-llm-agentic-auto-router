@@ -37,6 +37,7 @@ docker build -f packages/router/Dockerfile -t llmar-router .          # from the
 | `ROUTER_SHUTDOWN_GRACE_MS` | 20000 | After SIGTERM, how long requests in flight may finish before the router ends them itself; see "Stopping" below. The default fits ECS's default 30 s stop timeout; the stack sets both. At most `ROUTER_STREAM_CAP_MS`. |
 | `ROUTER_UPSTREAM_URL` | `https://bedrock-runtime.<region>.amazonaws.com` | `http` is accepted only on loopback (tests). |
 | `ROUTER_ACCOUNT_BOUNDARY`, `ROUTER_HOME_ACCOUNT` | none | The Account boundary (JSON: `accountIds`, `orgIds`, `rolePrefix`, `regions`) and the deploy account id (ADR 0007). Both set: a configuration document may have an `accounts` section, checked against them. |
+| `ROUTER_ACCOUNT_KEY_PREFIX` | unset | API key Accounts (ADR 0008; infra `-c mantleApiKeys=on`): their Bedrock API keys are the Secrets Manager secrets `<prefix>/accounts/<code>` (written by the console, read with `GetSecretValue` through the VPC endpoint before the router listens, then every minute). Needs `ROUTER_ACCOUNT_BOUNDARY`. Unset: a document with an `auth: "apiKey"` Account is refused. |
 | `ROUTER_STS_URL` | `https://sts.<region>.amazonaws.com` | STS for AssumeRole into Accounts (its interface endpoint). Only that host or loopback (tests). |
 | `ROUTER_MANTLE_URL` | `https://bedrock-mantle.<region>.api.aws` | The Mantle Bedrock service (catalog models with `service: "mantle"`). Only `bedrock-mantle[-fips].<region>.api.aws` or loopback (tests; `http` only there). |
 | `ROUTER_FAULT_INJECT` | `none` | E2E only: `router-503`, `upstream-503-once[:<n>]` (503 instead of the process's n-th upstream attempt, default 1, once), or `pause-after-first-frame:<ms>` (stop relaying after the first frame, heartbeats continuing). Requires `ROUTER_FAULT_INJECT_ALLOW=1`, logs a startup warning, and stamps `fault` on every log line. |
@@ -126,3 +127,26 @@ The shipped `config/policy.default.json` has one model per tier, so a model fail
 | Stream duration | 15 min per response | API Gateway closes the stream cleanly, with no error or final event. The router logs `stream-duration-cap`. Long agent turns should stream, which they normally do, and stay under 15 min. |
 | Idle stream | 5 min (API Gateway) | Bridged by the router's SSE heartbeat (60 s). An upstream that stays silent 240 s is treated as dead (`idle-timeout`, logged `mid-stream`). |
 | Gateway failure handling | Fail closed; no direct model target | Router errors, connection failures and timeouts fail the request. The router's own profile retry handles statuses in `failover.profileRotateOn` (default 429 only) where the policy lists failover profiles. |
+
+## API key Accounts (ADR 0008)
+
+An Account with `auth: "apiKey"` is called with its Bedrock API key as `Authorization: Bearer <key>` (no SigV4) on
+Mantle's OpenAI dialects only (Chat Completions, Responses), through the same endpoints and private paths as other
+Accounts.
+
+- **Keys** (`account-keys.ts`): the secret `<ROUTER_ACCOUNT_KEY_PREFIX>/accounts/<code>` is a JSON document (the key,
+  its kind, the account id and Region it was checked against, its expiry). A key serves only an Account with the same
+  account id and Region, and only until it expires (a short-term key's decoded expiry, or the date the admin entered for
+  a long-term key). A failed refresh keeps the last good key unless it has expired; a secret that is gone or scheduled
+  for deletion drops it at once. An Account without a usable key leaves the draw (no cooldown, no failure).
+- **Lines** (codes only, never a key): `kind: "account-key"` (`loaded`, `recovered`, `stale`, `expired`, `unavailable`,
+  `removed`, with `keyFingerprint`, the first 8 hex digits of the key's sha256); `kind: "account-key-expiry"`
+  (`state: "soon"` 30 minutes before a short-term key expires or 7 days before a long-term key's date, then
+  `state: "expired"`); request lines carry `accountKey` (the fingerprint) when an API key Account served them, and
+  `accountError: "account-key"` when its key disappeared between the draw and the call.
+- **Failures**: for API key Accounts only, a 401 and the body types `invalid_api_key`, `authentication_error` and
+  `permission_denied_error` are access failures (10-minute cooldown, `account-access` alert, a move to another Account
+  when one serves the model). Mantle answers a malformed, deactivated or expired key with 401
+  `permission_denied_error` / `invalid_api_key` and no `x-amzn-errortype` (live, 2026-12-21). Home and role Accounts
+  classify as before.
+

@@ -9,6 +9,7 @@ import { catalogWatches, readBucketCatalog } from './catalog-source.ts'
 import { bucketSourceOf, ConfigError, DEFAULT_SHUTDOWN_GRACE_MS, loadConfig, packInfos, type RouterConfig } from './config.ts'
 import { createSigV4Signer } from './forward.ts'
 import { createProviderSets, secretsManagerReader } from './providers.ts'
+import { createAccountKeys } from './account-keys.ts'
 import { createIdentityGate, createVerifier, identityWatches, IdentityState, type IdentityGate } from './identity.ts'
 import { createRuntime } from './runtime.ts'
 import { createRouter } from './server.ts'
@@ -81,7 +82,8 @@ async function boot(): Promise<void> {
   const runtime = createRuntime(baked, { catalog: config.catalog, catalogSource: config.catalogSource ?? 'bundled', store, sink,
     buildAssessor: assessors.build, lineFields: [assessors.lineFields],
     // An accounts section is checked against the deployment's Account boundary (ADR 0007).
-    ...(config.accounts ? { accounts: { boundary: config.accounts.boundary, homeAccountId: config.accounts.homeAccountId, deployRegion: config.region } } : {}),
+    ...(config.accounts ? { accounts: { boundary: config.accounts.boundary, homeAccountId: config.accounts.homeAccountId, deployRegion: config.region,
+      ...(config.accounts.apiKeys ? { apiKeys: true } : {}) } } : {}),
     // A providers section is checked against the deployment's boundary; only the loopback test bypass is not deployed.
     ...(config.providerBoundary ? { boundary: config.providerBoundary } : {}), deployed: config.hopAuth.kind !== 'test-bypass', providerSets })
   if (bootNote) { const { outcome, ...rest } = bootNote; runtime.log('catalog', String(outcome), rest) }
@@ -119,7 +121,13 @@ async function boot(): Promise<void> {
   // The secrets of the generation that serves first (baked, or the active document's providers section), bounded.
   const first = runtime.current().providers
   if (first) await providerSets.activate(first)
-  const { server, shutdown } = createRouter({ config, runtime, store, signer, mantleSigner, ...(first ? { providers: first } : {}), sink, ...(identity ? { identity } : {}) })
+  // API key Accounts' keys (ADR 0008): read before listening (bounded), refreshed every minute; the router hands each
+  // new generation's Accounts to use().
+  const accountKeys = config.accountKeyPrefix !== undefined ? createAccountKeys({ prefix: config.accountKeyPrefix, sink,
+    readSecret: secretsManagerReader({ region: config.region, signer: createSigV4Signer(config.region, undefined, 'secretsmanager') }) }) : undefined
+  if (accountKeys) { await accountKeys.use(runtime.current().document.accounts?.accounts ?? []); accountKeys.start() }
+  const { server, shutdown } = createRouter({ config, runtime, store, signer, mantleSigner, ...(first ? { providers: first } : {}), sink, ...(identity ? { identity } : {}),
+    ...(accountKeys ? { accountKeys } : {}) })
   server.listen(config.port, config.bind, () => {
     const a = server.address()
     process.stdout.write(`${JSON.stringify({ ts: new Date().toISOString(), kind: 'boot', bind: config.bind,
@@ -150,6 +158,7 @@ async function boot(): Promise<void> {
     stopping = true
     poller?.stop()
     providerSets.stop()
+    accountKeys?.stop()
     reporter.stop()
     server.close()
     const t0 = Date.now()
