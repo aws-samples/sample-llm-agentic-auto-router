@@ -36,7 +36,10 @@ the Region's CIDR (`10.91.0.x` by default).
 The boundary is enforced without the console: the task role may assume only roles with the prefix in the allowed
 accounts or Organizations (`aws:ResourceAccount` / `aws:ResourceOrgID`), its permissions boundary matches, and the STS,
 bedrock-runtime and bedrock-mantle endpoint policies admit only the task role and sessions of those roles
-(`aws:PrincipalAccount` / `aws:PrincipalOrgID` plus the role ARN pattern).
+(`aws:PrincipalAccount` / `aws:PrincipalOrgID` plus the role ARN pattern). With `-c mantleApiKeys=on` (default off;
+ADR 0008) both bedrock-mantle endpoint policies also admit bearer-token calls (`bedrock-mantle:CallWithBearerToken` and
+`CreateInference`) from any principal of an allowed account or Organization, with no role-name condition, for
+[API key Accounts](#5-api-key-accounts-adr-0008); the bedrock-runtime and STS endpoint policies are unchanged.
 
 ## 2. The Account owner deploys the role (account side)
 
@@ -133,3 +136,31 @@ that model for the Account and logs a warning on the config line; edit the Accou
 - Costs are priced from the serving Account's Region (a Mantle model the catalog prices in both Regions).
 - Costs land in the Account that served the call; the endpoints' hourly and data charges, and the peering's inter-Region
   transfer, stay in the Home account.
+
+## 5. API key Accounts (ADR 0008)
+
+An Account's **Account auth** is `role` (sections 2 and 3: AssumeRole with an ExternalId; the default) or `apiKey`, for
+an account whose owner can hand over a Bedrock API key but not deploy the role. Design limits:
+
+- **Mantle, OpenAI dialects only.** The router calls bedrock-mantle with `Authorization: Bearer <key>` for Chat
+  Completions and Responses, without SigV4. The Account may list only Mantle models whose dialects are those two.
+  bedrock-runtime and Mantle's Anthropic Messages dialect are not served with keys.
+- **Inside the boundary.** The account must be in `accountIds` (or `accountOrgIds`) and the deployment must run with
+  `-c mantleApiKeys=on`. The Home AWS account cannot be an API key Account. The endpoint policy statement checks the
+  account (`aws:PrincipalAccount` / `aws:PrincipalOrgID`), not a role name.
+- **Keys.** A long-term key (`ABSK…`, an IAM service-specific credential on an IAM user) for lasting onboarding, with an
+  optional expiry date entered in the console; a short-term key (`bedrock-api-key-…`, at most 12 hours, bound to one
+  Region) for tests and temporary capacity, marked temporary in the console. An expired key takes the Account out of
+  selection until a new key is saved; alerts fire 30 minutes before a short-term key expires and 7 days before a
+  long-term key's date.
+- **Write-only storage.** The key goes to the Secrets Manager secret `<prefix>/accounts/<code>`, never into the
+  configuration document. The console shows only "set", the last 4 characters and the save time; no API returns the key.
+  The router reads the secret through the secretsmanager VPC endpoint every minute and keeps the last good value when a
+  read fails, unless it has expired. Deleting the Account schedules the secret's deletion with a 7-day recovery window.
+  Logs carry a key fingerprint (first 8 hex digits of its sha256), never the key.
+- **Save-time checks.** A short-term key is decoded (Region, expiry, access key id) and its account found with
+  `sts:GetAccessKeyInfo`: it must be the Account's account, inside the boundary, in the Account's Region and unexpired.
+  A long-term key is checked for its format only; the endpoint policy enforces its account at run time.
+- **Failures.** For an API key Account, a 401, `authentication_error` and `invalid_api_key` are access failures
+  (10-minute cooldown, `account-access` alert, move to another Account when one serves the model). Home and role
+  Accounts classify as before.

@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted; Mantle endpoint admission partly amended by ADR 0008
 ---
 
 # The Account boundary is fixed at deploy time and enforced at the VPC endpoints; admins manage Accounts in the console
@@ -8,7 +8,7 @@ Extends ADR 0002 to Bedrock Accounts. Admins add, edit and disable Accounts in t
 
 - the router task role may call `sts:AssumeRole` only on roles whose name starts with the prefix, in an allowed Organization or account (`aws:ResourceOrgID` or `aws:ResourceAccount`), and its permissions boundary matches;
 - the bedrock-runtime VPC endpoint policy admits only the task role and sessions of roles that match the prefix, in an allowed Organization or account (`aws:PrincipalOrgID` or `aws:PrincipalAccount`);
-- the bedrock-mantle VPC endpoint policies (in the deploy Region and in every allowed Region) have the same rule;
+- the bedrock-mantle VPC endpoint policies (in the deploy Region and in every allowed Region) have the same rule (partly amended by ADR 0008: with `-c mantleApiKeys=on` they also admit bearer-token calls from any principal of an allowed account or Organization, with no role-name condition, for API key Accounts);
 - allowed Regions: the task role's grants and its permissions boundary name only allowed Regions in their resource ARNs (needed anyway for an Account in the Home AWS account but another Region), with `aws:RequestedRegion` where a resource ARN has no Region; and interface endpoints, private hosted zones and DNS Firewall allow entries exist only for allowed Regions, so the router has no network path to a Region outside the boundary.
 
 An Account outside the boundary is refused when the configuration is validated. If one slipped through, the router could not assume its role, and its calls would not pass the endpoints.
