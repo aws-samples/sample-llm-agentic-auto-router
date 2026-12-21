@@ -81,8 +81,9 @@ export function parseAccountKey(key: string): ParsedAccountKey {
 
 /**
  * The account a long-term key names, when its text shows one: `ABSK` + base64 of `<alias>:<secret>`, where IAM's
- * service credential alias ends in `-at-<account id>`. Undefined when the key does not decode to that shape: the shape
- * is not documented, so callers use it only to refuse a mismatch, never to accept a key (ADR 0008).
+ * service credential alias ends in `-at-<account id>`. Undefined when the key does not decode to that shape. The shape
+ * is not documented and nothing verifies it: ADR 0008 used it only to refuse a mismatch; since ADR 0009 the console
+ * also takes the Account's account id from it (a label and the stored key's binding, not a security control).
  */
 export function longTermKeyAccount(key: string): string | undefined {
   if (!LONG_TERM.test(key)) return undefined

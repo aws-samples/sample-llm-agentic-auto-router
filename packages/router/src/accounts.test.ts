@@ -81,6 +81,26 @@ describe('configuration document: accounts section', () => {
     expect(issues({ ROUTER_ACCOUNT_KEY_PREFIX: 'llmar' }).some((i) => i.startsWith('ROUTER_ACCOUNT_KEY_PREFIX'))).toBe(true)
     expect(issues({ ROUTER_ACCOUNT_BOUNDARY: JSON.stringify(BOUNDARY), ROUTER_HOME_ACCOUNT: HOME, ROUTER_ACCOUNT_KEY_PREFIX: 'bad/' }).some((i) => i.startsWith('ROUTER_ACCOUNT_KEY_PREFIX'))).toBe(true)
   })
+  it('apiKeyAccounts any (ADR 0009) arrives with ROUTER_ACCOUNT_BOUNDARY; API key Accounts may then be in any account but Home, role Accounts may not', () => {
+    const base = { ROUTER_REGION: REGION, ROUTER_POLICY_JSON: JSON.stringify({ schemaVersion: 1, version: 'v', mode: 'observe',
+      pools: { 'anthropic-messages': { defaultTier: 'standard', models: [{ model: 'global.anthropic.claude-sonnet-5-5' }] } }, observeDefaults: { 'anthropic-messages': 'global.anthropic.claude-sonnet-5-5' } }) }
+    const ANY: AccountBoundary = { ...BOUNDARY, apiKeyAccounts: 'any' }
+    const loaded = loadConfig({ ...base, ROUTER_ACCOUNT_BOUNDARY: JSON.stringify(ANY), ROUTER_HOME_ACCOUNT: HOME, ROUTER_ACCOUNT_KEY_PREFIX: 'llmar' })
+    expect(loaded.accounts).toEqual({ boundary: ANY, homeAccountId: HOME, apiKeys: true })
+    expect(() => loadConfig({ ...base, ROUTER_ACCOUNT_BOUNDARY: JSON.stringify({ ...BOUNDARY, apiKeyAccounts: 'everywhere' }), ROUTER_HOME_ACCOUNT: HOME })).toThrow(/ROUTER_ACCOUNT_BOUNDARY: invalid account boundary/)
+    const c = catalogWithEast()
+    const key = (code: string, accountId: string, region = EAST) => ({ code, accountId, region, auth: 'apiKey', enabled: true, weight: 10, models: [ASTRA3] })
+    const check = (boundary: AccountBoundary, accounts: unknown[]) => {
+      const r = validateConfigDocument(doc({ accounts }), c, { accounts: { boundary, homeAccountId: HOME, deployRegion: REGION, apiKeys: true } })
+      return r.ok ? [] : r.issues
+    }
+    expect(check(ANY, [key('k-out', '999999999999')])).toEqual([])
+    expect(check(BOUNDARY, [key('k-out', '999999999999')])).toEqual(['accounts.accounts[0] (k-out).accountId: outside the Account boundary (add the account to the deploy setting accountIds and redeploy; accountOrgIds admits a whole Organization)'])
+    expect(check(ANY, [key('k-home', HOME)])).toEqual(['accounts.accounts[0] (k-home).accountId: the Home AWS account cannot be an API key Account (its Accounts are signed by the task role)'])
+    expect(check(ANY, [key('k-eu', '999999999999', 'eu-west-1')])).toContainEqual(expect.stringContaining('(k-eu).region: one of ap-northeast-1, us-east-1 (add the Region to the deploy setting accountRegions'))
+    const roleOut = { ...bWest, accountId: '999999999999', roleArn: 'arn:aws:iam::999999999999:role/llmar-bedrock-x' }
+    expect(check(ANY, [roleOut])).toEqual(['accounts.accounts[0] (b).accountId: outside the Account boundary'])
+  })
 })
 
 describe('AssumeRole (fake STS on 127.0.0.1)', () => {

@@ -6,7 +6,7 @@ import type {
   ConfigState, ConfigVersionMeta, CreateClientRequest, DeploymentSettings, GatewayInfo, HealthRange, HealthReport, InviteRequest, LatestResponse,
   Member, MemberAction, MemberDetail, MemberPatch, PackEntry, PacksResponse, Page, Profile, RecordDetail, RecordLookup, RecordQuery, RecordSummary, SavingsQuery,
   SavingsReport, ServiceClient, SessionDetail, SettingsPatch, SetupInfo, UsageQuery, TranslateRulesRequest, TranslateRulesResponse, UsageReport, ValidateResponse,
-  CatalogRefreshBody, CatalogRefreshResponse, CustomRulesEvidenceResponse, FamilyRulesResponse, CatalogRollbackBody, CatalogVersionsResponse, ModelAddBody, ModelEditBody, ModelMutationResponse, ModelsResponse, ProviderKeyStatus, AccountKeyRequest, AccountKeyStatus, AccountsView, ProviderRegistryView,
+  CatalogRefreshBody, CatalogRefreshResponse, CustomRulesEvidenceResponse, FamilyRulesResponse, CatalogRollbackBody, CatalogVersionsResponse, ModelAddBody, ModelEditBody, ModelMutationResponse, ModelsResponse, ProviderKeyStatus, AccountKeyInfo, AccountKeyRequest, AccountKeyStatus, AccountsView, ProviderRegistryView,
 } from '@auto-router/console-contract'
 import { pathOf, toQuery } from '@auto-router/console-contract'
 import { keepPreviousData, QueryClient, useMutation, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query'
@@ -138,6 +138,8 @@ export const useDiscardDraft = () => useMut<void, ConfigState>((a) => a.delete('
 export const useActivate = () => useMut<ActivateRequest, ActivateResponse>((a, v) => a.post('/api/admin/config/activate', v), [['config'], ['audit'], ['profile'], ['setup'], ['providers'], ['accounts']])
 /** Write-only: the key goes to Secrets Manager and is never sent back. */
 export const usePutProviderKey = () => useMut<{ id: string; key: string }, ProviderKeyStatus>((a, v) => a.put(pathOf('/api/admin/providers/:id/key', { id: v.id }), { key: v.key }), [['providers', 'key'], ['audit']])
+/** ADR 0009: what a pasted key is and which account it names (never stored; nothing to re-read). */
+export const useAccountKeyInfo = () => useMut<{ key: string }, AccountKeyInfo>((a, v) => a.post('/api/admin/accounts/key-info', v), [])
 /** Write-only: the key goes to Secrets Manager (after the server's checks) and is never sent back. */
 export const usePutAccountKey = () => useMut<AccountKeyRequest & { code: string }, AccountKeyStatus>((a, { code, ...body }) => a.put(pathOf('/api/admin/accounts/:code/key', { code }), body), [['accounts', 'key'], ['audit']])
 export const useDeleteAccountKey = () => useMut<{ code: string }, AccountKeyStatus>((a, v) => a.delete(pathOf('/api/admin/accounts/:code/key', { code: v.code })), [['accounts', 'key'], ['audit']])

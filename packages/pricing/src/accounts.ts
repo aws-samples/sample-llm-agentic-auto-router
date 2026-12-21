@@ -8,7 +8,9 @@
 // An Account in the Home AWS account but another Region is signed by the task role itself (no role, no ExternalId).
 // Any other Account names a role inside the boundary and an ExternalId; the router assumes it through STS. Or, with
 // Account auth `apiKey` (ADR 0008; the deployment's -c mantleApiKeys=on), it has no role: the router calls Mantle's
-// OpenAI dialects with a Bedrock API key the console stored write-only in Secrets Manager (account-keys.ts).
+// OpenAI dialects with a Bedrock API key the console stored write-only in Secrets Manager (account-keys.ts). With
+// -c mantleApiKeyAccounts=any (ADR 0009; the boundary's `apiKeyAccounts: 'any'`) an API key Account may be in any AWS
+// account but the Home one; its Region, and every role Account, stay inside the boundary.
 import { isObject, serviceOf } from './catalog.ts'
 import { CatalogError } from './errors.ts'
 import type { Dialect, ModelPrice, PriceCatalog } from './types.ts'
@@ -23,7 +25,18 @@ export interface AccountBoundary {
   rolePrefix: string
   /** Regions other than the deploy Region an Account may be in (each needs a private path to its bedrock-mantle). */
   regions: string[]
+  /**
+   * `any` (-c mantleApiKeyAccounts=any; ADR 0009): API key Accounts may be in any AWS account but the Home one (not
+   * bounded by accountIds / orgIds; Regions still are). Absent = `boundary`: ADR 0008, inside the accounts above.
+   */
+  apiKeyAccounts?: 'any'
 }
+
+/** Where API key Accounts' accounts may be (ADR 0009): inside the boundary's accounts, or any but the Home one. */
+export type ApiKeyAccountsMode = 'boundary' | 'any'
+export const API_KEY_ACCOUNTS_MODES: readonly ApiKeyAccountsMode[] = ['boundary', 'any']
+/** The boundary's API key Accounts mode (absent = `boundary`). */
+export const apiKeyAccountsMode = (b: Pick<AccountBoundary, 'apiKeyAccounts'>): ApiKeyAccountsMode => (b.apiKeyAccounts === 'any' ? 'any' : 'boundary')
 
 /** How the router authenticates to an Account (ADR 0008). Absent = `role`. */
 export type AccountAuth = 'role' | 'apiKey'
@@ -73,7 +86,7 @@ export function validateAccountBoundary(value: unknown): AccountBoundary {
   if (!isObject(value)) throw new CatalogError('account boundary: not an object')
   const b = value as Partial<AccountBoundary>
   const errors: string[] = []
-  for (const k of Object.keys(b)) if (!['accountIds', 'orgIds', 'rolePrefix', 'regions'].includes(k)) errors.push(`boundary.${k}: unknown field`)
+  for (const k of Object.keys(b)) if (!['accountIds', 'orgIds', 'rolePrefix', 'regions', 'apiKeyAccounts'].includes(k)) errors.push(`boundary.${k}: unknown field`)
   const list = (k: 'accountIds' | 'orgIds' | 'regions', re: RegExp, max: number) => {
     const v = b[k]
     if (!Array.isArray(v) || v.length > max || !v.every((x) => typeof x === 'string' && re.test(x)) || new Set(v).size !== v.length) errors.push(`boundary.${k}: up to ${max} distinct values matching ${re.source}`)
@@ -82,8 +95,10 @@ export function validateAccountBoundary(value: unknown): AccountBoundary {
   list('orgIds', ORG_ID_PATTERN, ACCOUNT_LIMITS.orgIds)
   list('regions', REGION_PATTERN, ACCOUNT_LIMITS.regions)
   if (typeof b.rolePrefix !== 'string' || (b.rolePrefix !== '' && !/^[\w+=,.@-]{1,40}$/.test(b.rolePrefix))) errors.push('boundary.rolePrefix: empty, or 1-40 IAM role-name characters')
+  if (b.apiKeyAccounts !== undefined && !API_KEY_ACCOUNTS_MODES.includes(b.apiKeyAccounts as ApiKeyAccountsMode)) errors.push(`boundary.apiKeyAccounts: ${API_KEY_ACCOUNTS_MODES.join(' | ')} (absent = boundary)`)
   if (errors.length > 0) throw new CatalogError(`invalid account boundary:\n- ${errors.join('\n- ')}`)
-  return { accountIds: [...b.accountIds!], orgIds: [...b.orgIds!], rolePrefix: b.rolePrefix!, regions: [...b.regions!] }
+  // `boundary` is the default and is never written back, so a boundary without the mode serializes as before (ADR 0009).
+  return { accountIds: [...b.accountIds!], orgIds: [...b.orgIds!], rolePrefix: b.rolePrefix!, regions: [...b.regions!], ...(apiKeyAccountsMode(b) === 'any' ? { apiKeyAccounts: 'any' as const } : {}) }
 }
 
 /** Whether the boundary admits Accounts in other AWS accounts (a role prefix and an account or Org list). */
@@ -92,13 +107,14 @@ export const allowsOtherAccounts = (b: AccountBoundary): boolean => b.rolePrefix
 /** The save-time refusal of a malformed account id (bad-request). */
 export const ACCOUNT_ID_REQUIRED = 'accountId: the Account\'s 12-digit AWS account id required'
 /**
- * Save-time refusals for an API key Account (the console's key route, ADR 0008); the account's is undefined when allowed. The Home
- * account never holds one; with an Organization boundary any other account may (the endpoint policy holds it to the
- * Organization), else only a listed one. Unlike accountsIssues', these messages name the deploy setting to change.
+ * Refusals for an API key Account's account and Region (the console's key route and accountsIssues, ADR 0008, 0009); the
+ * account's is undefined when allowed. The Home account never holds one; with apiKeyAccounts `any` (ADR 0009) any other
+ * account may; with an Organization boundary any other account may (the endpoint policy holds it to the Organization),
+ * else only a listed one. The messages name the deploy setting to change.
  */
 export function apiKeyAccountRefusal(b: AccountBoundary, homeAccountId: string, accountId: string): string | undefined {
   if (accountId === homeAccountId) return 'accountId: the Home AWS account cannot be an API key Account (its Accounts are signed by the task role)'
-  if (b.orgIds.length > 0 || b.accountIds.includes(accountId)) return undefined
+  if (apiKeyAccountsMode(b) === 'any' || b.orgIds.length > 0 || b.accountIds.includes(accountId)) return undefined
   return 'accountId: outside the Account boundary (add the account to the deploy setting accountIds and redeploy; accountOrgIds admits a whole Organization)'
 }
 /** An API key Account's Region: the deploy Region or one of the boundary's. */
@@ -197,14 +213,17 @@ export function accountsIssues(section: unknown, ctx: AccountsContext): string[]
       else if (places.has(place)) issues.push(`${at}: another Account already uses this account and Region`)
       places.add(place)
     }
-    if (region && region !== ctx.deployRegion && !b.regions.includes(region)) issues.push(`${at}.region: outside the Account boundary (allowed: ${[ctx.deployRegion, ...b.regions].join(', ')})`)
+    // An API key Account's Region and account are refused with the console key route's messages (apiKeyAccountRefusal,
+    // apiKeyRegionRefusal: they name the deploy setting); a role Account's as before.
+    if (region && !apiKey && region !== ctx.deployRegion && !b.regions.includes(region)) issues.push(`${at}.region: outside the Account boundary (allowed: ${[ctx.deployRegion, ...b.regions].join(', ')})`)
+    if (region && apiKey && !apiKeyRegionAllowed(b, ctx.deployRegion, region)) issues.push(`${at}.${apiKeyRegionRefusal(b, ctx.deployRegion)}`)
     if (apiKey) {
       // ADR 0008: the Mantle endpoints admit bearer calls by account (aws:PrincipalAccount / aws:PrincipalOrgID), never
-      // the Home AWS account's, and only with -c mantleApiKeys=on.
+      // the Home AWS account's, and only with -c mantleApiKeys=on. ADR 0009: with apiKeyAccounts `any` they admit any
+      // account, so only the Home AWS account is refused (its Region is checked above in both modes).
       if (!ctx.apiKeys) issues.push(`${at}.auth: this deployment allows no API key Accounts (-c mantleApiKeys=on)`)
-      if (home) issues.push(`${at}.auth: the Home AWS account cannot be an API key Account (its Accounts are signed by the task role)`)
-      else if (acct && b.accountIds.length === 0 && b.orgIds.length === 0) issues.push(`${at}.accountId: this deployment allows no Accounts in other AWS accounts (Account boundary)`)
-      else if (acct && b.orgIds.length === 0 && !b.accountIds.includes(acct)) issues.push(`${at}.accountId: outside the Account boundary`)
+      const refusal = acct ? apiKeyAccountRefusal(b, ctx.homeAccountId, acct) : undefined
+      if (refusal) issues.push(`${at}.${refusal}`)
       if (a.roleArn !== undefined || a.externalId !== undefined) issues.push(`${at}: an API key Account has no roleArn and no externalId (its key is stored apart, write-only)`)
     } else if (acct && !home) {
       if (!allowsOtherAccounts(b)) issues.push(`${at}.accountId: this deployment allows no Accounts in other AWS accounts (Account boundary)`)

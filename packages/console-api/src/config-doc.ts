@@ -78,7 +78,7 @@ export function mapIssue(s: string): Issue {
 function mapAccountsIssue(s: string): Issue {
   const i = s.indexOf(': ')
   const parts = accountsPathParts(i < 0 ? s : s.slice(0, i))
-  return { path: pointer(...parts), message: i < 0 ? s : s.slice(i + 2), code: 'accounts', rule: /outside the Account boundary|allows no Accounts|prefix/.test(s) ? 'account-outside-boundary' : 'accounts-invalid' }
+  return { path: pointer(...parts), message: i < 0 ? s : s.slice(i + 2), code: 'accounts', rule: /outside the Account boundary|allows no Accounts|prefix|deploy setting accountRegions/.test(s) ? 'account-outside-boundary' : 'accounts-invalid' }
 }
 
 /** `accounts.accounts[0] (code).roleArn` → ['accounts', 'accounts', '0', 'roleArn']: labels in parentheses dropped (a linear scan). */

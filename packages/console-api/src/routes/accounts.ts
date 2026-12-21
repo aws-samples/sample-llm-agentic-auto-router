@@ -8,13 +8,21 @@
 // account and Region), GET answers DescribeSecret's set / last change and the tags written with it (last 4
 // characters, kind, expiry; never the value), DELETE schedules deletion with a 7-day recovery window. A short-term key
 // is decoded (Region, expiry, access key id) and its account found with sts:GetAccessKeyInfo before it is stored; a
-// long-term key is checked for its format only (the Mantle endpoint policy enforces its account). No response, log or
+// long-term key is checked for its format only (with apiKeyAccounts `boundary` the Mantle endpoint policy enforces its
+// account at run time; with `any` nothing does, ADR 0009). No response, log or
 // audit entry carries a key: audit entries carry its fingerprint (first 8 hex digits of its sha256) at most.
+// ADR 0009: the account comes from the key (a short-term key's sts:GetAccessKeyInfo, a long-term key's alias suffix
+// `-at-<account id>`). POST /api/admin/accounts/key-info answers it without storing anything, so the page can fill the
+// account id read-only; PUT takes the account id from the key and needs one in the body only when the key names none
+// (both given and different: refused). With the boundary's apiKeyAccounts `any`, any account but the Home one. A key
+// for a code that is an API key Account in force must keep that Account's account and Region (409 account-in-force):
+// the router would drop a key bound to another one, and the live Account would stop serving.
 import { createHash } from 'node:crypto'
-import { maskExternalIds, type AccountKeyStatus, type AccountsView } from '@auto-router/console-contract'
+import { maskExternalIds, type AccountKeyInfo, type AccountKeyStatus, type AccountsView } from '@auto-router/console-contract'
 import {
   ACCOUNT_CODE_PATTERN, ACCOUNT_ID_PATTERN, ACCOUNT_ID_REQUIRED, ACCOUNT_KEY_TEXT_REQUIRED, accountKeySecretName, accountKeyTextOk, HOME_ACCOUNT_CODE, homeWeightOf, isApiKeyAccount,
-  apiKeyAccountRefusal, apiKeyRegionAllowed, apiKeyRegionRefusal, longTermKeyAccount, NO_ACCOUNT_BOUNDARY, parseAccountKey, type AccountKeySecret, type AccountsSection,
+  apiKeyAccountRefusal, apiKeyRegionAllowed, apiKeyRegionRefusal, longTermKeyAccount, NO_ACCOUNT_BOUNDARY, parseAccountKey, REGION_PATTERN, type AccountKeySecret, type AccountsSection,
+  type ParsedAccountKey,
 } from '@auto-router/pricing'
 import type { Ctx, Handler } from '../app.ts'
 import { HttpError, jsonBody, requireObject } from '../http.ts'
@@ -30,6 +38,8 @@ export const KEY_TAGS = {
   /** Who scheduled the secret's deletion: `activation` (restored on a roll back or re-add), `delete` (never), `none`. */
   retiredBy: 'llmar:retired-by',
 } as const
+/** 409 account-in-force (ADR 0009): a key PUT for a live API key Account must keep its account and Region. */
+export const ACCOUNT_IN_FORCE = "an API key Account in force uses this code with another account or Region than this key's: its key must be for the same account and Region (to move it, remove the Account and activate that first, or use another code)"
 /** A long-term key's expiry date may be at most this far ahead (IAM: 36600 days). */
 const MAX_LONG_TERM_DAYS = 36600
 
@@ -75,6 +85,22 @@ const statusOf = (s: { updatedAt?: string; tags: Record<string, string> } | unde
 }
 
 /**
+ * The account a parsed key names (ADR 0009): a short-term key's with sts:GetAccessKeyInfo on its access key id, a
+ * long-term key's from its alias suffix; `none` when a long-term key has no such suffix.
+ */
+async function keyAccountOf(deps: Deps, key: string, parsed: Extract<ParsedAccountKey, { ok: true }>): Promise<{ accountId?: string; source: AccountKeyInfo['accountSource'] }> {
+  if (parsed.kind === 'long-term') {
+    const named = longTermKeyAccount(key)
+    return named !== undefined ? { accountId: named, source: 'alias' } : { source: 'none' }
+  }
+  if (!deps.accessKeyAccount) throw new HttpError(503, 'account-keys-unavailable', 'this deployment cannot look up a short-term key\'s account (sts:GetAccessKeyInfo)')
+  try { return { accountId: await deps.accessKeyAccount(parsed.accessKeyId), source: 'sts' } } catch (e) {
+    deps.log({ kind: 'console-api-account-key-failed', op: 'get-access-key-info', error: errName(e) })
+    throw new HttpError(502, 'sts-unavailable', `sts:GetAccessKeyInfo failed (${errName(e)})`)
+  }
+}
+
+/**
  * The checked key, as the secret document to store. 400 with a fixed message (never the key) when it cannot be used:
  * not a Bedrock key; the account or Region outside the boundary; a short-term key of another Region, another account
  * (sts:GetAccessKeyInfo) or already expired; a long-term key's expiry date not in the future.
@@ -82,12 +108,20 @@ const statusOf = (s: { updatedAt?: string; tags: Record<string, string> } | unde
 async function checkedKey(ctx: Ctx, b: Record<string, unknown>, { boundary, homeAccountId }: AccountsEnv): Promise<AccountKeySecret> {
   const { deps } = ctx
   for (const k of Object.keys(b)) if (!['key', 'accountId', 'region', 'expiresAt'].includes(k)) throw new HttpError(400, 'bad-request', `${k.slice(0, 40)}: unexpected key`)
-  const { key, accountId, region, expiresAt } = b
+  const { key, region, expiresAt } = b
   if (!accountKeyTextOk(key)) throw new HttpError(400, 'bad-request', ACCOUNT_KEY_TEXT_REQUIRED)
-  if (typeof accountId !== 'string' || !ACCOUNT_ID_PATTERN.test(accountId)) throw new HttpError(400, 'bad-request', ACCOUNT_ID_REQUIRED)
+  // ADR 0009: the account id comes from the key; the body's is needed only when the key names none.
+  const given = b.accountId
+  if (given !== undefined && (typeof given !== 'string' || !ACCOUNT_ID_PATTERN.test(given))) throw new HttpError(400, 'bad-request', ACCOUNT_ID_REQUIRED)
+  // A missing or malformed Region is a bad request; a well-formed one outside the boundary is refused as such.
+  if (typeof region !== 'string' || !REGION_PATTERN.test(region)) throw new HttpError(400, 'bad-request', 'region: the Account\'s AWS Region required')
   if (!apiKeyRegionAllowed(boundary, deps.env.region, region)) throw new HttpError(400, 'account-outside-boundary', apiKeyRegionRefusal(boundary, deps.env.region))
-  const refusal = apiKeyAccountRefusal(boundary, homeAccountId, accountId)
-  if (refusal) throw new HttpError(400, 'account-outside-boundary', refusal)
+  const refuse = (accountId: string) => {
+    const refusal = apiKeyAccountRefusal(boundary, homeAccountId, accountId)
+    if (refusal) throw new HttpError(400, 'account-outside-boundary', refusal)
+  }
+  // A given account is checked before the key is parsed, as before ADR 0009.
+  if (given !== undefined) refuse(given)
   const parsed = parseAccountKey(key)
   if (!parsed.ok) throw new HttpError(400, 'bad-key', `key: ${parsed.reason}`)
   const now = deps.now()
@@ -95,18 +129,15 @@ async function checkedKey(ctx: Ctx, b: Record<string, unknown>, { boundary, home
     if (expiresAt !== undefined) throw new HttpError(400, 'bad-request', 'expiresAt: only for a long-term key (a short-term key carries its own expiry)')
     if (parsed.region !== region) throw new HttpError(400, 'key-region-mismatch', `key: a short-term key for ${parsed.region}, not ${region} (keys are bound to the Region they were made in)`)
     if (Date.parse(parsed.expiresAt) <= now) throw new HttpError(400, 'key-expired', `key: expired at ${parsed.expiresAt}`)
-    if (!deps.accessKeyAccount) throw new HttpError(503, 'account-keys-unavailable', 'this deployment cannot look up a short-term key\'s account (sts:GetAccessKeyInfo)')
-    let owner: string
-    try { owner = await deps.accessKeyAccount(parsed.accessKeyId) } catch (e) {
-      deps.log({ kind: 'console-api-account-key-failed', op: 'get-access-key-info', error: errName(e) })
-      throw new HttpError(502, 'sts-unavailable', `sts:GetAccessKeyInfo failed (${errName(e)})`)
-    }
-    if (owner !== accountId) throw new HttpError(400, 'key-account-mismatch', 'key: made by another AWS account than this Account\'s')
-    return { v: 1, key, kind: 'short-term', accountId, region, expiresAt: parsed.expiresAt, savedAt: iso(now) }
   }
-  // The key's alias may name its account (`…-at-<account id>`): a mismatch is refused; without one, format only (ADR 0008).
-  const named = longTermKeyAccount(key)
-  if (named !== undefined && named !== accountId) throw new HttpError(400, 'key-account-mismatch', 'key: made by another AWS account than this Account\'s')
+  // The key's account (sts:GetAccessKeyInfo, or a long-term key's alias): a mismatch is refused; a long-term key
+  // without one is checked for its format only, and then the body must name the account (ADR 0008, 0009).
+  const { accountId: owner } = await keyAccountOf(deps, key, parsed)
+  if (owner !== undefined && given !== undefined && owner !== given) throw new HttpError(400, 'key-account-mismatch', 'key: made by another AWS account than this Account\'s')
+  const accountId = owner ?? given
+  if (accountId === undefined) throw new HttpError(400, 'bad-request', 'accountId: required, because this key does not name its AWS account')
+  refuse(accountId)
+  if (parsed.kind === 'short-term') return { v: 1, key, kind: 'short-term', accountId, region, expiresAt: parsed.expiresAt, savedAt: iso(now) }
   let exp: string | undefined
   if (expiresAt !== undefined) {
     const t = typeof expiresAt === 'string' ? Date.parse(expiresAt) : Number.NaN
@@ -166,6 +197,23 @@ export const accountHandlers = {
     }
     return { body }
   },
+  /**
+   * ADR 0009: what a key is and which account it names, without storing it (the page fills the account id from it).
+   * Body { key }. Answers AccountKeyInfo; 400 bad-key for a non-Bedrock key; nothing is logged or audited but STS errors.
+   */
+  'admin.accounts.keyInfo': async (ctx: Ctx) => {
+    keyStore(ctx.deps)
+    const b = requireObject(jsonBody(ctx.event))
+    for (const k of Object.keys(b)) if (k !== 'key') throw new HttpError(400, 'bad-request', `${k.slice(0, 40)}: unexpected key`)
+    if (!accountKeyTextOk(b.key)) throw new HttpError(400, 'bad-request', ACCOUNT_KEY_TEXT_REQUIRED)
+    const key = b.key
+    const parsed = parseAccountKey(key)
+    if (!parsed.ok) throw new HttpError(400, 'bad-key', `key: ${parsed.reason}`)
+    const { accountId, source } = await keyAccountOf(ctx.deps, key, parsed)
+    const body: AccountKeyInfo = { kind: parsed.kind, accountSource: source, ...(accountId !== undefined ? { accountId } : {}),
+      ...(parsed.kind === 'short-term' ? { region: parsed.region, expiresAt: parsed.expiresAt } : {}) }
+    return { body }
+  },
   'admin.accounts.key.get': async (ctx: Ctx) => {
     const code = accountCode(ctx)
     const { store, prefix } = keyStore(ctx.deps)
@@ -175,6 +223,11 @@ export const accountHandlers = {
     const code = accountCode(ctx)
     const { store, prefix, accounts } = keyStore(ctx.deps)
     const doc = await checkedKey(ctx, requireObject(jsonBody(ctx.event)), accounts)
+    // The Account in force under this code (if any) keeps its account and Region: its key may be rotated, never moved.
+    const live = (await activeDocument(ctx.deps))?.accounts?.accounts.find((a) => a.code === code && isApiKeyAccount(a))
+    if (live && (live.accountId !== doc.accountId || live.region !== doc.region)) {
+      throw new HttpError(409, 'account-in-force', ACCOUNT_IN_FORCE)
+    }
     const fp = keyFingerprint(doc.key)
     const tags = {
       [TAG_PREFIX]: ctx.deps.env.prefix, [KEY_TAGS.account]: code, [KEY_TAGS.kind]: doc.kind, [KEY_TAGS.last4]: doc.key.slice(-4),

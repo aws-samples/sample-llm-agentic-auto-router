@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ModelPrice, PriceCatalog } from '@auto-router/pricing'
 import { MemoryAccountKeys } from './memory.ts'
+import { ACCOUNT_IN_FORCE } from './routes/accounts.ts'
 import { BAKED, baseDocument, call, ev, setup, type Setup } from './test-fixtures.ts'
 
 const HOME = '111111111111'
@@ -16,13 +17,13 @@ const short = (o: { region?: string; date?: string; expires?: number } = {}) => 
   return `bedrock-api-key-${btoa(`bedrock.amazonaws.com/?Action=CallWithBearerToken&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${cred}&X-Amz-Date=${o.date ?? '20261221T055000Z'}&X-Amz-Expires=${o.expires ?? 3600}&X-Amz-SignedHeaders=host&X-Amz-Signature=fake&Version=1`)}`
 }
 
-function deployed(o: { apiKeys?: boolean; owner?: string | Error } = {}): Setup & { keys: MemoryAccountKeys; lookups: string[] } {
+function deployed(o: { apiKeys?: boolean; owner?: string | Error; any?: boolean } = {}): Setup & { keys: MemoryAccountKeys; lookups: string[] } {
   const s = setup()
   const keys = new MemoryAccountKeys()
   keys.now = () => NOW
   const lookups: string[] = []
   s.deps.now = () => NOW
-  s.deps.env.accounts = { boundary, homeAccountId: HOME, ...(o.apiKeys !== false ? { apiKeys: true } : {}) }
+  s.deps.env.accounts = { boundary: o.any ? { ...boundary, apiKeyAccounts: 'any' } : boundary, homeAccountId: HOME, ...(o.apiKeys !== false ? { apiKeys: true } : {}) }
   if (o.apiKeys !== false) {
     s.deps.env.accountKeyPrefix = 'llmar'
     s.deps.accountKeys = keys
@@ -218,5 +219,150 @@ describe('API key Accounts in the configuration', () => {
     expect(JSON.parse(s.keys.values.get('llmar/accounts/bkey')!.value).key).toBe(other)
     expect(s.console.audit.at(-1)).toMatchObject({ action: 'account.key.set', result: 'succeeded' })
     expect(s.console.audit.at(-1)?.summary).toContain('status tags were not updated')
+  })
+})
+
+describe('the account comes from the key (ADR 0009)', () => {
+  const OUT = '444444444444'
+  const longAt = (acct: string) => `ABSK${btoa(`fake-key-user-at-${acct}:not-a-real-secret`)}`
+  const PLAIN = `ABSK${btoa('an-alias-without-account:not-a-real-secret')}`
+  const info = (s: Setup, body: unknown) => call(s.handler, ev('POST', '/api/admin/accounts/key-info', { body }))
+  it('key-info answers kind, account and its source, never the key, and stores nothing', async () => {
+    const s = deployed()
+    const st = await info(s, { key: short() })
+    expect(st.status, JSON.stringify(st.body)).toBe(200)
+    expect(st.body).toEqual({ kind: 'short-term', accountId: B, accountSource: 'sts', region: 'us-east-1', expiresAt: '2026-12-21T06:50:00.000Z' })
+    expect(s.lookups).toEqual(['ASIAFAKEFAKEFAKEFAKE'])
+    expect((await info(s, { key: LONG })).body).toEqual({ kind: 'long-term', accountId: B, accountSource: 'alias' })
+    expect((await info(s, { key: PLAIN })).body).toEqual({ kind: 'long-term', accountSource: 'none' })
+    expect(s.lookups).toHaveLength(1)
+    // Information only: an account outside the boundary or the Home account is answered too (PUT refuses them).
+    expect((await info(deployed({ owner: HOME }), { key: short() })).body).toMatchObject({ accountId: HOME, accountSource: 'sts' })
+    for (const r of [st]) expect(JSON.stringify(r.body)).not.toContain('Signature')
+    expect(s.keys.values.size).toBe(0)
+    expect(s.console.audit).toHaveLength(0)
+    const codes = async (sx: Setup, body: unknown) => { const r = await info(sx, body); return [r.status, r.body.error?.code] }
+    expect(await codes(s, { key: 'sk-not-bedrock-0000' })).toEqual([400, 'bad-key'])
+    expect(await codes(s, { key: LONG, accountId: B })).toEqual([400, 'bad-request'])
+    expect(await codes(deployed({ owner: Object.assign(new Error('x'), { name: 'AccessDenied' }) }), { key: short() })).toEqual([502, 'sts-unavailable'])
+    expect(await codes(deployed({ apiKeys: false }), { key: LONG })).toEqual([503, 'account-keys-unavailable'])
+  })
+  it('PUT takes the account from the key; the body names it only when the key does not; a different one is refused', async () => {
+    const s = deployed()
+    const st = await put(s, 'bkey', { key: short(), region: 'us-east-1' })
+    expect([st.status, st.body.accountId], JSON.stringify(st.body)).toEqual([200, B])
+    expect(JSON.parse(s.keys.values.get('llmar/accounts/bkey')!.value)).toMatchObject({ accountId: B, kind: 'short-term' })
+    expect((await put(s, 'bkey', { key: LONG, region: 'us-east-1' })).body).toMatchObject({ accountId: B, kind: 'long-term' })
+    const missing = await put(s, 'bkey', { key: PLAIN, region: 'us-east-1' })
+    expect([missing.status, missing.body.error?.code, missing.body.error?.message]).toEqual([400, 'bad-request', 'accountId: required, because this key does not name its AWS account'])
+    expect((await put(s, 'bkey', { key: PLAIN, accountId: B, region: 'us-east-1' })).body).toMatchObject({ accountId: B })
+    expect((await put(deployed({ owner: '333333333333' }), 'bkey', { key: short(), accountId: B, region: 'us-east-1' })).body.error?.code).toBe('key-account-mismatch')
+  })
+  it('boundary mode: a key whose account is outside the boundary or the Home account is refused, given or derived', async () => {
+    for (const [o, body] of [
+      [{}, { key: longAt(OUT), region: 'us-east-1' }],
+      [{}, { key: longAt(HOME), region: 'us-east-1' }],
+      [{ owner: OUT }, { key: short(), region: 'us-east-1' }],
+      [{ owner: HOME }, { key: short(), region: 'us-east-1' }],
+      [{}, { key: PLAIN, accountId: OUT, region: 'us-east-1' }],
+    ] as const) {
+      const s = deployed(o)
+      const r = await put(s, 'bkey', body)
+      expect([r.status, r.body.error?.code], JSON.stringify(body).slice(0, 80)).toEqual([400, 'account-outside-boundary'])
+      expect(s.keys.values.size).toBe(0)
+    }
+  })
+  it('any mode: a key of any account but the Home one is stored; the Region still has to be inside the boundary', async () => {
+    const s = deployed({ any: true, owner: OUT })
+    expect((await put(s, 'k1', { key: longAt(OUT), region: 'us-east-1' })).body).toMatchObject({ set: true, accountId: OUT })
+    expect((await put(s, 'k2', { key: short(), region: 'us-east-1' })).body).toMatchObject({ set: true, accountId: OUT, kind: 'short-term' })
+    expect((await put(s, 'k3', { key: PLAIN, accountId: OUT, region: 'us-east-1' })).body).toMatchObject({ set: true, accountId: OUT })
+    for (const [o, body, code] of [
+      [{ any: true }, { key: longAt(HOME), region: 'us-east-1' }, 'account-outside-boundary'],
+      [{ any: true, owner: HOME }, { key: short(), region: 'us-east-1' }, 'account-outside-boundary'],
+      [{ any: true }, { key: PLAIN, accountId: HOME, region: 'us-east-1' }, 'account-outside-boundary'],
+      [{ any: true }, { key: longAt(OUT), region: 'eu-west-1' }, 'account-outside-boundary'],
+      [{ any: true, owner: OUT }, { key: short({ region: 'eu-west-1' }), region: 'eu-west-1' }, 'account-outside-boundary'],
+    ] as const) {
+      const sx = deployed(o)
+      const r = await put(sx, 'bkey', body)
+      expect([r.status, r.body.error?.code], JSON.stringify(body).slice(0, 80)).toEqual([400, code])
+      expect(sx.keys.values.size).toBe(0)
+    }
+  })
+  it('any mode: config validation admits an API key Account outside the boundary, never a role Account', async () => {
+    const validate = (s: Setup, document: unknown) => call(s.handler, ev('POST', '/api/admin/config/validate', { body: { document } }))
+    const outside = { ...keyAccount, code: 'kout', accountId: OUT }
+    expect((await validate(deployed({ any: true }), docWith({ accounts: [outside] }))).body).toMatchObject({ ok: true })
+    const bounded = await validate(deployed(), docWith({ accounts: [outside] }))
+    expect(bounded.body.ok).toBe(false)
+    expect(bounded.body.issues).toContainEqual(expect.objectContaining({ rule: 'account-outside-boundary' }))
+    const role = { code: 'rout', accountId: OUT, region: 'us-east-1', roleArn: `arn:aws:iam::${OUT}:role/llmar-bedrock-invoke`, externalId: 'ext-1234', enabled: true, weight: 1, models: ['openai.gpt-6-astra'] }
+    const r = await validate(deployed({ any: true }), docWith({ accounts: [role] }))
+    expect(r.body.ok).toBe(false)
+    expect(r.body.issues).toContainEqual(expect.objectContaining({ rule: 'account-outside-boundary' }))
+    const home = await validate(deployed({ any: true }), docWith({ accounts: [{ ...outside, accountId: HOME }] }))
+    expect(home.body.ok).toBe(false)
+    // GET /api/admin/accounts shows the mode with the boundary.
+    expect((await call(deployed({ any: true }).handler, ev('GET', '/api/admin/accounts'))).body.boundary).toMatchObject({ apiKeyAccounts: 'any' })
+    expect((await call(deployed().handler, ev('GET', '/api/admin/accounts'))).body.boundary).not.toHaveProperty('apiKeyAccounts')
+  })
+  it('a missing or malformed Region is a bad request; a well-formed one outside the boundary is refused as such (#17 review)', async () => {
+    const s = deployed()
+    for (const region of [undefined, 7, '', 'not-a-region']) {
+      const r = await put(s, 'bkey', { key: LONG, accountId: B, ...(region !== undefined ? { region } : {}) })
+      expect([r.status, r.body.error?.code, r.body.error?.message], String(region)).toEqual([400, 'bad-request', "region: the Account's AWS Region required"])
+    }
+    expect((await put(s, 'bkey', { key: LONG, accountId: B, region: 'eu-west-1' })).body.error?.code).toBe('account-outside-boundary')
+  })
+  it('config validation uses the key route\'s refusals for API key Accounts (#17 review); role Accounts keep theirs', async () => {
+    const validate = (s: Setup, document: unknown) => call(s.handler, ev('POST', '/api/admin/config/validate', { body: { document } }))
+    const issues = async (accounts: unknown[]) => (await validate(deployed(), docWith({ accounts }))).body.issues as Array<{ path: string; message: string; rule: string }>
+    expect(await issues([{ ...keyAccount, accountId: OUT }])).toContainEqual(expect.objectContaining({ path: '/accounts/accounts/0/accountId', rule: 'account-outside-boundary',
+      message: 'outside the Account boundary (add the account to the deploy setting accountIds and redeploy; accountOrgIds admits a whole Organization)' }))
+    expect(await issues([{ ...keyAccount, accountId: HOME }])).toContainEqual(expect.objectContaining({ path: '/accounts/accounts/0/accountId',
+      message: 'the Home AWS account cannot be an API key Account (its Accounts are signed by the task role)' }))
+    const region = await issues([{ ...keyAccount, region: 'eu-west-1' }])
+    expect(region).toContainEqual(expect.objectContaining({ path: '/accounts/accounts/0/region', rule: 'account-outside-boundary', message: expect.stringContaining('add the Region to the deploy setting accountRegions') }))
+    const role = await issues([{ code: 'rout', accountId: OUT, region: 'us-east-1', roleArn: `arn:aws:iam::${OUT}:role/llmar-bedrock-invoke`, externalId: 'ext-1234', enabled: true, weight: 1, models: ['openai.gpt-6-astra'] }])
+    expect(role).toContainEqual(expect.objectContaining({ path: '/accounts/accounts/0/accountId', rule: 'account-outside-boundary', message: 'outside the Account boundary' }))
+  })
+  it('a key for an API key Account in force keeps its account and Region: 409 account-in-force before anything is stored (review S2)', async () => {
+    const s = deployed({ any: true, owner: B })
+    expect((await put(s, 'bkey', { key: LONG, region: 'us-east-1' })).status).toBe(200)
+    const act = await call(s.handler, ev('POST', '/api/admin/config/activate', { body: { document: docWith({ accounts: [keyAccount] }), comment: 'live', baseVersion: BAKED } }))
+    expect(act.status, JSON.stringify(act.body)).toBe(201)
+    const stored = () => s.keys.values.get('llmar/accounts/bkey')!.value
+    const before = stored()
+    // Another account (from the key's alias, no accountId in the body, as a stale page or a direct call would send it).
+    const acct = await put(s, 'bkey', { key: longAt(OUT), region: 'us-east-1' })
+    expect([acct.status, acct.body.error?.code]).toEqual([409, 'account-in-force'])
+    expect(acct.body.error?.message).toBe(ACCOUNT_IN_FORCE)
+    // Another Region (a short-term key made there, owned by the same account).
+    const region = await put(s, 'bkey', { key: short({ region: s.deps.env.region }), region: s.deps.env.region })
+    expect([region.status, region.body.error?.code]).toEqual([409, 'account-in-force'])
+    expect(stored()).toBe(before)
+    expect(s.console.audit.filter((e) => e.action === 'account.key.set' && e.summary.includes('stored'))).toHaveLength(1)
+    // Rotation inside the same account and Region still works; another code is free.
+    expect((await put(s, 'bkey', { key: short(), region: 'us-east-1' })).status).toBe(200)
+    expect((await put(s, 'other', { key: longAt(OUT), region: 'us-east-1' })).status).toBe(200)
+  })
+  it('logs never carry the key or its signature: key-info and PUT, on success and on an STS failure (review N5)', async () => {
+    const st = short()
+    const secretBits = [st.slice(16, 60), LONG.slice(4, 30), 'not-a-real-secret', 'X-Amz-Signature', 'Signature=fake']
+    for (const owner of [B, Object.assign(new Error('x'), { name: 'AccessDenied' })]) {
+      const s = deployed({ owner })
+      const lines: unknown[] = []
+      s.deps.log = (l) => { lines.push(l) }
+      await info(s, { key: st })
+      await info(s, { key: LONG })
+      await put(s, 'bkey', { key: st, region: 'us-east-1' })
+      await put(s, 'bkey', { key: LONG, region: 'us-east-1' })
+      const text = JSON.stringify(lines)
+      expect(lines.length, 'something was logged').toBeGreaterThan(0)
+      for (const bit of secretBits) expect(text, bit).not.toContain(bit)
+      if (owner instanceof Error) expect(text).toContain('get-access-key-info')
+      else expect(text).toContain('console-api-account-key-set')
+    }
   })
 })
