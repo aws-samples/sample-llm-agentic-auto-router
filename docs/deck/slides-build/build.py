@@ -80,7 +80,7 @@ slide('assessor', '流程', fig('assessor', 1, 230) + b('assessor', 2) + b('asse
 _card, _out = re.findall(r'<div>\n(.*?)\n</div>', B['assessor'][3][2], re.S)
 def _flat(h):
     """Slides only: put each innermost {...} of the highlighted JSON on one line."""
-    return re.sub(r'\{\n((?:[ ]+[^{}\n]*\n)+?)[ ]*\}', lambda m: '{ ' + ', '.join(x.strip().rstrip(',') for x in m.group(1).splitlines()) + ' }', h)
+    return re.sub(r'\{\n((?:[ ]+(?:[^{}\n ][^{}\n]*)?\n)+?)[ ]*\}', lambda m: '{ ' + ', '.join(x.strip().rstrip(',') for x in m.group(1).splitlines()) + ' }', h)
 _card, _out = _flat(_card), _flat(_out)
 slide('assessor', 'task card 示例', _card)
 slide('assessor', '判断结果', _out)
